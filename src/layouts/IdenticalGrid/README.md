@@ -11,7 +11,7 @@
 
 | 属性            | 必须 | 描述         | 类型           |
 | --------------- | ---- | ------------ | -------------- |
-| style           |      | 内嵌样式     | object         |
+| style           |      | 内嵌样式     | Object         |
 | className       |      | 样式类       | String         |
 | children        |      | 子元素       | Array / Object |
 | **width**       | ✓    | 网格区域宽度 | Number         |
@@ -20,68 +20,27 @@
 
 ## 示例
 
-```javascript
-import React, { Component, Fragment } from 'react';
-import { map } from 'lodash';
-import { SizeMe } from 'react-sizeme';
+```jsx
+import IdenticalGrid from 'layouts/IdenticalGrid';
+import IGItem from 'layouts/IGItem';
 
-import Main from 'layouts/Main';
-import View from 'layouts/View';
+const DATA = Array.from({ length: 20 }, (_, idx) => idx + 1);
 
-import { IdenticalGrid, IGItem } from 'layouts/IdenticalGrid';
-
-const DATA = [
-  1,
-  2,
-  3,
-  4,
-  5,
-  6,
-  7,
-  8,
-  9,
-  10,
-  11,
-  12,
-  13,
-  14,
-  15,
-  16,
-  17,
-  18,
-  19,
-  20,
-];
-
-class ViewComponents extends Component {
-  render() {
-    return (
-      <SizeMe noPlaceholder={false}>
-        {({ size }) => (
-          <View topPadding={168 / 3}>
-            <Main
-              style={{
-                background: '#FAFCFF',
-              }}
-            >
-              <IdenticalGrid gap={13.5} columnCount={6} width={size.width}>
-                {map(DATA, (itm, idx) => (
-                  <IGItem
-                    key={`_${idx}`}
-                    className="thumbnail"
-                    style={{ border: '1px solid #000' }}
-                  >
-                    <p>{idx + 1}</p>
-                  </IGItem>
-                ))}
-              </IdenticalGrid>
-            </Main>
-          </View>
-        )}
-      </SizeMe>
-    );
-  }
+function Demo() {
+  return (
+    <IdenticalGrid gap={13.5} columnCount={6} width={600}>
+      {DATA.map((num) => (
+        <IGItem
+          key={`_${num}`}
+          className="thumbnail"
+          style={{ border: '1px solid #000' }}
+        >
+          <p>{num}</p>
+        </IGItem>
+      ))}
+    </IdenticalGrid>
+  );
 }
 
-export default ViewComponents;
+export default Demo;
 ```

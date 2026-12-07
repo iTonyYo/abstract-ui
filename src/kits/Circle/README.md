@@ -4,12 +4,12 @@
 
 ## 属性
 
-| 属性      | 必须 | 描述      | 类型                   |
-| --------- | ---- | --------- | ---------------------- |
-| size      | ✓    | 直径      | String                 |
-| children  |      | 子元素    | `String|Object|Number` |
-| style     |      | 样式      | Object                 |
-| className |      | className | String                 |
+| 属性      | 必须 | 描述      | 类型    |
+| --------- | ---- | --------- | ------- |
+| size      | ✓    | 直径      | String  |
+| children  |      | 子元素    | `String | Object | Number` |
+| style     |      | 样式      | Object  |
+| className |      | className | String  |
 
 ## 示例
 
