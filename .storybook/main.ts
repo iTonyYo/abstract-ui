@@ -9,6 +9,10 @@ export default defineMain({
   ],
   staticDirs: ['../public'],
   addons: ['@storybook/addon-docs'],
+  features: {
+    menuOnboardingChecklist: false,
+    sidebarOnboardingChecklist: false,
+  },
   framework: {
     name: '@storybook/react-vite',
     options: {},
