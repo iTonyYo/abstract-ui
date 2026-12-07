@@ -70,21 +70,13 @@ const BASE_SECURITY_HEADERS: Record<string, string> = {
 };
 
 const IMMUTABLE_ASSET_RE =
-  /^(?:\/landing-[a-f0-9]{8}\.css$|\/storybook\/assets\/)/i;
+  /^(?:\/landing-[a-f0-9]{8}\.css$|\/storybook\/assets\/|\/storybook\/(?:sb-manager|sb-addons)-[a-f0-9]{8}\/|\/storybook\/vite-inject-mocker-entry-[a-f0-9]{8}\.js$)/i;
 const STATIC_ICON_PATHS = new Set([
   '/brand.svg',
   '/favicon.svg',
   '/storybook/brand.svg',
   '/storybook/favicon.svg',
 ]);
-
-const STORYBOOK_PRELOAD_LINK = [
-  '</storybook/sb-manager/runtime.js>; rel=modulepreload',
-  '</storybook/sb-manager/globals-runtime.js>; rel=modulepreload',
-  '</storybook/sb-common-assets/nunito-sans-regular.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin=anonymous',
-  '</storybook/index.json>; rel=preload; as=fetch; crossorigin=anonymous',
-  '</brand.svg>; rel=preload; as=image',
-].join(', ');
 
 const ROBOTS_BODY = new TextEncoder().encode('User-agent: *\nAllow: /\n');
 
@@ -145,16 +137,65 @@ function extractLandingPreloadLink(landingHtml: string): string | undefined {
   return cssMatch?.[1] ? `<${cssMatch[1]}>; rel=preload; as=style` : undefined;
 }
 
-function extractIframePreloadLink(iframeHtml: string): string | undefined {
+function extractStorybookPreloadLink(indexHtml: string): string {
+  const seen = new Set<string>();
   const links: string[] = [];
-  const jsMatch = iframeHtml.match(/src="\.?(\/assets\/iframe-[^"]+\.js)"/);
-  if (jsMatch?.[1]) {
-    links.push(`</storybook${jsMatch[1]}>; rel=modulepreload`);
+  const pushModule = (href: string) => {
+    const abs = href.startsWith('/storybook/') ? href : `/storybook${href}`;
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      links.push(`<${abs}>; rel=modulepreload`);
+    }
+  };
+
+  for (const m of indexHtml.matchAll(
+    /['"]\.?(\/sb-manager(?:-[a-f0-9]{8})?\/(?:runtime|globals-runtime)\.js)['"]/gi,
+  )) {
+    if (m[1]) pushModule(m[1]);
   }
-  const cssMatch = iframeHtml.match(/href="\.?(\/assets\/iframe-[^"]+\.css)"/);
-  if (cssMatch?.[1]) {
-    links.push(`</storybook${cssMatch[1]}>; rel=preload; as=style`);
+
+  links.push(
+    '</storybook/index.json>; rel=preload; as=fetch; crossorigin=anonymous',
+    '</brand.svg>; rel=preload; as=image',
+  );
+  return links.join(', ');
+}
+
+function extractIframePreloadLink(iframeHtml: string): string | undefined {
+  const seen = new Set<string>();
+  const links: string[] = [];
+  const push = (href: string, entry: string) => {
+    if (!seen.has(href)) {
+      seen.add(href);
+      links.push(entry);
+    }
+  };
+
+  for (const m of iframeHtml.matchAll(
+    /<script[^>]*\bsrc="\.?(\/[^"]+\.js)"/gi,
+  )) {
+    if (m[1]) {
+      const abs = `/storybook${m[1]}`;
+      push(abs, `<${abs}>; rel=modulepreload`);
+    }
   }
+  for (const m of iframeHtml.matchAll(
+    /<link[^>]*\brel="modulepreload"[^>]*\bhref="\.?(\/assets\/[^"]+\.js)"/gi,
+  )) {
+    if (m[1]) {
+      const abs = `/storybook${m[1]}`;
+      push(abs, `<${abs}>; rel=modulepreload`);
+    }
+  }
+  for (const m of iframeHtml.matchAll(
+    /<link[^>]*\brel="stylesheet"[^>]*\bhref="\.?(\/assets\/[^"]+\.css)"/gi,
+  )) {
+    if (m[1]) {
+      const abs = `/storybook${m[1]}`;
+      push(abs, `<${abs}>; rel=preload; as=style`);
+    }
+  }
+
   return links.length > 0 ? links.join(', ') : undefined;
 }
 
@@ -197,19 +238,16 @@ async function preloadStaticAssets(): Promise<{
     let preloadLink: string | undefined;
 
     if (isHtml) {
+      const htmlText = new TextDecoder().decode(rawBuf);
       if (urlPath === '/index.html') {
         csp = LANDING_CSP;
-        preloadLink = extractLandingPreloadLink(
-          new TextDecoder().decode(rawBuf),
-        );
+        preloadLink = extractLandingPreloadLink(htmlText);
       } else {
         csp = STORYBOOK_CSP;
         if (urlPath === '/storybook/index.html') {
-          preloadLink = STORYBOOK_PRELOAD_LINK;
+          preloadLink = extractStorybookPreloadLink(htmlText);
         } else if (urlPath === '/storybook/iframe.html') {
-          preloadLink = extractIframePreloadLink(
-            new TextDecoder().decode(rawBuf),
-          );
+          preloadLink = extractIframePreloadLink(htmlText);
         }
       }
     }
