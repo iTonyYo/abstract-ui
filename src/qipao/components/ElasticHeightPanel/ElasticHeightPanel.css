@@ -1,10 +1,10 @@
 .elastic-height-panel {
-  border: 1px solid #2D2F2F;
+  border: 1px solid #2d2f2f;
   background: #444646;
   box-shadow: 0px 10px 30px #000;
 }
 
 .elastic-height-panel > div {
-  background: #2D2F2F;
+  background: #2d2f2f;
   overflow: hidden;
 }

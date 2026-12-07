@@ -1,11 +1,10 @@
 .congruent-grid {
-  *zoom: 1;
   overflow: hidden;
 }
 
 .congruent-grid:before,
 .congruent-grid:after {
-  content: "";
+  content: '';
   display: table;
   line-height: 0;
 }

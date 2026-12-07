@@ -15,7 +15,7 @@
 }
 
 .brick:hover .brick-description {
-  color: #D0D0D0;
+  color: #d0d0d0;
 }
 
 /* 完整 */
@@ -74,21 +74,6 @@
   padding-top: 0;
   padding-bottom: 0;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 .brick-demo {
   width: 256px !important;

@@ -1,3 +1,3 @@
-const hasUpperCase = text => /[A-Z]/.test(text);
+const hasUpperCase = (text) => /[A-Z]/.test(text);
 
 export default hasUpperCase;

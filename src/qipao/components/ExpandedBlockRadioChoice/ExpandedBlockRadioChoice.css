@@ -1,7 +1,7 @@
 .expanded-block-radio-choice {
   cursor: pointer;
 
-  color: #A1A2A2;
+  color: #a1a2a2;
 
   height: 28px;
   border-radius: 3px;
@@ -11,5 +11,5 @@
 
 .expanded-block-radio-choice.active {
   color: #fff;
-  background: #EA514E;
+  background: #ea514e;
 }

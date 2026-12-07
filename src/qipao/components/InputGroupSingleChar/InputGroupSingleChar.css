@@ -1,4 +1,5 @@
-.activating, .inputting {
+.activating,
+.inputting {
   border-radius: 5px;
 }
 
@@ -13,55 +14,55 @@
 }
 
 @keyframes phs-1 {
-  0%{
-      background-position: 0 0;
+  0% {
+    background-position: 0 0;
   }
-  100%{
-      background-position: 800px 0;
+  100% {
+    background-position: 800px 0;
   }
 }
 
 @keyframes phs-2 {
-  0%{
-      background-position: -56px 0;
+  0% {
+    background-position: -56px 0;
   }
-  100%{
-      background-position: 744px 0;
+  100% {
+    background-position: 744px 0;
   }
 }
 
 @keyframes phs-3 {
-  0%{
-      background-position: -116px 0;
+  0% {
+    background-position: -116px 0;
   }
-  100%{
-      background-position: 684px 0;
+  100% {
+    background-position: 684px 0;
   }
 }
 
 @keyframes phs-4 {
-  0%{
-      background-position: -166px 0;
+  0% {
+    background-position: -166px 0;
   }
-  100%{
-      background-position: 634px 0;
+  100% {
+    background-position: 634px 0;
   }
 }
 
 @keyframes phs-5 {
-  0%{
-      background-position: -216px 0;
+  0% {
+    background-position: -216px 0;
   }
-  100%{
-      background-position: 584px 0;
+  100% {
+    background-position: 584px 0;
   }
 }
 
 @keyframes phs-6 {
-  0%{
-      background-position: -266px 0;
+  0% {
+    background-position: -266px 0;
   }
-  100%{
-      background-position: 534px 0;
+  100% {
+    background-position: 534px 0;
   }
 }

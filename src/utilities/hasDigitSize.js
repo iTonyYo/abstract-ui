@@ -5,7 +5,7 @@
 
 import size from './size.js';
 
-const hasDigitSize = password => {
+const hasDigitSize = (password) => {
   const digitPattern = /\d/g;
 
   return (
