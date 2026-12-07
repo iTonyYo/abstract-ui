@@ -13,7 +13,7 @@ const TitleBar = ({ children = '', onClose = () => {}, className = '' }) => (
       {children}
     </SingleLineText>
 
-    <ButtonClosePieceWindow onClick={onClose} />
+    <ButtonClosePieceWindow onClose={onClose} />
   </div>
 );
 
