@@ -1,11 +1,11 @@
-import React from 'react';
 import cn from 'classnames';
 
-function YGutter({ height, className = '', ...restProps }) {
+function YGutter({ height, className = '', style = {}, ...restProps }) {
   return (
     <div
       className={cn('y-gutter', className)}
       style={{
+        ...style,
         height,
       }}
       {...restProps}
