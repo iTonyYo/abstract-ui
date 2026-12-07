@@ -1,0 +1,31 @@
+# VCS & local workspace metadata
+.git
+.gitignore
+.mailmap
+.DS_Store
+.vscode
+.agents
+.claude
+AGENTS.md
+skills-lock.json
+
+# Dependencies & build outputs
+node_modules
+storybook-static
+coverage
+.bun
+*.log
+
+# Tooling, tests & docs not needed inside the container build
+tests
+.oxlintrc.json
+.editorconfig
+.npmrc
+mise.toml
+ecosystem.config.cjs
+Containerfile
+.containerignore
+compose.yaml
+README.md
+LICENSE.md
+CODE_OF_CONDUCT.md

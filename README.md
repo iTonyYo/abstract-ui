@@ -58,6 +58,24 @@ bun run build
 bun run serve
 ```
 
+#### Podman 容器化部署
+
+仓库内置多阶段 [Containerfile](./Containerfile) 与 [compose.yaml](./compose.yaml)（默认非 root 只读文件系统运行，提供 `/healthz` 健康检查）：
+
+```shell
+# 使用 Podman Compose 构建并后台启动（默认监听 127.0.0.1:8080）
+podman compose up -d --build
+
+# 如需指定端口或对外网网卡监听
+HOST_BIND=0.0.0.0 PORT=8080 podman compose up -d --build
+
+# 停止并清理容器
+podman compose down
+
+# 可选：启动容器化 Storybook 开发预览（端口 9009）
+podman compose --profile dev up storybook-dev
+```
+
 #### 测试、类型检查、代码检查与格式化
 
 ```shell

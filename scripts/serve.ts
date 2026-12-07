@@ -44,6 +44,16 @@ function resolveSafePath(pathname: string): string | null {
   return candidate;
 }
 
+function getCacheControl(pathname: string, filePath: string): string {
+  if (extname(filePath).toLowerCase() === '.html') {
+    return 'no-cache';
+  }
+  if (pathname.startsWith('/assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  return 'public, max-age=3600';
+}
+
 async function ensureBuilt(): Promise<void> {
   if (typeof Bun !== 'undefined') {
     const exists = await Bun.file(INDEX_FILE).exists();
@@ -85,6 +95,19 @@ async function resolveStaticFile(pathname: string): Promise<string | null> {
   return INDEX_FILE;
 }
 
+function registerGracefulShutdown(close: () => void | Promise<void>): void {
+  let shuttingDown = false;
+  const handleSignal = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void Promise.resolve(close()).finally(() => {
+      process.exit(0);
+    });
+  };
+  process.once('SIGTERM', handleSignal);
+  process.once('SIGINT', handleSignal);
+}
+
 await ensureBuilt();
 
 if (typeof Bun !== 'undefined') {
@@ -92,21 +115,65 @@ if (typeof Bun !== 'undefined') {
     hostname: HOST,
     port: PORT,
     async fetch(req) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: { Allow: 'GET, HEAD' },
+        });
+      }
+
       const url = new URL(req.url);
+      if (url.pathname === '/healthz') {
+        return new Response(req.method === 'HEAD' ? null : 'ok', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
       const target = await resolveStaticFile(url.pathname);
       if (!target) {
         return new Response('Bad Request', { status: 400 });
       }
-      return new Response(Bun.file(target));
+
+      const file = Bun.file(target);
+      const headers = {
+        'Content-Type': MIME_TYPES[extname(target).toLowerCase()] ?? file.type,
+        'Cache-Control': getCacheControl(url.pathname, target),
+      };
+      return new Response(req.method === 'HEAD' ? null : file, { headers });
     },
   });
+
+  registerGracefulShutdown(() => server.stop(true));
 
   console.log(
     `[abstract-ui] Bun 静态预览服务已启动: http://${server.hostname}:${server.port}`,
   );
 } else {
   const server = createServer(async (req, res) => {
+    const method = req.method ?? 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, {
+        Allow: 'GET, HEAD',
+        'Content-Type': 'text/plain; charset=utf-8',
+      });
+      res.end('Method Not Allowed');
+      return;
+    }
+
     const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
+    if (url.pathname === '/healthz') {
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(method === 'HEAD' ? undefined : 'ok');
+      return;
+    }
+
     const target = await resolveStaticFile(url.pathname);
     if (!target) {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -118,13 +185,23 @@ if (typeof Bun !== 'undefined') {
       const content = await readFile(target);
       const contentType =
         MIME_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': contentType });
-      res.end(content);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': getCacheControl(url.pathname, target),
+      });
+      res.end(method === 'HEAD' ? undefined : content);
     } catch {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
     }
   });
+
+  registerGracefulShutdown(
+    () =>
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      }),
+  );
 
   server.listen(PORT, HOST, () => {
     console.log(
