@@ -2,6 +2,11 @@ import { defineMain } from '@storybook/react-vite/node';
 
 export default defineMain({
   stories: ['../src/**/*.stories.@(ts|tsx)'],
+  storySorts: [
+    {
+      order: ['组件', ['平铺面板', '*'], '布局', '气泡', '*'],
+    },
+  ],
   staticDirs: ['../public'],
   addons: ['@storybook/addon-docs', '@storybook/addon-links'],
   framework: {
