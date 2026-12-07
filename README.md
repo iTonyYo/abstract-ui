@@ -58,10 +58,11 @@ bun run build
 bun run serve
 ```
 
-#### 测试、检查与格式化
+#### 测试、类型检查、代码检查与格式化
 
 ```shell
 bun test
+bun run typecheck
 bun run lint
 bun run format
 ```

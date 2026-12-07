@@ -2,5 +2,12 @@
 exact = true
 auto = "disable"
 
+[fmt]
+endOfLine = "lf"
+semi = true
+singleQuote = true
+tabWidth = 2
+trailingComma = "all"
+
 [test]
 preload = ["./tests/setup.ts"]
