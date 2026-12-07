@@ -1,16 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
-import times from 'lodash/times';
-import stubArray from 'lodash/stubArray';
-import stubFalse from 'lodash/stubFalse';
-import map from 'lodash/map';
-import isEmpty from 'lodash/isEmpty';
-import indexOf from 'lodash/indexOf';
-import join from 'lodash/join';
-import trim from 'lodash/trim';
-import split from 'lodash/split';
+import times from 'lodash-es/times.js';
+import stubFalse from 'lodash-es/stubFalse.js';
+import map from 'lodash-es/map.js';
+import isEmpty from 'lodash-es/isEmpty.js';
+import indexOf from 'lodash-es/indexOf.js';
+import join from 'lodash-es/join.js';
+import trim from 'lodash-es/trim.js';
+import split from 'lodash-es/split.js';
 
 import InputSingleChar from 'components/InputSingleChar';
 
@@ -19,26 +18,29 @@ import IGItem from 'layouts/IGItem';
 
 import './InputGroupSingleChar.css';
 
+const LOADER_KEYFRAME_COUNT = 6;
+
+const createEmptyValues = (charCount) => times(charCount, () => '');
+
 /**
  * 禁止自动提交，用户输入后，可能会因发现自己输入错
  * 误而修改，自动提交会导致用户没有机会立马修改，必
- * 须等候 `next()` 执行完毕，才可能有机会修改，这
+ * 须等候 `then()` 执行完毕，才可能有机会修改，这
  * 很耽误时间。
  *
  * 验证（规则：没空）
  *  - [X] 未通过验证聚焦从左往右第一个报错的输入框
  *
- * next({value, actions: {retype, reset}})
+ * then({value, actions: {retype, reset}})
  *  - [X] retype，重新输入
  *  - [X] reset，清空
  *
  * 待办：
  *  - [ ] 将验证逻辑分离，以 `props` 的方式传入；
- *  - [ ] `next()` 执行时机：回车；
+ *  - [ ] `then()` 执行时机：回车；
  *  - [ ] 支持自定义加载状态；
  *  - [ ] 是否保留报错状态，提供可配置的空间，如：出错的输入框显示成红色的；
  */
-let cachedValue;
 function InputGroupSingleChar({
   charCount,
   width,
@@ -51,15 +53,21 @@ function InputGroupSingleChar({
   ...restProps
 }) {
   const [inputting, updateInputtingIndex] = useState(0);
-  const [processing, updateProcessStatus] = useState(0);
-  const [cachedError, updateCachedError] = useState(
+  const [processing, updateProcessStatus] = useState(false);
+  const [cachedError, updateCachedError] = useState(() =>
     times(charCount, stubFalse),
   );
+  const [cachedValues, updateCachedValues] = useState(() =>
+    createEmptyValues(charCount),
+  );
+  const [prevCharCount, setPrevCharCount] = useState(charCount);
 
-  useEffect(() => {
-    cachedValue = times(charCount, stubArray);
-    return () => {};
-  }, [charCount]);
+  if (prevCharCount !== charCount) {
+    setPrevCharCount(charCount);
+    updateCachedValues(createEmptyValues(charCount));
+    updateCachedError(times(charCount, stubFalse));
+    updateInputtingIndex(0);
+  }
 
   return (
     <div
@@ -68,43 +76,39 @@ function InputGroupSingleChar({
     >
       {!processing ? (
         <IdenticalGrid gap={gap} columnCount={charCount} width={width}>
-          {times(charCount, index => (
+          {times(charCount, (index) => (
             <IGItem key={`_${index}`} className="inputting">
               <InputSingleChar
                 className={inputClass}
                 focus={inputting === index}
                 tabIndex={index}
                 error={cachedError[index]}
-                defaultValue={
-                  isEmpty(cachedValue)
-                    ? ''
-                    : isEmpty(cachedValue[index])
-                    ? ''
-                    : cachedValue[index][0]
-                }
+                defaultValue={cachedValues[index] ?? ''}
                 onDelete={({ tabIndex }) =>
                   handleDelete({
                     tabIndex,
                     updateInputtingIndex,
                   })
                 }
-                onPaste={e =>
+                onPaste={(e) =>
                   handlePaste({
                     e,
                     charCount,
+                    updateCachedValues,
                     updateCachedError,
                     updateInputtingIndex,
                     updateProcessStatus,
                     then,
                   })
                 }
-                afterChange={({ e, value, nextIndex }) =>
+                afterChange={({ value, nextIndex }) =>
                   handleChange({
-                    e,
                     value,
                     nextIndex,
                     index,
                     charCount,
+                    cachedValues,
+                    updateCachedValues,
                     updateCachedError,
                     updateInputtingIndex,
                     updateProcessStatus,
@@ -116,7 +120,7 @@ function InputGroupSingleChar({
           ))}
         </IdenticalGrid>
       ) : (
-        LoaderRender({ gap, charCount, width })
+        <LoaderRender gap={gap} charCount={charCount} width={width} />
       )}
     </div>
   );
@@ -125,19 +129,23 @@ function InputGroupSingleChar({
 function handlePaste({
   e,
   charCount,
+  updateCachedValues,
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
   then,
 }) {
   const copied = split(e.clipboardData.getData('text/plain'), '');
-
-  cachedValue = times(charCount, idx =>
-    isEmpty(copied[idx]) ? [''] : [copied[idx]],
+  const nextValues = times(charCount, (idx) =>
+    isEmpty(copied[idx]) ? '' : copied[idx],
   );
+
+  updateCachedValues(nextValues);
 
   validate({
     charCount,
+    values: nextValues,
+    updateCachedValues,
     updateCachedError,
     updateInputtingIndex,
     updateProcessStatus,
@@ -150,16 +158,22 @@ function handleChange({
   nextIndex,
   index,
   charCount,
+  cachedValues,
+  updateCachedValues,
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
   then,
 }) {
-  cachedValue[index][0] = value;
+  const nextValues = [...cachedValues];
+  nextValues[index] = value;
+  updateCachedValues(nextValues);
 
   if (nextIndex === charCount) {
     validate({
       charCount,
+      values: nextValues,
+      updateCachedValues,
       updateCachedError,
       updateInputtingIndex,
       updateProcessStatus,
@@ -169,51 +183,54 @@ function handleChange({
     return;
   }
 
-  !isEmpty(value) && updateInputtingIndex(nextIndex);
+  if (!isEmpty(value)) {
+    updateInputtingIndex(nextIndex);
+  }
 }
 
 function validate({
   charCount,
+  values,
+  updateCachedValues,
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
   then,
 }) {
-  const errorStatues = getErrorStatus(cachedValue);
+  const errorStatues = getErrorStatus(values);
 
-  hasError(errorStatues)
-    ? (() => {
-        updateCachedError(getErrorStatus(cachedValue));
-        updateInputtingIndex(indexOf(errorStatues, true));
-      })()
-    : (() => {
-        updateInputtingIndex(0);
-        updateProcessStatus(true);
+  if (hasError(errorStatues)) {
+    updateCachedError(errorStatues);
+    updateInputtingIndex(indexOf(errorStatues, true));
+    return;
+  }
 
-        then({
-          value: trim(join(cachedValue, '')),
-          actions: {
-            retype: () => {
-              updateCachedError(times(charCount, stubFalse));
-              updateProcessStatus(false);
-            },
+  updateInputtingIndex(0);
+  updateProcessStatus(true);
 
-            reset: () => {
-              cachedValue = times(charCount, stubArray);
-              updateCachedError(times(charCount, stubFalse));
-              updateProcessStatus(false);
-            },
-          },
-        });
-      })();
+  then({
+    value: trim(join(values, '')),
+    actions: {
+      retype: () => {
+        updateCachedError(times(charCount, stubFalse));
+        updateProcessStatus(false);
+      },
+
+      reset: () => {
+        updateCachedValues(createEmptyValues(charCount));
+        updateCachedError(times(charCount, stubFalse));
+        updateProcessStatus(false);
+      },
+    },
+  });
 }
 
 function handleDelete({ tabIndex, updateInputtingIndex }) {
-  if (!!tabIndex) updateInputtingIndex(tabIndex - 1);
+  if (tabIndex) updateInputtingIndex(tabIndex - 1);
 }
 
 function getErrorStatus(target) {
-  return map(target, val => isEmpty(val) || isEmpty(val[0]));
+  return map(target, (val) => isEmpty(val));
 }
 
 function hasError(errorStatues) {
@@ -223,12 +240,12 @@ function hasError(errorStatues) {
 function LoaderRender({ gap, charCount, width }) {
   return (
     <IdenticalGrid gap={gap} columnCount={charCount} width={width}>
-      {times(charCount, index => (
+      {times(charCount, (index) => (
         <IGItem
           key={`${index}-`}
           className="activating"
           style={{
-            animationName: `phs-${index + 1}`,
+            animationName: `phs-${(index % LOADER_KEYFRAME_COUNT) + 1}`,
           }}
         />
       ))}

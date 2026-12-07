@@ -1,14 +1,14 @@
-input {
+.input-single-char {
   font-size: 3.2rem;
   line-height: 3.5rem;
   border-radius: 2px;
-  border: 1px solid #EFEFEF;
+  border: 1px solid #efefef;
   width: inherit;
   height: inherit;
   box-sizing: border-box;
   background: #fff;
 }
 
-input.error {
+.input-single-char.error {
   border-color: #f00;
 }

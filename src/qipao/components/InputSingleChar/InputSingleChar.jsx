@@ -1,9 +1,9 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
-import isEmpty from 'lodash/isEmpty';
-import size from 'lodash/size';
+import isEmpty from 'lodash-es/isEmpty.js';
+import size from 'lodash-es/size.js';
 
 import './InputSingleChar.css';
 
@@ -23,24 +23,28 @@ function InputSingleChar({
   ...restProps
 }) {
   const [value, updateValue] = useState(defaultValue);
+  const [prevDefaultValue, setPrevDefaultValue] = useState(defaultValue);
   const eleIpt = useRef(null);
 
-  useEffect(() => {
-    focus && eleIpt.current.focus();
-  });
+  if (prevDefaultValue !== defaultValue) {
+    setPrevDefaultValue(defaultValue);
+    updateValue(defaultValue);
+  }
 
   useEffect(() => {
-    updateValue(defaultValue);
-  }, [defaultValue]);
+    if (focus) {
+      eleIpt.current?.focus();
+    }
+  }, [focus]);
 
   return (
     <input
       ref={eleIpt}
       type="text"
-      className={cn('text-center', { error }, className)}
+      className={cn('input-single-char text-center', { error }, className)}
       value={value}
-      onKeyDown={e => {
-        if (e.keyCode === 8) {
+      onKeyDown={(e) => {
+        if (e.key === 'Backspace') {
           if (isEmpty(e.currentTarget.value)) {
             onDelete({
               tabIndex,
@@ -48,15 +52,22 @@ function InputSingleChar({
           }
         }
       }}
-      onPaste={e => {
-        if (size(e.clipboardData.getData('text/plain')) > 1) {
+      onPaste={(e) => {
+        e.preventDefault();
+        const text = e.clipboardData.getData('text/plain');
+        if (size(text) > 1) {
           onPaste(e);
           return;
         }
 
-        updateValue(e.clipboardData.getData('text/plain'));
+        updateValue(text);
+        afterChange({
+          e,
+          value: text,
+          nextIndex: tabIndex + 1,
+        });
       }}
-      onChange={e => {
+      onChange={(e) => {
         const val = e.currentTarget.value;
         if (val.length <= 1) {
           updateValue(val);
