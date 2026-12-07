@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 
-import { CopyToClipboard } from 'react-copy-to-clipboard';
-import Qrcode from 'qrcode.react';
+import { QRCodeSVG } from 'qrcode.react';
 import cn from 'classnames';
 
 import join from 'utilities/join';
@@ -24,33 +23,70 @@ import TiledPanel from 'components/TiledPanel';
 
 import './LetItBePublicPiece.css';
 
+async function copyText(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // 回退到 DOM 选择复制
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand('copy');
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+}
+
 const LetItBePublicPiece = ({
   positionInPieceOpenedHistory,
 
   defaultPosition = { x: 0, y: 0 },
 
-  collectionIndex,
-  collections,
+  collectionIndex = 0,
+  collections = [],
   host = '',
   code = '',
 
-  closePieceLetItBePublic,
-  updateCollectionVisibleType,
+  closePieceLetItBePublic = () => {},
+  updateCollectionVisibleType = () => {},
 }) => {
-  const [
-    accessCodeSetupPanelVisible,
-    toggleAccessCodeSetupPanelVisible,
-  ] = useState(false);
+  const currentCollection = collections[collectionIndex] ?? {
+    userId: '',
+    collectionId: '',
+    visibleType: 'private',
+    title: '',
+  };
+
+  const [accessCodeSetupPanelVisible, toggleAccessCodeSetupPanelVisible] =
+    useState(false);
 
   const [accessCode, updateAccessCode] = useState(code);
   const [sharedStateUI, updateSharedStateUI] = useState(
-    collections[collectionIndex].visibleType,
+    currentCollection.visibleType,
   );
+
+  const publicUrl = getPublicUrl({
+    host,
+    userId: currentCollection.userId,
+    collectionId: currentCollection.collectionId,
+  });
 
   return (
     <PieceWindow
       w="280px"
-      name={collections[collectionIndex].title}
+      name={currentCollection.title}
       defaultPosition={defaultPosition}
       className="let-it-be-public-piece"
       onClose={() => {
@@ -108,17 +144,12 @@ const LetItBePublicPiece = ({
           }}
         >
           <XyCenter>
-            <Qrcode
+            <QRCodeSVG
               bgColor="#363636"
               fgColor="#fff"
               level="H"
-              renderAs="svg"
               size={220 - 15 * 2}
-              value={getPublicUrl({
-                host,
-                userId: collections[collectionIndex].userId,
-                collectionId: collections[collectionIndex].collectionId,
-              })}
+              value={publicUrl}
             />
           </XyCenter>
         </div>
@@ -130,27 +161,18 @@ const LetItBePublicPiece = ({
           <Expanded2ColsLayout split={0.65}>
             <div className="unselectable public-url">
               <PaddingBox padding="0 11px" className="y-center">
-                <SingleLineText size="12px">
-                  {getPublicUrl({
-                    host,
-                    userId: collections[collectionIndex].userId,
-                    collectionId: collections[collectionIndex].collectionId,
-                  })}
-                </SingleLineText>
+                <SingleLineText size="12px">{publicUrl}</SingleLineText>
               </PaddingBox>
             </div>
 
-            <CopyToClipboard
-              text={getPublicUrl({
-                host,
-                userId: collections[collectionIndex].userId,
-                collectionId: collections[collectionIndex].collectionId,
-              })}
+            <div
+              className="unselectable btn-copy"
+              onClick={() => {
+                void copyText(publicUrl);
+              }}
             >
-              <div className="unselectable btn-copy">
-                <InlineXyCenter>复制链接</InlineXyCenter>
-              </div>
-            </CopyToClipboard>
+              <InlineXyCenter>复制链接</InlineXyCenter>
+            </div>
           </Expanded2ColsLayout>
         </RoundCornerExpandedMask>
       </PaddingBox>
@@ -172,7 +194,7 @@ const LetItBePublicPiece = ({
 
               updateCollectionVisibleType({
                 pivot: collectionIndex,
-                collectionId: collections[collectionIndex].collectionId,
+                collectionId: currentCollection.collectionId,
                 modificationDetails: {
                   visibleType: 'private',
                 },
@@ -194,7 +216,7 @@ const LetItBePublicPiece = ({
 
               updateCollectionVisibleType({
                 pivot: collectionIndex,
-                collectionId: collections[collectionIndex].collectionId,
+                collectionId: currentCollection.collectionId,
                 modificationDetails: {
                   visibleType: 'public',
                 },
