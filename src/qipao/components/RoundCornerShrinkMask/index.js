@@ -1,3 +1,3 @@
-import RoundCornerShrinkMask from './RoundCornerShrinkMask';
+import RoundCornerShrinkMask from './RoundCornerShrinkMask.jsx';
 
 export default RoundCornerShrinkMask;

@@ -1,3 +1,3 @@
-import Stack from './Stack';
+import Stack from './Stack.jsx';
 
 export default Stack;

@@ -1,3 +1,3 @@
-import CongruentGrid from './CongruentGrid';
+import CongruentGrid from './CongruentGrid.jsx';
 
 export default CongruentGrid;

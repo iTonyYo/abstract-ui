@@ -1,3 +1,3 @@
-import InputGroupSingleChar from './InputGroupSingleChar';
+import InputGroupSingleChar from './InputGroupSingleChar.jsx';
 
 export default InputGroupSingleChar;

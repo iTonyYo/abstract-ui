@@ -1,3 +1,3 @@
-import IdenticalGrid from './IdenticalGrid';
+import IdenticalGrid from './IdenticalGrid.jsx';
 
 export default IdenticalGrid;

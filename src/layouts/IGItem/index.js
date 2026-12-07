@@ -1,3 +1,3 @@
-import IGItem from './IGItem';
+import IGItem from './IGItem.jsx';
 
 export default IGItem;

@@ -1,3 +1,3 @@
-import ExpandedBlockRadioChoice from './ExpandedBlockRadioChoice';
+import ExpandedBlockRadioChoice from './ExpandedBlockRadioChoice.jsx';
 
 export default ExpandedBlockRadioChoice;

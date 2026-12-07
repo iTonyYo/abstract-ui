@@ -1,3 +1,3 @@
-import Measure from './Measure';
+import Measure from './Measure.jsx';
 
 export default Measure;

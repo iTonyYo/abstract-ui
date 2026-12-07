@@ -1,3 +1,3 @@
-import PaddingBox from './PaddingBox';
+import PaddingBox from './PaddingBox.jsx';
 
 export default PaddingBox;

@@ -1,3 +1,3 @@
-import YGutter from './YGutter';
+import YGutter from './YGutter.jsx';
 
 export default YGutter;

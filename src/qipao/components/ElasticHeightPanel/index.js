@@ -1,3 +1,3 @@
-import ElasticHeightPanel from './ElasticHeightPanel';
+import ElasticHeightPanel from './ElasticHeightPanel.jsx';
 
 export default ElasticHeightPanel;

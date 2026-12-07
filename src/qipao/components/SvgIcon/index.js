@@ -1,3 +1,3 @@
-import SvgIcon from './SvgIcon';
+import SvgIcon from './SvgIcon.jsx';
 
 export default SvgIcon;

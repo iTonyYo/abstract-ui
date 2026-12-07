@@ -1,3 +1,3 @@
-import EditCollectionPiece from './EditCollectionPiece';
+import EditCollectionPiece from './EditCollectionPiece.jsx';
 
 export default EditCollectionPiece;

@@ -1,3 +1,3 @@
-import RoundCornerExpandedMask from './RoundCornerExpandedMask';
+import RoundCornerExpandedMask from './RoundCornerExpandedMask.jsx';
 
 export default RoundCornerExpandedMask;

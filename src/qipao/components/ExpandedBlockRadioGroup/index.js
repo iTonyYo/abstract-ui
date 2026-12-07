@@ -1,3 +1,3 @@
-import ExpandedBlockRadioGroup from './ExpandedBlockRadioGroup';
+import ExpandedBlockRadioGroup from './ExpandedBlockRadioGroup.jsx';
 
 export default ExpandedBlockRadioGroup;

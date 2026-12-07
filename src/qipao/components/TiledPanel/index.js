@@ -1,3 +1,3 @@
-import TiledPanel from './TiledPanel';
+import TiledPanel from './TiledPanel.jsx';
 
 export default TiledPanel;

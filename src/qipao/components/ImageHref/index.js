@@ -1,3 +1,3 @@
-import ImageHref from './ImageHref';
+import ImageHref from './ImageHref.jsx';
 
 export default ImageHref;

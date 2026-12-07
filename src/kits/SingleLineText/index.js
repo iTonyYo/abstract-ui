@@ -1,3 +1,3 @@
-import SingleLineText from './SingleLineText';
+import SingleLineText from './SingleLineText.jsx';
 
 export default SingleLineText;

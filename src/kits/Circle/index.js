@@ -1,3 +1,3 @@
-import Circle from './Circle';
+import Circle from './Circle.jsx';
 
 export default Circle;

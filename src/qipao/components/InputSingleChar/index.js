@@ -1,3 +1,3 @@
-import InputSingleChar from './InputSingleChar';
+import InputSingleChar from './InputSingleChar.jsx';
 
 export default InputSingleChar;

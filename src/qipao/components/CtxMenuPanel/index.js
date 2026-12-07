@@ -1,3 +1,3 @@
-import CtxMenuPanel from './CtxMenuPanel';
+import CtxMenuPanel from './CtxMenuPanel.jsx';
 
 export default CtxMenuPanel;

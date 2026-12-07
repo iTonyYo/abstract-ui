@@ -1,3 +1,3 @@
-import PieceWindow from './PieceWindow';
+import PieceWindow from './PieceWindow.jsx';
 
 export default PieceWindow;

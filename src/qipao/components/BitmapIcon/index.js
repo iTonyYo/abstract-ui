@@ -1,3 +1,3 @@
-import BitmapIcon from './BitmapIcon';
+import BitmapIcon from './BitmapIcon.jsx';
 
 export default BitmapIcon;

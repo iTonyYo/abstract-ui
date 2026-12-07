@@ -1,3 +1,3 @@
-import LetItBePublicPiece from './LetItBePublicPiece';
+import LetItBePublicPiece from './LetItBePublicPiece.jsx';
 
 export default LetItBePublicPiece;

@@ -1,3 +1,3 @@
-import InlineXyCenter from './InlineXyCenter';
+import InlineXyCenter from './InlineXyCenter.jsx';
 
 export default InlineXyCenter;

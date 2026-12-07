@@ -1,3 +1,3 @@
-import CleanHref from './CleanHref';
+import CleanHref from './CleanHref.jsx';
 
 export default CleanHref;
