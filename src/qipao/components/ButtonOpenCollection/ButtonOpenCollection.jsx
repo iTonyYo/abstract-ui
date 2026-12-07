@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
@@ -8,6 +7,8 @@ import SingleLineText from 'kits/SingleLineText';
 
 import UpdatedNotifer from './UpdatedNotifer';
 import Logo from './Logo';
+
+import './ButtonOpenCollection.css';
 
 const ButtonOpenCollection = ({
   children,
@@ -28,9 +29,9 @@ const ButtonOpenCollection = ({
         0 ${showLogo ? '41px' : '10px'} 0 ${showNotifer ? '18px' : '10px'}
       `}
     >
-      { showNotifer && <UpdatedNotifer /> }
+      {showNotifer && <UpdatedNotifer />}
       <SingleLineText size="16px">{children}</SingleLineText>
-      { showLogo && <Logo src="https://picsum.photos/25/25" to="#" /> }
+      {showLogo && <Logo src="https://picsum.photos/25/25" to="#" />}
     </Box>
   </div>
 );
