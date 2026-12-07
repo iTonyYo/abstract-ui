@@ -1,10 +1,10 @@
-import React, { cloneElement, Children } from 'react';
+import { cloneElement, Children } from 'react';
 import PropTypes from 'prop-types';
-import { isEqual, merge } from 'lodash';
+import { isEqual, merge } from 'lodash-es';
 import cn from 'classnames';
 
 function IdenticalGrid({
-  style,
+  style = {},
   className = '',
 
   children,
@@ -21,36 +21,31 @@ function IdenticalGrid({
   return (
     <div
       className={cn('clearfix identical-grid', className)}
-      style={merge(style, {
+      style={merge({}, style, {
         width,
       })}
       {...restProps}
     >
       {Children.map(children, (ele, idx) =>
-        cloneElement(
-          ele,
+        cloneElement(ele, {
+          key: `_${idx}`,
 
-          {
-            key: `_${idx}`,
+          style: merge(
+            {},
+            ele.props.style,
 
-            style: merge(
-              ele.props.style,
+            {
+              float: 'left',
+              width: `${size}px`,
+              height: `${size}px`,
+            },
 
-              {
-                float: 'left',
-                width: `${size}px`,
-                height: `${size}px`,
-              },
-
-              {
-                marginRight: isEqual((idx + 1) % columnCount, 0)
-                  ? 0
-                  : `${gap}px`,
-                marginTop: idx + 1 > columnCount ? `${gap}px` : 0,
-              },
-            ),
-          },
-        ),
+            {
+              marginRight: isEqual((idx + 1) % columnCount, 0) ? 0 : `${gap}px`,
+              marginTop: idx + 1 > columnCount ? `${gap}px` : 0,
+            },
+          ),
+        }),
       )}
     </div>
   );
