@@ -60,10 +60,13 @@ bun run serve
 
 #### Podman 容器化部署
 
-仓库内置多阶段 [Containerfile](./Containerfile) 与 [compose.yaml](./compose.yaml)（默认非 root 只读文件系统运行，提供 `/healthz` 健康检查）：
+仓库内置单文件多目标 [Containerfile](./Containerfile)（默认 `runtime` 独立多阶段构建，另含 `prebuilt` 预构建极速目标）与 [compose.yaml](./compose.yaml)（默认非 root 只读文件系统运行，启动时将预压缩 `.br`/`.gz` 静态资产全量常驻内存并提供 `/healthz` 探针与 ETag 304）：
 
 ```shell
-# 使用 Podman Compose 构建并后台启动（默认监听 127.0.0.1:8080）
+# 推荐：本地极速构建 + 预压缩 + rsync 同步至 woz 并通过 Podman 启动（耗时仅数秒）
+bun run deploy:woz
+
+# 独立环境：直接多阶段构建并后台启动（默认监听 127.0.0.1:8080）
 podman compose up -d --build
 
 # 如需指定端口或对外网网卡监听

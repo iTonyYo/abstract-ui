@@ -14,6 +14,7 @@
     "precompress": "bun run scripts/precompress.ts",
     "serve": "bun run scripts/serve.ts",
     "online": "bun run scripts/serve.ts",
+    "deploy:woz": "bun run scripts/deploy.ts",
     "remount": "bun run scripts/remount.ts",
     "typecheck": "bun --bun tsc --noEmit",
     "lint": "bun --bun oxlint --type-aware --deny-warnings",
