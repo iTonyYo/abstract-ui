@@ -1,5 +1,4 @@
-import React from 'react';
-
+import { useRef } from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 import merge from 'deepmerge';
@@ -25,41 +24,46 @@ const PieceWindow = ({
   style = {},
 
   ...restProps
-}) => (
-  <Draggable handle=".piece-name">
-    <div
-      style={{
-        width: w,
-        height: h,
-        position: 'absolute',
-        zIndex: 10000,
-        top: defaultPosition.y,
-        left: defaultPosition.x,
-      }}
-    >
-      <RoundCornerShrinkMask
-        radius="6px"
-        className={cn('unselectable piece-window', className)}
-        {...restProps}
-      >
-        <PaddingBox
-          padding="30px 0 0 0"
-          style={merge(
-            {
-              width: w,
-              height: h,
-            },
-            style,
-          )}
-        >
-          <TitleBar onClose={onClose}>{name}</TitleBar>
+}) => {
+  const nodeRef = useRef(null);
 
-          {children}
-        </PaddingBox>
-      </RoundCornerShrinkMask>
-    </div>
-  </Draggable>
-);
+  return (
+    <Draggable handle=".piece-name" nodeRef={nodeRef}>
+      <div
+        ref={nodeRef}
+        style={{
+          width: w,
+          height: h,
+          position: 'absolute',
+          zIndex: 10000,
+          top: defaultPosition.y,
+          left: defaultPosition.x,
+        }}
+      >
+        <RoundCornerShrinkMask
+          radius="6px"
+          className={cn('unselectable piece-window', className)}
+          {...restProps}
+        >
+          <PaddingBox
+            padding="30px 0 0 0"
+            style={merge(
+              {
+                width: w,
+                height: h,
+              },
+              style,
+            )}
+          >
+            <TitleBar onClose={onClose}>{name}</TitleBar>
+
+            {children}
+          </PaddingBox>
+        </RoundCornerShrinkMask>
+      </div>
+    </Draggable>
+  );
+};
 
 PieceWindow.propTypes = {
   w: PropTypes.string.isRequired,
