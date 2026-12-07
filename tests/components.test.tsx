@@ -225,8 +225,9 @@ describe('qipao components & pieces', () => {
     ).toBe('16px');
   });
 
-  test('InputSingleChar and InputGroupSingleChar handle typing and backspace', () => {
+  test('InputSingleChar and InputGroupSingleChar handle typing, backspace, and sync reset', () => {
     let deletedIndex = -1;
+    let submitted = '';
     const { container } = render(
       <>
         <InputSingleChar
@@ -239,7 +240,10 @@ describe('qipao components & pieces', () => {
           charCount={4}
           width={200}
           gap={8}
-          then={() => {}}
+          then={({ value, actions }) => {
+            submitted = value;
+            actions.reset();
+          }}
         />
       </>,
     );
@@ -249,6 +253,24 @@ describe('qipao components & pieces', () => {
       fireEvent.keyDown(firstInput, { key: 'Backspace' });
     }
     expect(deletedIndex).toBe(2);
+
+    const groupInputs = Array.from(
+      container.querySelectorAll<HTMLInputElement>(
+        '.ipts-group-single-char input',
+      ),
+    );
+    expect(groupInputs).toHaveLength(4);
+    for (const [idx, ch] of ['1', '2', '3', '4'].entries()) {
+      fireEvent.change(groupInputs[idx], { target: { value: ch } });
+    }
+    expect(submitted).toBe('1234');
+
+    const resetInputs = Array.from(
+      container.querySelectorAll<HTMLInputElement>(
+        '.ipts-group-single-char input',
+      ),
+    );
+    expect(resetInputs.map((el) => el.value)).toEqual(['', '', '', '']);
   });
 
   test('EditCollectionPiece and LetItBePublicPiece render under React 19 cleanly', () => {

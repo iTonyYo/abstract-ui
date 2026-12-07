@@ -81,6 +81,7 @@ function InputGroupSingleChar({
 }: InputGroupSingleCharProps) {
   const [inputting, updateInputtingIndex] = useState(0);
   const [processing, updateProcessStatus] = useState(false);
+  const [resetEpoch, setResetEpoch] = useState(0);
   const [cachedError, updateCachedError] = useState<boolean[]>(() =>
     times(charCount, stubFalse),
   );
@@ -94,6 +95,7 @@ function InputGroupSingleChar({
     updateCachedValues(createEmptyValues(charCount));
     updateCachedError(times(charCount, stubFalse));
     updateInputtingIndex(0);
+    setResetEpoch((epoch) => epoch + 1);
   }
 
   return (
@@ -102,9 +104,14 @@ function InputGroupSingleChar({
       {...restProps}
     >
       {!processing ? (
-        <IdenticalGrid gap={gap} columnCount={charCount} width={width}>
+        <IdenticalGrid
+          key={resetEpoch}
+          gap={gap}
+          columnCount={charCount}
+          width={width}
+        >
           {times(charCount, (index) => (
-            <IGItem key={`_${index}`} className="inputting">
+            <IGItem key={`${resetEpoch}_${index}`} className="inputting">
               <InputSingleChar
                 className={inputClass}
                 focus={inputting === index}
@@ -125,6 +132,7 @@ function InputGroupSingleChar({
                     updateCachedError,
                     updateInputtingIndex,
                     updateProcessStatus,
+                    setResetEpoch,
                     onComplete: then,
                   })
                 }
@@ -139,6 +147,7 @@ function InputGroupSingleChar({
                     updateCachedError,
                     updateInputtingIndex,
                     updateProcessStatus,
+                    setResetEpoch,
                     onComplete: then,
                   })
                 }
@@ -159,6 +168,7 @@ interface StateHandlers {
   updateCachedError: Dispatch<SetStateAction<boolean[]>>;
   updateInputtingIndex: Dispatch<SetStateAction<number>>;
   updateProcessStatus: Dispatch<SetStateAction<boolean>>;
+  setResetEpoch: Dispatch<SetStateAction<number>>;
   onComplete: (payload: InputGroupSingleCharCompletePayload) => void;
 }
 
@@ -169,6 +179,7 @@ function handlePaste({
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
+  setResetEpoch,
   onComplete,
 }: StateHandlers & { e: ClipboardEvent<HTMLInputElement> }) {
   const copied = split(e.clipboardData.getData('text/plain'), '');
@@ -185,6 +196,7 @@ function handlePaste({
     updateCachedError,
     updateInputtingIndex,
     updateProcessStatus,
+    setResetEpoch,
     onComplete,
   });
 }
@@ -199,6 +211,7 @@ function handleChange({
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
+  setResetEpoch,
   onComplete,
 }: StateHandlers & {
   value: string;
@@ -218,6 +231,7 @@ function handleChange({
       updateCachedError,
       updateInputtingIndex,
       updateProcessStatus,
+      setResetEpoch,
       onComplete,
     });
 
@@ -236,6 +250,7 @@ function validate({
   updateCachedError,
   updateInputtingIndex,
   updateProcessStatus,
+  setResetEpoch,
   onComplete,
 }: StateHandlers & { values: string[] }) {
   const errorStatues = getErrorStatus(values);
@@ -261,6 +276,7 @@ function validate({
         updateCachedValues(createEmptyValues(charCount));
         updateCachedError(times(charCount, stubFalse));
         updateProcessStatus(false);
+        setResetEpoch((epoch) => epoch + 1);
       },
     },
   });
