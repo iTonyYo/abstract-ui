@@ -110,7 +110,11 @@ class Masonry extends Component<MasonryProps, MasonryState> {
   }
 
   componentDidUpdate(prevProps: MasonryProps): void {
-    if (prevProps.identity !== this.props.identity) {
+    if (
+      prevProps.identity !== this.props.identity ||
+      prevProps.cellCount !== this.props.cellCount ||
+      prevProps.columnWidth !== this.props.columnWidth
+    ) {
       this.scheduleRemeasure();
     }
   }
