@@ -1,4 +1,4 @@
-import React, { Children, cloneElement } from 'react';
+import { Children, cloneElement } from 'react';
 import PropTypes from 'prop-types';
 
 import cn from 'classnames';
@@ -14,15 +14,16 @@ const ExpandedBlockRadioGroup = ({
 }) => (
   <div className={cn('expanded-block-radio-group', className)} {...restProps}>
     {Children.map(children, (ele, idx) => [
-      idx !== 0 && <YGutter height="5px" />,
+      idx !== 0 && <YGutter key={`gutter_${idx}`} height="5px" />,
       cloneElement(ele, {
         key: `_${idx}`,
-        className:
-          selected === ele.props.value
-            ? `${ele.props.className} active`
-            : ele.props.className,
-        onClick: e => {
-          isFunction(ele.props.onClick) && ele.props.onClick({ e });
+        className: cn(ele.props.className, {
+          active: selected === ele.props.value,
+        }),
+        onClick: (e) => {
+          if (isFunction(ele.props.onClick)) {
+            ele.props.onClick({ e });
+          }
         },
       }),
     ])}
