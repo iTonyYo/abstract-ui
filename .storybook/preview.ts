@@ -44,6 +44,6 @@ export default definePreview({
     },
   },
   initialGlobals: {
-    backgrounds: { value: 'dark' },
+    backgrounds: { value: 'dark', grid: true },
   },
 });
