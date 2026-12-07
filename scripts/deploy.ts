@@ -19,7 +19,7 @@ async function run(cmd: string[], cwd = ROOT_DIR): Promise<void> {
   }
 }
 
-console.log('[deploy] 1/4 本地构建并预压缩 Storybook 静态产物...');
+console.log('[deploy] 1/4 本地构建并预压缩站点与 Storybook 静态产物...');
 await run(['bun', 'run', 'build']);
 
 console.log(
@@ -28,14 +28,14 @@ console.log(
 await run([
   'ssh',
   REMOTE_HOST,
-  `mkdir -p ${REMOTE_DIR}/scripts ${REMOTE_DIR}/storybook-static`,
+  `mkdir -p ${REMOTE_DIR}/scripts ${REMOTE_DIR}/dist && rm -rf ${REMOTE_DIR}/storybook-static`,
 ]);
 await run([
   'rsync',
   '-az',
   '--delete',
-  'storybook-static/',
-  `${REMOTE_HOST}:${REMOTE_DIR}/storybook-static/`,
+  'dist/',
+  `${REMOTE_HOST}:${REMOTE_DIR}/dist/`,
 ]);
 await run([
   'rsync',

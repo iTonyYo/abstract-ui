@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 
-const STATIC_DIR = resolve(import.meta.dirname, '..', 'storybook-static');
+const STATIC_DIR = resolve(import.meta.dirname, '..', 'dist');
 const INDEX_FILE = join(STATIC_DIR, 'index.html');
 const PORT = Number(process.env.PORT ?? 8080);
 const HOST = process.env.HOST ?? '127.0.0.1';
@@ -35,6 +35,19 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const LANDING_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join('; ');
+
 const STORYBOOK_CSP = [
   "default-src 'none'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
@@ -49,18 +62,27 @@ const STORYBOOK_CSP = [
   "form-action 'none'",
 ].join('; ');
 
-const SECURITY_HEADERS: Record<string, string> = {
+const BASE_SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
-const INDEX_PRELOAD_LINK = [
-  '</sb-manager/runtime.js>; rel=modulepreload',
-  '</sb-manager/globals-runtime.js>; rel=modulepreload',
-  '</sb-common-assets/nunito-sans-regular.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin=anonymous',
+const IMMUTABLE_ASSET_RE =
+  /^(?:\/landing-[a-f0-9]{8}\.css$|\/storybook\/assets\/)/i;
+const STATIC_ICON_PATHS = new Set([
+  '/brand.svg',
+  '/favicon.svg',
+  '/storybook/brand.svg',
+  '/storybook/favicon.svg',
+]);
+
+const STORYBOOK_PRELOAD_LINK = [
+  '</storybook/sb-manager/runtime.js>; rel=modulepreload',
+  '</storybook/sb-manager/globals-runtime.js>; rel=modulepreload',
+  '</storybook/sb-common-assets/nunito-sans-regular.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin=anonymous',
+  '</storybook/index.json>; rel=preload; as=fetch; crossorigin=anonymous',
   '</brand.svg>; rel=preload; as=image',
 ].join(', ');
 
@@ -88,6 +110,8 @@ interface CachedAsset {
   cacheControl: string;
   lastModified: string;
   isHtml: boolean;
+  frameOptions: 'DENY' | 'SAMEORIGIN';
+  csp?: string;
   preloadLink?: string;
   compressible: boolean;
   raw: EncodedVariant;
@@ -98,29 +122,38 @@ interface CachedAsset {
 function getCacheControl(urlPath: string, ext: string): string {
   if (
     ext === '.html' ||
-    urlPath === '/index.json' ||
-    urlPath === '/project.json'
+    urlPath.endsWith('/index.json') ||
+    urlPath.endsWith('/project.json')
   ) {
     return 'no-cache';
   }
-  if (urlPath.startsWith('/assets/')) {
+  if (IMMUTABLE_ASSET_RE.test(urlPath)) {
     return 'public, max-age=31536000, immutable';
   }
-  if (urlPath.startsWith('/sb-common-assets/') || ext === '.woff2') {
+  if (
+    urlPath.startsWith('/storybook/sb-common-assets/') ||
+    ext === '.woff2' ||
+    STATIC_ICON_PATHS.has(urlPath)
+  ) {
     return 'public, max-age=2592000, immutable';
   }
   return 'public, max-age=3600, stale-while-revalidate=86400';
+}
+
+function extractLandingPreloadLink(landingHtml: string): string | undefined {
+  const cssMatch = landingHtml.match(/href="(\/landing-[a-f0-9]{8}\.css)"/i);
+  return cssMatch?.[1] ? `<${cssMatch[1]}>; rel=preload; as=style` : undefined;
 }
 
 function extractIframePreloadLink(iframeHtml: string): string | undefined {
   const links: string[] = [];
   const jsMatch = iframeHtml.match(/src="\.?(\/assets\/iframe-[^"]+\.js)"/);
   if (jsMatch?.[1]) {
-    links.push(`<${jsMatch[1]}>; rel=modulepreload`);
+    links.push(`</storybook${jsMatch[1]}>; rel=modulepreload`);
   }
   const cssMatch = iframeHtml.match(/href="\.?(\/assets\/iframe-[^"]+\.css)"/);
   if (cssMatch?.[1]) {
-    links.push(`<${cssMatch[1]}>; rel=preload; as=style`);
+    links.push(`</storybook${cssMatch[1]}>; rel=preload; as=style`);
   }
   return links.length > 0 ? links.join(', ') : undefined;
 }
@@ -158,11 +191,27 @@ async function preloadStaticAssets(): Promise<{
     const rawBuf = toOwnedBytes(await readFile(fullPath));
     const hash = contentHashHex(rawBuf, 16);
 
+    const isHtml = ext === '.html';
+    const isStorybookPath = urlPath.startsWith('/storybook/');
+    let csp: string | undefined;
     let preloadLink: string | undefined;
-    if (urlPath === '/index.html') {
-      preloadLink = INDEX_PRELOAD_LINK;
-    } else if (urlPath === '/iframe.html') {
-      preloadLink = extractIframePreloadLink(new TextDecoder().decode(rawBuf));
+
+    if (isHtml) {
+      if (urlPath === '/index.html') {
+        csp = LANDING_CSP;
+        preloadLink = extractLandingPreloadLink(
+          new TextDecoder().decode(rawBuf),
+        );
+      } else {
+        csp = STORYBOOK_CSP;
+        if (urlPath === '/storybook/index.html') {
+          preloadLink = STORYBOOK_PRELOAD_LINK;
+        } else if (urlPath === '/storybook/iframe.html') {
+          preloadLink = extractIframePreloadLink(
+            new TextDecoder().decode(rawBuf),
+          );
+        }
+      }
     }
 
     const asset: CachedAsset = {
@@ -170,7 +219,9 @@ async function preloadStaticAssets(): Promise<{
       contentType: MIME_TYPES[ext] ?? 'application/octet-stream',
       cacheControl: getCacheControl(urlPath, ext),
       lastModified: info.mtime.toUTCString(),
-      isHtml: ext === '.html',
+      isHtml,
+      frameOptions: isStorybookPath ? 'SAMEORIGIN' : 'DENY',
+      csp,
       preloadLink,
       compressible: false,
       raw: {
@@ -205,7 +256,12 @@ async function preloadStaticAssets(): Promise<{
   }
 
   const versionHash = createHash('sha256');
-  for (const key of ['/index.html', '/iframe.html', '/index.json']) {
+  for (const key of [
+    '/index.html',
+    '/storybook/index.html',
+    '/storybook/iframe.html',
+    '/storybook/index.json',
+  ]) {
     const item = map.get(key);
     if (item) versionHash.update(item.raw.body);
   }
@@ -260,7 +316,8 @@ function buildAssetHeaders(
   siteVersion: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
-    ...SECURITY_HEADERS,
+    ...BASE_SECURITY_HEADERS,
+    'X-Frame-Options': asset.frameOptions,
     'Content-Type': asset.contentType,
     'Content-Length': String(variant.body.byteLength),
     'Cache-Control': asset.cacheControl,
@@ -275,7 +332,9 @@ function buildAssetHeaders(
     headers['Content-Encoding'] = variant.encoding;
   }
   if (asset.isHtml) {
-    headers['Content-Security-Policy'] = STORYBOOK_CSP;
+    if (asset.csp) {
+      headers['Content-Security-Policy'] = asset.csp;
+    }
     headers['X-Site-Version'] = siteVersion;
   }
   if (asset.preloadLink) {
@@ -290,7 +349,7 @@ async function ensureBuilt(): Promise<void> {
     await stat(INDEX_FILE);
   } catch {
     console.error(
-      `未找到构建产物 ${INDEX_FILE}，请先执行 "bun run build" 构建 Storybook 静态站点。`,
+      `未找到构建产物 ${INDEX_FILE}，请先执行 "bun run build" 构建站点与 Storybook 静态产物。`,
     );
     process.exit(1);
   }
@@ -311,9 +370,12 @@ function registerGracefulShutdown(close: () => void | Promise<void>): void {
 
 await ensureBuilt();
 const { map: assets, siteVersion } = await preloadStaticAssets();
-const indexAsset = assets.get('/index.html');
-if (!indexAsset) {
-  console.error('静态产物缺少 /index.html，服务无法启动。');
+const rootIndexAsset = assets.get('/index.html');
+const storybookIndexAsset = assets.get('/storybook/index.html');
+if (!rootIndexAsset || !storybookIndexAsset) {
+  console.error(
+    '静态产物缺少 /index.html 或 /storybook/index.html，服务无法启动。',
+  );
   process.exit(1);
 }
 
@@ -322,7 +384,7 @@ function resolveAsset(pathname: string): CachedAsset | null {
   if (!safePath) return null;
 
   if (safePath === '/') {
-    return indexAsset ?? null;
+    return rootIndexAsset ?? null;
   }
 
   const direct = assets.get(safePath);
@@ -333,15 +395,20 @@ function resolveAsset(pathname: string): CachedAsset | null {
   );
   if (nestedIndex) return nestedIndex;
 
-  // 带扩展名的未知静态资产直接返回 404，避免对缺失 JS/CSS 误回退 index.html
+  // 带扩展名的未知静态资产直接返回 404，避免误回退 HTML
   if (extname(safePath) !== '') {
     return null;
   }
 
-  return indexAsset ?? null;
+  // Storybook 子路径下无扩展名路由回退至 /storybook/index.html，其余路径规范返回 404
+  if (safePath.startsWith('/storybook/')) {
+    return storybookIndexAsset ?? null;
+  }
+
+  return null;
 }
 
-const startupNote = `已预加载 ${assets.size} 个内存静态资产，版本 ${siteVersion}（br/gzip 零拷贝 + 内容指纹 ETag）`;
+const startupNote = `已预加载 ${assets.size} 个内存静态资产，版本 ${siteVersion}（/ 首页 + /storybook/，br/gzip 零拷贝 + 内容指纹 ETag）`;
 
 if (typeof Bun !== 'undefined') {
   const server = Bun.serve({
@@ -351,7 +418,11 @@ if (typeof Bun !== 'undefined') {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return new Response('Method Not Allowed', {
           status: 405,
-          headers: { Allow: 'GET, HEAD', ...SECURITY_HEADERS },
+          headers: {
+            Allow: 'GET, HEAD',
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
+          },
         });
       }
 
@@ -360,7 +431,8 @@ if (typeof Bun !== 'undefined') {
         return new Response(req.method === 'HEAD' ? null : 'ok', {
           status: 200,
           headers: {
-            ...SECURITY_HEADERS,
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
           },
@@ -371,7 +443,8 @@ if (typeof Bun !== 'undefined') {
         return new Response(req.method === 'HEAD' ? null : ROBOTS_BODY, {
           status: 200,
           headers: {
-            ...SECURITY_HEADERS,
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
             'Content-Type': 'text/plain; charset=utf-8',
             'Content-Length': String(ROBOTS_BODY.byteLength),
             'Cache-Control': 'public, max-age=86400',
@@ -383,7 +456,20 @@ if (typeof Bun !== 'undefined') {
         return new Response(null, {
           status: 204,
           headers: {
-            ...SECURITY_HEADERS,
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      }
+
+      if (url.pathname === '/storybook') {
+        return new Response(null, {
+          status: 301,
+          headers: {
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
+            Location: `/storybook/${url.search}`,
             'Cache-Control': 'public, max-age=86400',
           },
         });
@@ -394,7 +480,8 @@ if (typeof Bun !== 'undefined') {
         return new Response('Not Found', {
           status: 404,
           headers: {
-            ...SECURITY_HEADERS,
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
           },
@@ -428,7 +515,8 @@ if (typeof Bun !== 'undefined') {
       res.writeHead(405, {
         Allow: 'GET, HEAD',
         'Content-Type': 'text/plain; charset=utf-8',
-        ...SECURITY_HEADERS,
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
       });
       res.end('Method Not Allowed');
       return;
@@ -437,7 +525,8 @@ if (typeof Bun !== 'undefined') {
     const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
     if (url.pathname === '/healthz') {
       res.writeHead(200, {
-        ...SECURITY_HEADERS,
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
       });
@@ -447,7 +536,8 @@ if (typeof Bun !== 'undefined') {
 
     if (url.pathname === '/robots.txt') {
       res.writeHead(200, {
-        ...SECURITY_HEADERS,
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
         'Content-Type': 'text/plain; charset=utf-8',
         'Content-Length': String(ROBOTS_BODY.byteLength),
         'Cache-Control': 'public, max-age=86400',
@@ -458,7 +548,19 @@ if (typeof Bun !== 'undefined') {
 
     if (url.pathname === '/favicon.ico') {
       res.writeHead(204, {
-        ...SECURITY_HEADERS,
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end();
+      return;
+    }
+
+    if (url.pathname === '/storybook') {
+      res.writeHead(301, {
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
+        Location: `/storybook/${url.search}`,
         'Cache-Control': 'public, max-age=86400',
       });
       res.end();
@@ -468,7 +570,8 @@ if (typeof Bun !== 'undefined') {
     const asset = resolveAsset(url.pathname);
     if (!asset) {
       res.writeHead(404, {
-        ...SECURITY_HEADERS,
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
       });

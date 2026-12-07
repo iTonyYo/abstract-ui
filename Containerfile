@@ -29,7 +29,7 @@ ENTRYPOINT ["bun", "run", "scripts/serve.ts"]
 
 # Fast target for local-build + rsync deployments (`--target prebuilt`)
 FROM runtime-base AS prebuilt
-COPY --chown=bun:bun storybook-static ./storybook-static
+COPY --chown=bun:bun dist ./dist
 
 # Standalone builder stage (only executed when building the default `runtime` target)
 FROM docker.io/oven/bun:1.4.5-slim AS builder
@@ -42,6 +42,7 @@ RUN bun install --frozen-lockfile
 COPY tsconfig.json vite.config.ts ./
 COPY .storybook ./.storybook
 COPY public ./public
+COPY site ./site
 COPY scripts ./scripts
 COPY src ./src
 
@@ -52,4 +53,4 @@ RUN bun run build
 
 # Default standalone runtime target (`podman build .` / `podman compose up --build`)
 FROM runtime-base AS runtime
-COPY --from=builder --chown=bun:bun /app/storybook-static ./storybook-static
+COPY --from=builder --chown=bun:bun /app/dist ./dist

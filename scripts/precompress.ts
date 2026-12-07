@@ -1,4 +1,13 @@
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import {
   brotliCompressSync,
@@ -6,7 +15,10 @@ import {
   gzipSync,
 } from 'node:zlib';
 
-const STATIC_DIR = resolve(import.meta.dirname, '..', 'storybook-static');
+const ROOT_DIR = resolve(import.meta.dirname, '..');
+const SITE_SRC_DIR = join(ROOT_DIR, 'site');
+const PUBLIC_DIR = join(ROOT_DIR, 'public');
+const DIST_DIR = join(ROOT_DIR, 'dist');
 const MIN_COMPRESS_BYTES = 256;
 
 const COMPRESSIBLE_EXTS = new Set([
@@ -35,8 +47,59 @@ async function walk(dir: string, out: string[] = []): Promise<string[]> {
   return out;
 }
 
+async function buildLandingAssets(): Promise<string> {
+  await mkdir(DIST_DIR, { recursive: true });
+
+  // 清理旧版根路径指纹 CSS，防止多次构建产生孤儿文件
+  const topEntries = await readdir(DIST_DIR, { withFileTypes: true });
+  for (const entry of topEntries) {
+    if (
+      entry.isFile() &&
+      /^landing-[a-f0-9]{8}\.css(?:\.(?:br|gz))?$/.test(entry.name)
+    ) {
+      await rm(join(DIST_DIR, entry.name), { force: true });
+    }
+  }
+
+  const cssSrcPath = join(SITE_SRC_DIR, 'landing.css');
+  let cssBytes: Uint8Array;
+  if (typeof Bun !== 'undefined') {
+    const res = await Bun.build({
+      entrypoints: [cssSrcPath],
+      minify: true,
+    });
+    if (res.success && res.outputs[0]) {
+      cssBytes = new Uint8Array(await res.outputs[0].arrayBuffer());
+    } else {
+      cssBytes = new Uint8Array(await readFile(cssSrcPath));
+    }
+  } else {
+    cssBytes = new Uint8Array(await readFile(cssSrcPath));
+  }
+
+  const cssHash = createHash('sha256')
+    .update(cssBytes)
+    .digest('hex')
+    .slice(0, 8);
+  const cssFileName = `landing-${cssHash}.css`;
+  await writeFile(join(DIST_DIR, cssFileName), cssBytes);
+
+  const htmlSrc = await readFile(join(SITE_SRC_DIR, 'index.html'), 'utf8');
+  const htmlOut = htmlSrc.replaceAll('./landing.css', `/${cssFileName}`);
+  await writeFile(join(DIST_DIR, 'index.html'), htmlOut, 'utf8');
+
+  for (const assetName of ['brand.svg', 'favicon.svg']) {
+    await copyFile(join(PUBLIC_DIR, assetName), join(DIST_DIR, assetName));
+  }
+
+  return cssFileName;
+}
+
 const startedAt = performance.now();
-const files = await walk(STATIC_DIR);
+const toKB = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
+
+const landingCss = await buildLandingAssets();
+const files = await walk(DIST_DIR);
 
 let brCount = 0;
 let gzCount = 0;
@@ -77,7 +140,6 @@ for (const filePath of files) {
 }
 
 const elapsedMs = Math.round(performance.now() - startedAt);
-const toKB = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
 console.log(
-  `[precompress] 完成 ${brCount} 个 .br / ${gzCount} 个 .gz (${toKB(rawBytesTotal)} -> br ${toKB(brBytesTotal)}, gz ${toKB(gzBytesTotal)}) [${elapsedMs}ms]`,
+  `[precompress] 首页 ${landingCss} + 完成 ${brCount} 个 .br / ${gzCount} 个 .gz (${toKB(rawBytesTotal)} -> br ${toKB(brBytesTotal)}, gz ${toKB(gzBytesTotal)}) [${elapsedMs}ms]`,
 );
