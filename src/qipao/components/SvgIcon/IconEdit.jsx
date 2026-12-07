@@ -1,6 +1,14 @@
-import React from 'react';
+import PropTypes from 'prop-types';
 
 import SvgIcon from './SvgIcon';
 import SvgEdit24Px from './create-24px.svg';
 
-export default () => <SvgIcon size="24px" src={SvgEdit24Px} />;
+const IconEdit = ({ size = '24px', ...restProps } = {}) => (
+  <SvgIcon size={size} src={SvgEdit24Px} className="icon-edit" {...restProps} />
+);
+
+IconEdit.propTypes = {
+  size: PropTypes.string,
+};
+
+export default IconEdit;
