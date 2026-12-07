@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import { useRef, useEffect } from 'react';
 import cn from 'classnames';
 
 import './Measure.css';
@@ -9,7 +9,9 @@ function Measure({ children, onMeasure = () => {}, className, ...restProps }) {
   const measurerRef = useRef(null);
 
   useEffect(() => {
-    onMeasure({ clientHeight: measurerRef.current.clientHeight });
+    if (measurerRef.current) {
+      onMeasure({ clientHeight: measurerRef.current.clientHeight });
+    }
   });
 
   return (
