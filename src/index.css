@@ -211,7 +211,7 @@ body {
 }
 
 .hide {
-  visibility: none !important;
+  visibility: hidden !important;
   display: none !important;
 }
 
