@@ -1,25 +1,64 @@
 {
   "editor.foldingStrategy": "indentation",
   "editor.smoothScrolling": true,
+  "editor.insertSpaces": true,
   "editor.tabSize": 2,
-  "editor.formatOnSave": false,
+  "editor.defaultFormatter": "oven.bun-vscode",
+  "editor.formatOnSave": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.oxc": "explicit"
+  },
   "editor.semanticHighlighting.enabled": true,
-  "search.showLineNumbers": true,
-  "search.smartCase": true,
-  "javascript.updateImportsOnFileMove.enabled": "always",
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimFinalNewlines": true,
+  "files.trimTrailingWhitespace": true,
+  "[markdown]": {
+    "files.trimTrailingWhitespace": false
+  },
+  "files.associations": {
+    "Containerfile": "dockerfile",
+    ".containerignore": "ignore",
+    ".oxlintrc.json": "jsonc"
+  },
   "files.exclude": {
     "**/.git": true,
-    "**/.svn": true,
-    "**/.hg": true,
-    "**/CVS": true,
     "**/.DS_Store": true,
-    "**/*.har": true,
-    "**/.nyc_output": true,
+    "**/Thumbs.db": true,
+    "**/.bun": true,
+    "**/coverage": true,
     "**/node_modules": true,
     "**/storybook-static": true
   },
-  "files.trimFinalNewlines": true,
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/.git/subtree-cache/**": true,
+    "**/node_modules/**": true,
+    "**/storybook-static/**": true
+  },
+  "search.showLineNumbers": true,
+  "search.smartCase": true,
+  "search.exclude": {
+    "**/.bun": true,
+    "**/bun.lock": true,
+    "**/coverage": true,
+    "**/node_modules": true,
+    "**/storybook-static": true
+  },
   "npm.packageManager": "bun",
+  "bun.runtime": "bun",
+  "oxc.enable": true,
+  "oxc.typeAware": true,
+  "oxc.configPath": ".oxlintrc.json",
+  "eslint.enable": false,
+  "prettier.enable": false,
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+  "typescript.updateImportsOnFileMove.enabled": "always",
+  "typescript.preferences.importModuleSpecifier": "non-relative",
+  "typescript.preferences.quoteStyle": "single",
+  "javascript.updateImportsOnFileMove.enabled": "always",
+  "javascript.preferences.quoteStyle": "single",
   "todohighlight.keywords": [
     {
       "text": "待办：",
@@ -138,13 +177,18 @@
     }
   ],
   "todohighlight.include": [
-    "**/*.js",
-    "**/*.jsx",
     "**/*.ts",
     "**/*.tsx",
-    "**/*.html",
+    "**/*.js",
+    "**/*.jsx",
     "**/*.css",
     "**/*.scss",
-    "**/*.md"
+    "**/*.html",
+    "**/*.md",
+    "**/*.json",
+    "**/*.toml",
+    "**/*.yaml",
+    "**/*.yml",
+    "**/Containerfile"
   ]
 }

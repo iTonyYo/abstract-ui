@@ -1,0 +1,13 @@
+{
+  "recommendations": [
+    "oven.bun-vscode",
+    "oxc.oxc-vscode",
+    "editorconfig.editorconfig",
+    "ms-azuretools.vscode-containers",
+    "wayou.vscode-todo-highlight"
+  ],
+  "unwantedRecommendations": [
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode"
+  ]
+}
