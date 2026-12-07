@@ -1,4 +1,3 @@
-import React from 'react';
 import cn from 'classnames';
 import { useMediaQuery } from 'react-responsive';
 import merge from 'deepmerge';
@@ -26,9 +25,9 @@ function BitmapIcon({
         },
         _size.length === 1
           ? {
-              width: _size,
-              height: _size,
-              backgroundSize: _size,
+              width: _size[0],
+              height: _size[0],
+              backgroundSize: _size[0],
             }
           : {
               width: _size[0],

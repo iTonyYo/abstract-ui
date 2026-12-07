@@ -1,4 +1,4 @@
-import React, { Children } from 'react';
+import { Children } from 'react';
 import PropTypes from 'prop-types';
 import merge from 'deepmerge';
 import cn from 'classnames';
@@ -9,7 +9,7 @@ function Stack({
   size = '100%',
   children,
   className = '',
-  style,
+  style = {},
   ...restProps
 }) {
   const $size = size.trim().split(' ');
@@ -20,7 +20,7 @@ function Stack({
       style={merge(
         style,
         $size.length === 1
-          ? { width: $size, height: $size }
+          ? { width: $size[0], height: $size[0] }
           : { width: $size[0], height: $size[1] },
       )}
       {...restProps}
