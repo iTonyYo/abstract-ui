@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 
 function DiyCell({ className, children, ...restProps }) {
@@ -8,6 +7,8 @@ function DiyCell({ className, children, ...restProps }) {
     </div>
   );
 }
+
+DiyCell.displayName = 'DiyCell';
 
 DiyCell.propTypes = {
   children: PropTypes.oneOfType([
