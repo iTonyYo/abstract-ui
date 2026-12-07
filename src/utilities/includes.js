@@ -1,3 +1,3 @@
-import includes from 'lodash/includes';
+import includes from 'lodash-es/includes.js';
 
 export default includes;

@@ -1,3 +1,3 @@
-import isNil from 'lodash/isNil';
+import isNil from 'lodash-es/isNil.js';
 
 export default isNil;

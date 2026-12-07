@@ -1,3 +1,3 @@
-import forEach from 'lodash/forEach';
+import forEach from 'lodash-es/forEach.js';
 
 export default forEach;

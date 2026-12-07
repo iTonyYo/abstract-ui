@@ -1,3 +1,3 @@
-import isNumber from 'lodash/isNumber';
+import isNumber from 'lodash-es/isNumber.js';
 
 export default isNumber;

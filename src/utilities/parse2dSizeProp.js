@@ -1,4 +1,4 @@
-import isEmpty from 'utilities/isEmpty';
+import isEmpty from './isEmpty.js';
 
 function parse2dSizeProp({ size, placeholder }) {
   const $size = size.trim().split(' ');

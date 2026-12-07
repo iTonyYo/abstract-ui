@@ -1,3 +1,3 @@
-import now from 'lodash/now';
+import now from 'lodash-es/now.js';
 
 export default now;

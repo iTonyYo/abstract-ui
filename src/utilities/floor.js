@@ -1,3 +1,3 @@
-import floor from 'lodash/floor';
+import floor from 'lodash-es/floor.js';
 
 export default floor;

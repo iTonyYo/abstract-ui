@@ -1,3 +1,3 @@
-import random from 'lodash/random';
+import random from 'lodash-es/random.js';
 
 export default random;

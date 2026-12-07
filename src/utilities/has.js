@@ -1,3 +1,3 @@
-import has from 'lodash/has';
+import has from 'lodash-es/has.js';
 
 export default has;

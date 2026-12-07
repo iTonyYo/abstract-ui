@@ -1,3 +1,3 @@
-import keys from 'lodash/keys';
+import keys from 'lodash-es/keys.js';
 
 export default keys;

@@ -1,3 +1,3 @@
-import times from 'lodash/times';
+import times from 'lodash-es/times.js';
 
 export default times;

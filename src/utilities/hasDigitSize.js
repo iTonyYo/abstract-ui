@@ -5,7 +5,7 @@
  * https://goo.gl/Vryhq5
  */
 
-import size from 'utilities/size';
+import size from './size.js';
 
 const hasDigitSize = password => {
   const digitPattern = /\d/g;

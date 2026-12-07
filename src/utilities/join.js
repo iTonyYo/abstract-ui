@@ -1,3 +1,3 @@
-import join from 'lodash/join';
+import join from 'lodash-es/join.js';
 
 export default join;

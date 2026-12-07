@@ -1,6 +1,6 @@
-import size from 'utilities/size';
+import size from './size.js';
 
-const hasDigitLeterSize = password => {
+const hasDigitLeterSize = (password) => {
   const letterPattern = /[A-Za-z]/g;
   const digitPattern = /\d/g;
 

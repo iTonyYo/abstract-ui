@@ -1,3 +1,3 @@
-import lowerCase from 'lodash/lowerCase';
+import lowerCase from 'lodash-es/lowerCase.js';
 
 export default lowerCase;
