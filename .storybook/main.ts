@@ -8,7 +8,7 @@ export default defineMain({
     },
   ],
   staticDirs: ['../public'],
-  addons: ['@storybook/addon-docs', '@storybook/addon-links'],
+  addons: ['@storybook/addon-docs'],
   framework: {
     name: '@storybook/react-vite',
     options: {},

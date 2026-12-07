@@ -1,12 +1,11 @@
 import { useEffect } from 'react';
 import { definePreview } from '@storybook/react-vite';
 import addonDocs from '@storybook/addon-docs';
-import addonLinks from '@storybook/addon-links';
 
 import '../src/index.css';
 
 export default definePreview({
-  addons: [addonDocs(), addonLinks()],
+  addons: [addonDocs()],
   decorators: [
     (Story, context) => {
       const bg = context.globals.backgrounds as { value?: string } | undefined;
