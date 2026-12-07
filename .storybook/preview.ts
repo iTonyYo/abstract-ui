@@ -33,10 +33,14 @@ export default definePreview({
       },
     },
     controls: {
+      expanded: true,
       matchers: {
-        color: /(background|color)$/i,
+        color: /(background|color|bgColor)$/i,
         date: /Date$/i,
       },
+    },
+    docs: {
+      codePanel: true,
     },
   },
   initialGlobals: {
