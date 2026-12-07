@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 import TextareaAutosize from 'react-textarea-autosize';
 import cn from 'classnames';
@@ -10,26 +10,39 @@ import YGutter from 'layouts/YGutter';
 
 import './EditCollectionPiece.css';
 
-let timeoutIptTitle = null;
-let timeoutIptDescription = null;
-
 const EditCollectionPiece = ({
   positionInPieceOpenedHistory = 0,
   defaultPosition = { x: 0, y: 0 },
 
   collectionIndex = 0,
-  collections = {},
+  collections = [],
 
   remoteSave = () => {},
   closePieceLetItBePublic = () => {},
 }) => {
+  const currentCollection = collections[collectionIndex] ?? {
+    title: '',
+    description: '',
+  };
+
   const [contentTitle, updateContentTitle] = useState(
-    collections[collectionIndex].title,
+    currentCollection.title ?? '',
   );
   const [contentDescription, updateContentDescription] = useState(
-    collections[collectionIndex].description,
+    currentCollection.description ?? '',
   );
   const [saved, alertSaved] = useState(false);
+
+  const timeoutIptTitleRef = useRef(null);
+  const timeoutIptDescriptionRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      clearTimeout(timeoutIptTitleRef.current);
+      clearTimeout(timeoutIptDescriptionRef.current);
+    },
+    [],
+  );
 
   return (
     <PieceWindow
@@ -45,13 +58,13 @@ const EditCollectionPiece = ({
         <YGutter height="18px" />
         <input
           placeholder="标题"
-          onChange={e => {
-            let val = e.currentTarget.value;
-            clearTimeout(timeoutIptTitle);
+          onChange={(e) => {
+            const val = e.currentTarget.value;
+            clearTimeout(timeoutIptTitleRef.current);
 
             updateContentTitle(val);
 
-            timeoutIptTitle = setTimeout(() => {
+            timeoutIptTitleRef.current = setTimeout(() => {
               remoteSave({
                 type: 'title',
                 content: val,
@@ -66,13 +79,13 @@ const EditCollectionPiece = ({
         <YGutter height="38px" />
         <TextareaAutosize
           placeholder="描述一下..."
-          onChange={e => {
-            let val = e.currentTarget.value;
-            clearTimeout(timeoutIptDescription);
+          onChange={(e) => {
+            const val = e.currentTarget.value;
+            clearTimeout(timeoutIptDescriptionRef.current);
 
             updateContentDescription(val);
 
-            timeoutIptDescription = setTimeout(() => {
+            timeoutIptDescriptionRef.current = setTimeout(() => {
               remoteSave({
                 type: 'description',
                 content: val,
@@ -87,9 +100,11 @@ const EditCollectionPiece = ({
         <YGutter height="20px" />
       </PaddingBox>
 
-      <span className={cn('alert-saved', {
-        'hide': !saved,
-      })}>
+      <span
+        className={cn('alert-saved', {
+          hide: !saved,
+        })}
+      >
         自动保存成功
       </span>
     </PieceWindow>
