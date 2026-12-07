@@ -250,7 +250,8 @@ GitHub.sublime-settings
 
 # Swap
 [._]*.s[a-v][a-z]
-!*.svg  # comment out if you don't need vector files
+# comment out if you don't need vector files
+!*.svg
 [._]*.sw[a-p]
 [._]s[a-rt-v][a-z]
 [._]ss[a-gi-z]
@@ -262,37 +263,20 @@ Sessionx.vim
 
 # Temporary
 .netrwhist
-*~
 # Auto-generated tag files
 tags
 # Persistent undo
 [._]*.un~
 
-
-
 # Project-level settings
 /.tgitconfig
-
-
-
-*.patch
-*.diff
-
-
 
 *.orig
 *.rej
 
-
-
-
-
-
-
-
-
-
-
-
-
+# Bun / Vite / Storybook build outputs & logs
+.bun/
+vite.config.*.timestamp-*
+storybook.log
+build-storybook.log
 storybook-static

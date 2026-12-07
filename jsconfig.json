@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "paths": {
+      "#.storybook/*": [".storybook/*"],
+      "kits/*": ["src/kits/*"],
+      "layouts/*": ["src/layouts/*"],
+      "utilities/*": ["src/utilities/*"],
+      "components/*": ["src/qipao/components/*"],
+      "pieces/*": ["src/qipao/pieces/*"]
+    }
+  },
+  "include": [
+    "src",
+    ".storybook",
+    "scripts",
+    "tests",
+    "vite.config.js",
+    "eslint.config.js"
+  ],
+  "exclude": ["node_modules", "storybook-static", "dist"]
+}
