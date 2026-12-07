@@ -93,7 +93,7 @@ export default class CellMeasurerCache {
   columnWidth = ({ index }) => {
     const key = this.$keyMapper(0, index);
 
-    return this.$columnWidthCache.hasOwnProperty(key)
+    return Object.hasOwn(this.$columnWidthCache, key)
       ? this.$columnWidthCache[key]
       : this.$defaultWidth;
   };
@@ -123,7 +123,7 @@ export default class CellMeasurerCache {
 
     // console.log(key);
     // console.log(this.$cellHeightCache.hasOwnProperty(key));
-    return this.$cellHeightCache.hasOwnProperty(key)
+    return Object.hasOwn(this.$cellHeightCache, key)
       ? Math.max(this.$minHeight, this.$cellHeightCache[key])
       : this.$defaultHeight;
   }
@@ -135,7 +135,7 @@ export default class CellMeasurerCache {
 
     const key = this.$keyMapper(rowIndex, columnIndex);
 
-    return this.$cellWidthCache.hasOwnProperty(key)
+    return Object.hasOwn(this.$cellWidthCache, key)
       ? Math.max(this.$minWidth, this.$cellWidthCache[key])
       : this.$defaultWidth;
   }
@@ -143,13 +143,13 @@ export default class CellMeasurerCache {
   has(rowIndex, columnIndex = 0) {
     const key = this.$keyMapper(rowIndex, columnIndex);
 
-    return this.$cellHeightCache.hasOwnProperty(key);
+    return Object.hasOwn(this.$cellHeightCache, key);
   }
 
   rowHeight = ({ index }) => {
     const key = this.$keyMapper(index, 0);
 
-    return this.$rowHeightCache.hasOwnProperty(key)
+    return Object.hasOwn(this.$rowHeightCache, key)
       ? this.$rowHeightCache[key]
       : this.$defaultHeight;
   };
