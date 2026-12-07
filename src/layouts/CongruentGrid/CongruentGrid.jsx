@@ -16,7 +16,7 @@ function CongruentGrid({
   children,
 
   className,
-  style,
+  style = {},
 
   ...restProps
 }) {

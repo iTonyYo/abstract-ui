@@ -1,10 +1,15 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
 import merge from 'utilities/merge';
 
-function Circle({ size = '', children, className = '', style, ...restProps }) {
+function Circle({
+  size = '',
+  children,
+  className = '',
+  style = {},
+  ...restProps
+}) {
   return (
     <div
       className={cn('circle', className)}
