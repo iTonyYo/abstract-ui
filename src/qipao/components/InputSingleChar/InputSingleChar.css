@@ -1,14 +1,26 @@
 .input-single-char {
-  font-size: 3.2rem;
-  line-height: 3.5rem;
-  border-radius: 2px;
-  border: 1px solid #efefef;
+  font-size: 2.4rem;
+  font-weight: 600;
+  line-height: 1;
+  color: #1d1d1f;
+  caret-color: #0a84ff;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   width: inherit;
   height: inherit;
   box-sizing: border-box;
-  background: #fff;
+  background: #f5f5f7;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.input-single-char:focus {
+  border-color: #0a84ff;
+  box-shadow: inset 0 0 0 1.5px #0a84ff;
 }
 
 .input-single-char.error {
-  border-color: #f00;
+  border-color: #ff453a;
+  box-shadow: inset 0 0 0 1.5px #ff453a;
 }
