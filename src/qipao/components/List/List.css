@@ -21,11 +21,9 @@
   border-bottom: 18px solid transparent;
 }
 
-.simplebar-scrollbar:before {
+.list .simplebar-scrollbar::before {
   background: red !important;
 }
-
-
 
 .list.align-right .list-row > div {
   text-align: right;
