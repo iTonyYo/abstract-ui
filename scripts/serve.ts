@@ -35,6 +35,8 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+
 const LANDING_CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -48,19 +50,39 @@ const LANDING_CSP = [
   "form-action 'none'",
 ].join('; ');
 
-const STORYBOOK_CSP = [
-  "default-src 'none'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://picsum.photos https://fastly.picsum.photos",
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "frame-src 'self'",
-  "frame-ancestors 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'none'",
-].join('; ');
+function extractInlineScriptHashes(html: string): string[] {
+  const hashes: string[] = [];
+  for (const match of html.matchAll(INLINE_SCRIPT_RE)) {
+    const attrs = match[1] ?? '';
+    const body = match[2] ?? '';
+    if (/\bsrc\s*=/.test(attrs) || body.length === 0) {
+      continue;
+    }
+    if (/\btype\s*=\s*["']application\/(?:ld\+)?json["']/i.test(attrs)) {
+      continue;
+    }
+    const digest = createHash('sha256').update(body, 'utf8').digest('base64');
+    hashes.push(`'sha256-${digest}'`);
+  }
+  return hashes;
+}
+
+function buildStorybookCsp(inlineScriptHashes: string[]): string {
+  const scriptSrc = ["'self'", ...inlineScriptHashes].join(' ');
+  return [
+    "default-src 'none'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https://picsum.photos https://fastly.picsum.photos",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "frame-src 'self'",
+    "frame-ancestors 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'none'",
+  ].join('; ');
+}
 
 const BASE_SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -243,7 +265,7 @@ async function preloadStaticAssets(): Promise<{
         csp = LANDING_CSP;
         preloadLink = extractLandingPreloadLink(htmlText);
       } else {
-        csp = STORYBOOK_CSP;
+        csp = buildStorybookCsp(extractInlineScriptHashes(htmlText));
         if (urlPath === '/storybook/index.html') {
           preloadLink = extractStorybookPreloadLink(htmlText);
         } else if (urlPath === '/storybook/iframe.html') {
