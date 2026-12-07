@@ -46,30 +46,6 @@ export default class CellMeasurerCache {
       this.$minWidth,
       typeof defaultWidth === 'number' ? defaultWidth : DEFAULT_WIDTH,
     );
-
-    if (process.env.NODE_ENV !== 'production') {
-      if (this.$hasFixedHeight === false && this.$hasFixedWidth === false) {
-        // console.warn(
-        //   "CellMeasurerCache should only measure a cell's width or height. " +
-        //     'You have configured CellMeasurerCache to measure both. ' +
-        //     'This will result in poor performance.',
-        // );
-      }
-
-      if (this.$hasFixedHeight === false && this.$defaultHeight === 0) {
-        // console.warn(
-        //   'Fixed height CellMeasurerCache should specify a :defaultHeight greater than 0. ' +
-        //     'Failing to do so will lead to unnecessary layout and poor performance.',
-        // );
-      }
-
-      if (this.$hasFixedWidth === false && this.$defaultWidth === 0) {
-        // console.warn(
-        //   'Fixed width CellMeasurerCache should specify a :defaultWidth greater than 0. ' +
-        //     'Failing to do so will lead to unnecessary layout and poor performance.',
-        // );
-      }
-    }
   }
 
   clear(rowIndex, columnIndex = 0) {
@@ -121,8 +97,6 @@ export default class CellMeasurerCache {
 
     const key = this.$keyMapper(rowIndex, columnIndex);
 
-    // console.log(key);
-    // console.log(this.$cellHeightCache.hasOwnProperty(key));
     return Object.hasOwn(this.$cellHeightCache, key)
       ? Math.max(this.$minHeight, this.$cellHeightCache[key])
       : this.$defaultHeight;
@@ -175,7 +149,6 @@ export default class CellMeasurerCache {
   $updateCachedColumnAndRowSizes(rowIndex, columnIndex) {
     // :columnWidth and :rowHeight are derived based on all cells in a column/row.
     // Pre-cache these derived values for faster lookup later.
-    // Reads are expected to occur more frequently than writes in this case.
     // Only update non-fixed dimensions though to avoid doing unnecessary work.
     if (!this.$hasFixedWidth) {
       let columnWidth = 0;

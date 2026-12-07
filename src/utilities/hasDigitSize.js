@@ -1,8 +1,6 @@
 /**
- * strongPasswordPattern,
+ * strongPasswordPattern:
  * /^(?=.*[A-Za-z])(?=.*\d)(?=.*[$@$!%*#?&])[A-Za-z\d$@$!%*#?&]{8,18}$/
- *
- * https://goo.gl/Vryhq5
  */
 
 import size from './size.js';
