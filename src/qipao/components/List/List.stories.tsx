@@ -11,6 +11,9 @@ import collections from './collections';
 const meta = preview.meta({
   title: '气泡/组件/列表',
   component: List,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const Default = meta.story({

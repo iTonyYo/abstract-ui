@@ -18,6 +18,9 @@ const MeasurerCache = new CellMeasurerCache({
 const meta = preview.meta({
   title: '布局/瀑布流',
   component: Masonry,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const Default = meta.story({

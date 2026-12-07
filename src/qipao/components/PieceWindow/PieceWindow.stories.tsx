@@ -5,6 +5,9 @@ import PieceWindow from './PieceWindow';
 const meta = preview.meta({
   title: '气泡/组件/小零件窗体',
   component: PieceWindow,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const FixedSizeWindow = meta.story({

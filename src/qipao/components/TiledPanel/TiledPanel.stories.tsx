@@ -5,6 +5,9 @@ import TiledPanel from './TiledPanel';
 const meta = preview.meta({
   title: '组件/平铺面板',
   component: TiledPanel,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const Default = meta.story({

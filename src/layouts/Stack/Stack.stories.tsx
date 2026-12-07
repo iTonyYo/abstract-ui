@@ -11,7 +11,7 @@ const meta = preview.meta({
 export const TwoCircles = meta.story({
   name: '两层圆',
   render: () => (
-    <>
+    <div className="clearfix">
       <Circle size="250px" className="left bg-test" />
       <Circle size="250px" className="left bg-test-2" />
 
@@ -19,6 +19,6 @@ export const TwoCircles = meta.story({
         <Circle size="250px" className="bg-test" />
         <Circle size="250px" className="bg-test-2" />
       </Stack>
-    </>
+    </div>
   ),
 });

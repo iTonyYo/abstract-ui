@@ -5,6 +5,9 @@ import LetItBePublicPiece from './LetItBePublicPiece';
 const meta = preview.meta({
   title: '气泡/小零件/分享',
   component: LetItBePublicPiece,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const Default = meta.story({

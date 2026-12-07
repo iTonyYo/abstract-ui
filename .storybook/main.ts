@@ -2,6 +2,7 @@ import { defineMain } from '@storybook/react-vite/node';
 
 export default defineMain({
   stories: ['../src/**/*.stories.@(ts|tsx)'],
+  staticDirs: ['../public'],
   addons: ['@storybook/addon-docs', '@storybook/addon-links'],
   framework: {
     name: '@storybook/react-vite',

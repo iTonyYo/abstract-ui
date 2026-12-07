@@ -13,6 +13,9 @@ const meta = preview.meta({
 
 export const Tiled = meta.story({
   name: '平铺',
+  parameters: {
+    layout: 'fullscreen',
+  },
   render: () => (
     <CongruentGrid width="100%" rowHeight="112px" columnWidth="33.333333%">
       {demoEle()}

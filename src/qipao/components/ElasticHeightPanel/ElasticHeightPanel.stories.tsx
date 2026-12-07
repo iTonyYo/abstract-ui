@@ -15,7 +15,7 @@ export const Default = meta.story({
   render: () => (
     <ElasticHeightPanel
       size="244px 500px"
-      className="scroll-panel-corner-radius-6 left st-mgn"
+      className="scroll-panel-corner-radius-6"
     >
       <Circle size="100px" style={{ background: '#000' }} />
       <Circle size="100px" style={{ background: '#000' }} />

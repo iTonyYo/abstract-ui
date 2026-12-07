@@ -8,6 +8,9 @@ let timeoutHideAlert: ReturnType<typeof setTimeout> | null = null;
 const meta = preview.meta({
   title: '气泡/小零件/编辑清单',
   component: EditCollectionPiece,
+  parameters: {
+    layout: 'fullscreen',
+  },
 });
 
 export const Default = meta.story({

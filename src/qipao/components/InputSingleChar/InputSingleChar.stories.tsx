@@ -9,5 +9,9 @@ const meta = preview.meta({
 
 export const SingleCharInput = meta.story({
   name: '单字符输入框',
-  render: () => <InputSingleChar tabIndex={0} />,
+  render: () => (
+    <div style={{ width: '52px', height: '52px' }}>
+      <InputSingleChar tabIndex={0} />
+    </div>
+  ),
 });
