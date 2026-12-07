@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "bun --bun storybook dev -p 9009",
     "start": "bun --bun storybook dev -p 9009",
-    "build": "bun --bun storybook build",
+    "build": "bun --bun storybook build && bun run scripts/precompress.ts",
+    "precompress": "bun run scripts/precompress.ts",
     "serve": "bun run scripts/serve.ts",
     "online": "bun run scripts/serve.ts",
     "remount": "bun run scripts/remount.ts",

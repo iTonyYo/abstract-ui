@@ -1,16 +1,26 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { extname, join, resolve, sep } from 'node:path';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { extname, join, relative, resolve, sep } from 'node:path';
 
 const STATIC_DIR = resolve(import.meta.dirname, '..', 'storybook-static');
 const INDEX_FILE = join(STATIC_DIR, 'index.html');
 const PORT = Number(process.env.PORT ?? 8080);
 const HOST = process.env.HOST ?? '127.0.0.1';
 
+if (process.argv.includes('--healthcheck')) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/healthz`);
+    process.exit(res.ok ? 0 : 1);
+  } catch {
+    process.exit(1);
+  }
+}
+
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -25,47 +35,257 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 };
 
-function resolveSafePath(pathname: string): string | null {
-  let decodedPath: string;
+const STORYBOOK_CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://picsum.photos https://fastly.picsum.photos",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src 'self'",
+  "frame-ancestors 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join('; ');
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
+const INDEX_PRELOAD_LINK = [
+  '</sb-manager/runtime.js>; rel=modulepreload',
+  '</sb-manager/globals-runtime.js>; rel=modulepreload',
+  '</sb-common-assets/nunito-sans-regular.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin=anonymous',
+  '</brand.svg>; rel=preload; as=image',
+].join(', ');
+
+const ROBOTS_BODY = new TextEncoder().encode('User-agent: *\nAllow: /\n');
+
+function toOwnedBytes(buf: Buffer): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(buf.byteLength);
+  bytes.set(buf);
+  return bytes;
+}
+
+function contentHashHex(bytes: Uint8Array, length = 16): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, length);
+}
+
+interface EncodedVariant {
+  body: Uint8Array<ArrayBuffer>;
+  etag: string;
+  encoding?: 'br' | 'gzip';
+}
+
+interface CachedAsset {
+  urlPath: string;
+  contentType: string;
+  cacheControl: string;
+  lastModified: string;
+  isHtml: boolean;
+  preloadLink?: string;
+  compressible: boolean;
+  raw: EncodedVariant;
+  br?: EncodedVariant;
+  gz?: EncodedVariant;
+}
+
+function getCacheControl(urlPath: string, ext: string): string {
+  if (
+    ext === '.html' ||
+    urlPath === '/index.json' ||
+    urlPath === '/project.json'
+  ) {
+    return 'no-cache';
+  }
+  if (urlPath.startsWith('/assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  if (urlPath.startsWith('/sb-common-assets/') || ext === '.woff2') {
+    return 'public, max-age=2592000, immutable';
+  }
+  return 'public, max-age=3600, stale-while-revalidate=86400';
+}
+
+function extractIframePreloadLink(iframeHtml: string): string | undefined {
+  const links: string[] = [];
+  const jsMatch = iframeHtml.match(/src="\.?(\/assets\/iframe-[^"]+\.js)"/);
+  if (jsMatch?.[1]) {
+    links.push(`<${jsMatch[1]}>; rel=modulepreload`);
+  }
+  const cssMatch = iframeHtml.match(/href="\.?(\/assets\/iframe-[^"]+\.css)"/);
+  if (cssMatch?.[1]) {
+    links.push(`<${cssMatch[1]}>; rel=preload; as=style`);
+  }
+  return links.length > 0 ? links.join(', ') : undefined;
+}
+
+async function walkFiles(dir: string, out: string[] = []): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await walkFiles(full, out);
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+async function preloadStaticAssets(): Promise<{
+  map: Map<string, CachedAsset>;
+  siteVersion: string;
+}> {
+  const map = new Map<string, CachedAsset>();
+  const allFiles = await walkFiles(STATIC_DIR);
+  const fileSet = new Set(allFiles);
+
+  for (const fullPath of allFiles) {
+    if (fullPath.endsWith('.br') || fullPath.endsWith('.gz')) {
+      continue;
+    }
+
+    const rel = relative(STATIC_DIR, fullPath).split(sep).join('/');
+    const urlPath = `/${rel}`;
+    const ext = extname(fullPath).toLowerCase();
+    const info = await stat(fullPath);
+    const rawBuf = toOwnedBytes(await readFile(fullPath));
+    const hash = contentHashHex(rawBuf, 16);
+
+    let preloadLink: string | undefined;
+    if (urlPath === '/index.html') {
+      preloadLink = INDEX_PRELOAD_LINK;
+    } else if (urlPath === '/iframe.html') {
+      preloadLink = extractIframePreloadLink(new TextDecoder().decode(rawBuf));
+    }
+
+    const asset: CachedAsset = {
+      urlPath,
+      contentType: MIME_TYPES[ext] ?? 'application/octet-stream',
+      cacheControl: getCacheControl(urlPath, ext),
+      lastModified: info.mtime.toUTCString(),
+      isHtml: ext === '.html',
+      preloadLink,
+      compressible: false,
+      raw: {
+        body: rawBuf,
+        etag: `"${hash}-raw"`,
+      },
+    };
+
+    const brPath = `${fullPath}.br`;
+    if (fileSet.has(brPath)) {
+      const brBuf = toOwnedBytes(await readFile(brPath));
+      asset.br = {
+        body: brBuf,
+        etag: `"${hash}-br"`,
+        encoding: 'br',
+      };
+      asset.compressible = true;
+    }
+
+    const gzPath = `${fullPath}.gz`;
+    if (fileSet.has(gzPath)) {
+      const gzBuf = toOwnedBytes(await readFile(gzPath));
+      asset.gz = {
+        body: gzBuf,
+        etag: `"${hash}-gz"`,
+        encoding: 'gzip',
+      };
+      asset.compressible = true;
+    }
+
+    map.set(urlPath, asset);
+  }
+
+  const versionHash = createHash('sha256');
+  for (const key of ['/index.html', '/iframe.html', '/index.json']) {
+    const item = map.get(key);
+    if (item) versionHash.update(item.raw.body);
+  }
+  const siteVersion =
+    process.env.SITE_VERSION ?? versionHash.digest('hex').slice(0, 8);
+
+  return { map, siteVersion };
+}
+
+function normalizePathname(rawPathname: string): string | null {
+  let decoded: string;
   try {
-    decodedPath = decodeURIComponent(pathname);
+    decoded = decodeURIComponent(rawPathname);
   } catch {
     return null;
   }
 
-  const relativePath = decodedPath.replace(/^\/+/, '');
-  const candidate = resolve(STATIC_DIR, relativePath || 'index.html');
-  if (
-    candidate !== STATIC_DIR &&
-    !candidate.startsWith(`${STATIC_DIR}${sep}`)
-  ) {
+  const normalized = resolve('/', decoded);
+  if (!normalized.startsWith('/')) {
     return null;
   }
-  return candidate;
+  return normalized;
 }
 
-function getCacheControl(pathname: string, filePath: string): string {
-  if (extname(filePath).toLowerCase() === '.html') {
-    return 'no-cache';
+function selectVariant(
+  asset: CachedAsset,
+  acceptEncoding: string | null,
+): EncodedVariant {
+  if (!acceptEncoding || !asset.compressible) {
+    return asset.raw;
   }
-  if (pathname.startsWith('/assets/')) {
-    return 'public, max-age=31536000, immutable';
+  const ae = acceptEncoding.toLowerCase();
+  if (asset.br && /\bbr\b/.test(ae)) {
+    return asset.br;
   }
-  return 'public, max-age=3600';
+  if (asset.gz && /\bgzip\b/.test(ae)) {
+    return asset.gz;
+  }
+  return asset.raw;
+}
+
+function isNotModified(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  return ifNoneMatch
+    .split(',')
+    .some((tag) => tag.trim().replace(/^W\//, '') === etag);
+}
+
+function buildAssetHeaders(
+  asset: CachedAsset,
+  variant: EncodedVariant,
+  siteVersion: string,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...SECURITY_HEADERS,
+    'Content-Type': asset.contentType,
+    'Content-Length': String(variant.body.byteLength),
+    'Cache-Control': asset.cacheControl,
+    ETag: variant.etag,
+    'Last-Modified': asset.lastModified,
+  };
+
+  if (asset.compressible) {
+    headers.Vary = 'Accept-Encoding';
+  }
+  if (variant.encoding) {
+    headers['Content-Encoding'] = variant.encoding;
+  }
+  if (asset.isHtml) {
+    headers['Content-Security-Policy'] = STORYBOOK_CSP;
+    headers['X-Site-Version'] = siteVersion;
+  }
+  if (asset.preloadLink) {
+    headers.Link = asset.preloadLink;
+  }
+
+  return headers;
 }
 
 async function ensureBuilt(): Promise<void> {
-  if (typeof Bun !== 'undefined') {
-    const exists = await Bun.file(INDEX_FILE).exists();
-    if (!exists) {
-      console.error(
-        `未找到构建产物 ${INDEX_FILE}，请先执行 "bun run build" 构建 Storybook 静态站点。`,
-      );
-      process.exit(1);
-    }
-    return;
-  }
-
   try {
     await stat(INDEX_FILE);
   } catch {
@@ -74,25 +294,6 @@ async function ensureBuilt(): Promise<void> {
     );
     process.exit(1);
   }
-}
-
-async function resolveStaticFile(pathname: string): Promise<string | null> {
-  const safePath = resolveSafePath(pathname);
-  if (!safePath) return null;
-
-  try {
-    const info = await stat(safePath);
-    if (info.isFile()) return safePath;
-    if (info.isDirectory()) {
-      const nestedIndex = join(safePath, 'index.html');
-      const nestedInfo = await stat(nestedIndex);
-      if (nestedInfo.isFile()) return nestedIndex;
-    }
-  } catch {
-    // 静态文件不存在时回退至 SPA 入口 index.html
-  }
-
-  return INDEX_FILE;
 }
 
 function registerGracefulShutdown(close: () => void | Promise<void>): void {
@@ -109,16 +310,48 @@ function registerGracefulShutdown(close: () => void | Promise<void>): void {
 }
 
 await ensureBuilt();
+const { map: assets, siteVersion } = await preloadStaticAssets();
+const indexAsset = assets.get('/index.html');
+if (!indexAsset) {
+  console.error('静态产物缺少 /index.html，服务无法启动。');
+  process.exit(1);
+}
+
+function resolveAsset(pathname: string): CachedAsset | null {
+  const safePath = normalizePathname(pathname);
+  if (!safePath) return null;
+
+  if (safePath === '/') {
+    return indexAsset ?? null;
+  }
+
+  const direct = assets.get(safePath);
+  if (direct) return direct;
+
+  const nestedIndex = assets.get(
+    safePath.endsWith('/') ? `${safePath}index.html` : `${safePath}/index.html`,
+  );
+  if (nestedIndex) return nestedIndex;
+
+  // 带扩展名的未知静态资产直接返回 404，避免对缺失 JS/CSS 误回退 index.html
+  if (extname(safePath) !== '') {
+    return null;
+  }
+
+  return indexAsset ?? null;
+}
+
+const startupNote = `已预加载 ${assets.size} 个内存静态资产，版本 ${siteVersion}（br/gzip 零拷贝 + 内容指纹 ETag）`;
 
 if (typeof Bun !== 'undefined') {
   const server = Bun.serve({
     hostname: HOST,
     port: PORT,
-    async fetch(req) {
+    fetch(req) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return new Response('Method Not Allowed', {
           status: 405,
-          headers: { Allow: 'GET, HEAD' },
+          headers: { Allow: 'GET, HEAD', ...SECURITY_HEADERS },
         });
       }
 
@@ -127,38 +360,75 @@ if (typeof Bun !== 'undefined') {
         return new Response(req.method === 'HEAD' ? null : 'ok', {
           status: 200,
           headers: {
+            ...SECURITY_HEADERS,
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
           },
         });
       }
 
-      const target = await resolveStaticFile(url.pathname);
-      if (!target) {
-        return new Response('Bad Request', { status: 400 });
+      if (url.pathname === '/robots.txt') {
+        return new Response(req.method === 'HEAD' ? null : ROBOTS_BODY, {
+          status: 200,
+          headers: {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Content-Length': String(ROBOTS_BODY.byteLength),
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
       }
 
-      const file = Bun.file(target);
-      const headers = {
-        'Content-Type': MIME_TYPES[extname(target).toLowerCase()] ?? file.type,
-        'Cache-Control': getCacheControl(url.pathname, target),
-      };
-      return new Response(req.method === 'HEAD' ? null : file, { headers });
+      if (url.pathname === '/favicon.ico') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...SECURITY_HEADERS,
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      }
+
+      const asset = resolveAsset(url.pathname);
+      if (!asset) {
+        return new Response('Not Found', {
+          status: 404,
+          headers: {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      const variant = selectVariant(asset, req.headers.get('accept-encoding'));
+      const headers = buildAssetHeaders(asset, variant, siteVersion);
+
+      if (isNotModified(req.headers.get('if-none-match'), variant.etag)) {
+        delete headers['Content-Length'];
+        return new Response(null, { status: 304, headers });
+      }
+
+      return new Response(req.method === 'HEAD' ? null : variant.body, {
+        status: 200,
+        headers,
+      });
     },
   });
 
   registerGracefulShutdown(() => server.stop(true));
 
   console.log(
-    `[abstract-ui] Bun 静态预览服务已启动: http://${server.hostname}:${server.port}`,
+    `[abstract-ui] Bun 静态服务已启动: http://${server.hostname}:${server.port} (${startupNote})`,
   );
 } else {
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
     const method = req.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
       res.writeHead(405, {
         Allow: 'GET, HEAD',
         'Content-Type': 'text/plain; charset=utf-8',
+        ...SECURITY_HEADERS,
       });
       res.end('Method Not Allowed');
       return;
@@ -167,6 +437,7 @@ if (typeof Bun !== 'undefined') {
     const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
     if (url.pathname === '/healthz') {
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
       });
@@ -174,26 +445,58 @@ if (typeof Bun !== 'undefined') {
       return;
     }
 
-    const target = await resolveStaticFile(url.pathname);
-    if (!target) {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Bad Request');
+    if (url.pathname === '/robots.txt') {
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': String(ROBOTS_BODY.byteLength),
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(method === 'HEAD' ? undefined : ROBOTS_BODY);
       return;
     }
 
-    try {
-      const content = await readFile(target);
-      const contentType =
-        MIME_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream';
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Cache-Control': getCacheControl(url.pathname, target),
+    if (url.pathname === '/favicon.ico') {
+      res.writeHead(204, {
+        ...SECURITY_HEADERS,
+        'Cache-Control': 'public, max-age=86400',
       });
-      res.end(method === 'HEAD' ? undefined : content);
-    } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Not Found');
+      res.end();
+      return;
     }
+
+    const asset = resolveAsset(url.pathname);
+    if (!asset) {
+      res.writeHead(404, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end('Not Found');
+      return;
+    }
+
+    const acceptEncoding =
+      typeof req.headers['accept-encoding'] === 'string'
+        ? req.headers['accept-encoding']
+        : null;
+    const ifNoneMatch =
+      typeof req.headers['if-none-match'] === 'string'
+        ? req.headers['if-none-match']
+        : null;
+
+    const variant = selectVariant(asset, acceptEncoding);
+    const headers = buildAssetHeaders(asset, variant, siteVersion);
+
+    if (isNotModified(ifNoneMatch, variant.etag)) {
+      delete headers['Content-Length'];
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
+    res.writeHead(200, headers);
+    res.end(method === 'HEAD' ? undefined : variant.body);
   });
 
   registerGracefulShutdown(
@@ -205,7 +508,7 @@ if (typeof Bun !== 'undefined') {
 
   server.listen(PORT, HOST, () => {
     console.log(
-      `[abstract-ui] Node 静态预览服务已启动: http://${HOST}:${PORT}`,
+      `[abstract-ui] Node 静态服务已启动: http://${HOST}:${PORT} (${startupNote})`,
     );
   });
 }
