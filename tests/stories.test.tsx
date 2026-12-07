@@ -10,6 +10,9 @@ interface Csf4StoryExport {
       title?: string;
     };
   };
+  input?: {
+    play?: unknown;
+  };
   Component?: ComponentType;
 }
 
@@ -37,9 +40,9 @@ afterEach(() => {
   warnSpy.mockRestore();
 });
 
-describe('all 29 Storybook CSF 4 stories render with zero errors and warnings', () => {
-  test('discovers all 29 story modules', () => {
-    expect(storyFiles.length).toBe(29);
+describe('all 35 Storybook CSF 4 stories render with zero errors and warnings', () => {
+  test('discovers all 35 story modules', () => {
+    expect(storyFiles.length).toBe(35);
   });
 
   for (const file of storyFiles) {
@@ -54,6 +57,7 @@ describe('all 29 Storybook CSF 4 stories render with zero errors and warnings', 
       for (const [, story] of entries) {
         expect(typeof story?.meta?.input?.title).toBe('string');
         expect(typeof story?.Component).toBe('function');
+        expect(typeof story?.input?.play).toBe('function');
 
         const StoryComponent = story.Component as ComponentType;
         const { container, unmount } = render(<StoryComponent />);
