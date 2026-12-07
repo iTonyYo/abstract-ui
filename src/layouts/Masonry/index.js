@@ -1,3 +1,3 @@
-import Mason from './Mason';
+import Masonry from './Masonry.jsx';
 
-export default Mason;
+export default Masonry;
