@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 import cn from 'classnames';
 
 import ElasticHeightPanel from 'components/ElasticHeightPanel';
@@ -7,15 +7,20 @@ import CongruentGrid from 'layouts/CongruentGrid';
 
 import './CtxMenuPanel.css';
 
-export interface CtxMenuPanelProps {
+export interface CtxMenuPanelProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   className?: string;
 }
 
-const CtxMenuPanel = ({ children, className = '' }: CtxMenuPanelProps) => (
+const CtxMenuPanel = ({
+  children,
+  className = '',
+  ...restProps
+}: CtxMenuPanelProps) => (
   <ElasticHeightPanel
     size="244px 384px"
     className={cn('ctx-menu-panel', className)}
+    {...restProps}
   >
     <div
       style={{
