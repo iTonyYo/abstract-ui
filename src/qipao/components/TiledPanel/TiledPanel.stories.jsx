@@ -1,13 +1,22 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import TiledPanel from './TiledPanel';
 
-storiesOf('组件/平铺面板', module).add('默认', () => (
-  <TiledPanel
-    className="bg-test-fill-radial-gradient"
-    style={{
-      position: 'fixed',
-    }}
-  />
-));
+const meta = preview.meta({
+  title: '组件/平铺面板',
+  component: TiledPanel,
+});
+
+export const Default = meta.story({
+  name: '默认',
+  render: () => (
+    <TiledPanel
+      className="bg-test-fill-radial-gradient"
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+      }}
+    />
+  ),
+});

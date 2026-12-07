@@ -1,13 +1,26 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
-import { withKnobs, text } from '@storybook/addon-knobs';
+import preview from '#.storybook/preview';
 
 import Alert from './Alert';
 
-storiesOf('气泡/组件/警示', module)
-  .addDecorator(withKnobs)
-  .add('提示信息', () => (
-    <Alert padding={text('内边距', '16px 16px')}>
-      {text('消息', '验证码不存在')}
-    </Alert>
-  ));
+const meta = preview.meta({
+  title: '气泡/组件/警示',
+  component: Alert,
+  argTypes: {
+    padding: {
+      name: '内边距',
+      control: 'text',
+    },
+    children: {
+      name: '消息',
+      control: 'text',
+    },
+  },
+});
+
+export const Message = meta.story({
+  name: '提示信息',
+  args: {
+    padding: '16px 16px',
+    children: '验证码不存在',
+  },
+});

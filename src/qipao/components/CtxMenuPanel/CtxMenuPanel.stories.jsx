@@ -1,12 +1,17 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import CtxMenu from 'components/CtxMenu';
 
 import CtxMenuPanel from './CtxMenuPanel';
 
-storiesOf('气泡/组件/右键面板', module).add('默认', () => (
-  <>
+const meta = preview.meta({
+  title: '气泡/组件/右键面板',
+  component: CtxMenuPanel,
+});
+
+export const Default = meta.story({
+  name: '默认',
+  render: () => (
     <CtxMenuPanel className="collection-context-menu">
       <CtxMenu />
       <CtxMenu />
@@ -26,5 +31,5 @@ storiesOf('气泡/组件/右键面板', module).add('默认', () => (
       <CtxMenu />
       <CtxMenu />
     </CtxMenuPanel>
-  </>
-));
+  ),
+});

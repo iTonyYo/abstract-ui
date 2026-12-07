@@ -1,12 +1,19 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import Circle from './Circle';
 
-storiesOf('组件/圆', module).add('默认', () => (
-  <>
-    <Circle size="50px" style={{ background: '#eaeaea' }} />
-    <Circle size="150px" style={{ background: '#333' }} />
-    <Circle size="350px" style={{ background: '#000' }} />
-  </>
-));
+const meta = preview.meta({
+  title: '组件/圆',
+  component: Circle,
+});
+
+export const Default = meta.story({
+  name: '默认',
+  render: () => (
+    <>
+      <Circle size="50px" style={{ background: '#eaeaea' }} />
+      <Circle size="150px" style={{ background: '#333' }} />
+      <Circle size="350px" style={{ background: '#000' }} />
+    </>
+  ),
+});

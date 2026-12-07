@@ -1,5 +1,4 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import CongruentGrid from './CongruentGrid';
 import DiyCell from './DiyCell';
@@ -7,8 +6,14 @@ import DiyCell from './DiyCell';
 const styleFill = { width: '100%', height: '100%' };
 const demoEle = () => <div className="bg-test" style={styleFill} />;
 
-storiesOf('布局/全等网格', module)
-  .add('平铺', () => (
+const meta = preview.meta({
+  title: '布局/全等网格',
+  component: CongruentGrid,
+});
+
+export const Tiled = meta.story({
+  name: '平铺',
+  render: () => (
     <CongruentGrid width="100%" rowHeight="112px" columnWidth="33.333333%">
       {demoEle()}
       {demoEle()}
@@ -20,8 +25,12 @@ storiesOf('布局/全等网格', module)
       {demoEle()}
       {demoEle()}
     </CongruentGrid>
-  ))
-  .add('固定宽度', () => (
+  ),
+});
+
+export const FixedWidth = meta.story({
+  name: '固定宽度',
+  render: () => (
     <CongruentGrid width="210px" rowHeight="112px" columnWidth="70px">
       {demoEle()}
       {demoEle()}
@@ -33,8 +42,12 @@ storiesOf('布局/全等网格', module)
       {demoEle()}
       {demoEle()}
     </CongruentGrid>
-  ))
-  .add('自定义网格单元', () => (
+  ),
+});
+
+export const CustomCell = meta.story({
+  name: '自定义网格单元',
+  render: () => (
     <CongruentGrid width="210px" rowHeight="112px" columnWidth="70px">
       {demoEle()}
       {demoEle()}
@@ -48,4 +61,5 @@ storiesOf('布局/全等网格', module)
       {demoEle()}
       {demoEle()}
     </CongruentGrid>
-  ));
+  ),
+});

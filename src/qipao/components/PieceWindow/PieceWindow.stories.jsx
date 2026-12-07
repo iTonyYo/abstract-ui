@@ -1,10 +1,15 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import PieceWindow from './PieceWindow';
 
-storiesOf('气泡/组件/小零件窗体', module)
-  .add('宽高固定的小零件窗口', () => (
+const meta = preview.meta({
+  title: '气泡/组件/小零件窗体',
+  component: PieceWindow,
+});
+
+export const FixedSizeWindow = meta.story({
+  name: '宽高固定的小零件窗口',
+  render: () => (
     <PieceWindow
       w="280px"
       h="280px"
@@ -14,4 +19,5 @@ storiesOf('气泡/组件/小零件窗体', module)
         console.log('close');
       }}
     />
-  ));
+  ),
+});

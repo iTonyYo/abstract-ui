@@ -1,10 +1,18 @@
-import { configure, addParameters } from '@storybook/react';
+import { definePreview } from '@storybook/react-vite';
+import addonDocs from '@storybook/addon-docs';
+import addonLinks from '@storybook/addon-links';
+
 import '../src/index.css';
 
-const req = require.context('../src', true, /\.stories.js$/);
-
-function loadStories() {
-  req.keys().forEach(filename => req(filename));
-}
-
-configure(loadStories, module);
+export default definePreview({
+  addons: [addonDocs(), addonLinks()],
+  parameters: {
+    layout: 'fullscreen',
+    controls: {
+      matchers: {
+        color: /(background|color)$/i,
+        date: /Date$/i,
+      },
+    },
+  },
+});

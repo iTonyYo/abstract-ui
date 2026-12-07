@@ -1,16 +1,23 @@
-import './Expanded2ColsLayout.css';
+import preview from '#.storybook/preview';
 
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import './Expanded2ColsLayout.css';
 
 import Expanded2ColsLayout from './Expanded2ColsLayout';
 
-storiesOf('布局/X轴平铺两列布局', module).add('默认', () => (
-  <Expanded2ColsLayout
-    split={0.68}
-    className="expanded-two-cols-layout-stories"
-  >
-    <p className="bg-aquamarine" />
-    <p className="bg-aqua" />
-  </Expanded2ColsLayout>
-));
+const meta = preview.meta({
+  title: '布局/X轴平铺两列布局',
+  component: Expanded2ColsLayout,
+});
+
+export const Default = meta.story({
+  name: '默认',
+  render: () => (
+    <Expanded2ColsLayout
+      split={0.68}
+      className="expanded-two-cols-layout-stories"
+    >
+      <p className="bg-aquamarine" />
+      <p className="bg-aqua" />
+    </Expanded2ColsLayout>
+  ),
+});

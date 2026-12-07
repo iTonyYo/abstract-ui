@@ -1,8 +1,13 @@
-import React from 'react';
-import { storiesOf } from '@storybook/react';
+import preview from '#.storybook/preview';
 
 import InputSingleChar from './InputSingleChar';
 
-storiesOf('组件/单字符输入框', module).add('单字符输入框', () => (
-  <InputSingleChar tabIndex={0} />
-));
+const meta = preview.meta({
+  title: '组件/单字符输入框',
+  component: InputSingleChar,
+});
+
+export const SingleCharInput = meta.story({
+  name: '单字符输入框',
+  render: () => <InputSingleChar tabIndex={0} />,
+});
