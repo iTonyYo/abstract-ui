@@ -1,8 +1,15 @@
 .demo-numbers-group > .identical-grid-item {
   display: flex;
   align-items: center;
-  justify-content: space-around;
+  justify-content: center;
+  box-sizing: border-box;
 
-  border-radius: 100%;
-  background-color: aqua;
+  border-radius: 9999px;
+  background-color: #2c2c2e;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f5f5f7;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
 }

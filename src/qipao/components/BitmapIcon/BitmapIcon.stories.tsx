@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import preview from '#.storybook/preview';
+import { expect, fn } from 'storybook/test';
 
 import Circle from 'kits/Circle';
 import XyCenter from 'layouts/XyCenter';
@@ -20,13 +21,51 @@ function Box({ children }: { children: ReactNode }) {
 const meta = preview.meta({
   title: '气泡/组件/位图图标',
   component: BitmapIcon,
+  argTypes: {
+    size: {
+      name: '图标尺寸',
+      description: '单值表示正方形，双值表示宽高（如 "28px 22px"）',
+      control: 'text',
+    },
+    src: {
+      name: '1x 图片地址',
+      control: 'text',
+    },
+    xsrc: {
+      name: '2x Retina 图片地址',
+      control: 'text',
+    },
+    className: {
+      name: '自定义类名',
+      control: 'text',
+    },
+    onClick: {
+      table: { category: '事件' },
+    },
+  },
+  args: {
+    size: '28px 22px',
+    src: icon,
+    xsrc: icon2x,
+    onClick: fn(),
+  },
 });
 
 export const Default = meta.story({
   name: '默认',
-  render: () => (
+  render: (args) => (
     <Box>
-      <BitmapIcon size="28px 22px" src={icon} xsrc={icon2x} />
+      <BitmapIcon {...args} />
     </Box>
   ),
+  play: async ({ canvasElement, args, userEvent }) => {
+    const iconEl = canvasElement.querySelector<HTMLElement>('.bitmap-icon');
+    await expect(iconEl).not.toBeNull();
+    await expect(iconEl?.style.width).toBe('28px');
+    await expect(iconEl?.style.height).toBe('22px');
+    if (iconEl) {
+      await userEvent.click(iconEl);
+    }
+    await expect(args.onClick).toHaveBeenCalledTimes(1);
+  },
 });
