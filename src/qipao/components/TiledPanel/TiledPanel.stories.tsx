@@ -42,6 +42,21 @@ const meta = preview.meta({
 
 export const Default = meta.story({
   name: '默认',
+  render: ({ onClick, ...rest }) => (
+    <TiledPanel
+      {...rest}
+      onClick={(event) => {
+        // 避免 Storybook Actions 经 telejson 序列化 SyntheticEvent.view(window) 触碰已弃用的 window.fence
+        (
+          onClick as
+            ((detail: { type: string; button: number }) => void) | undefined
+        )?.({
+          type: event.type,
+          button: event.button,
+        });
+      }}
+    />
+  ),
   play: async ({ canvasElement, args, userEvent }) => {
     const panel = canvasElement.querySelector<HTMLElement>('.tiled-panel');
     await expect(panel).not.toBeNull();
