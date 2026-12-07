@@ -1,4 +1,4 @@
-import React, { Children, cloneElement } from 'react';
+import { Children, cloneElement } from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
@@ -56,7 +56,7 @@ function CongruentGrid({
                 className: ele.props.className,
                 style: pickBy(
                   ele.props.style,
-                  key => ['float', 'width', 'height'].indexOf(key) === -1,
+                  (key) => ['float', 'width', 'height'].indexOf(key) === -1,
                 ),
               },
             ),

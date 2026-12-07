@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 import cn from 'classnames';
 
@@ -17,7 +16,7 @@ function Brick({
   className = '',
   ...restProps
 }) {
-  const no = it => isEmpty(it);
+  const no = (it) => isEmpty(it);
 
   return (
     <CleanHref

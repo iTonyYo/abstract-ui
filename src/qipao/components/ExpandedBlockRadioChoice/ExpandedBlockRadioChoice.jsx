@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 
 import cn from 'classnames';
@@ -8,7 +7,7 @@ import InlineXyCenter from 'layouts/InlineXyCenter';
 import './ExpandedBlockRadioChoice.css';
 
 const ExpandedBlockRadioChoice = ({
-  value,
+  value: _value,
   children,
   className = '',
   ...restProps

@@ -1,5 +1,3 @@
-import React from 'react';
-
 import Circle from 'kits/Circle';
 
 const UpdatedNotifer = () => (

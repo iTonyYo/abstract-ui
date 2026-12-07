@@ -1,5 +1,3 @@
-import React from 'react';
-
 import Image from 'kits/Image';
 
 function BrickCover({ size = '0', src = '' }) {

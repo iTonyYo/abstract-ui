@@ -1,4 +1,3 @@
-import React from 'react';
 import ImageHref from 'components/ImageHref';
 
 const Logo = ({ to, src }) => (
