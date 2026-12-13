@@ -54,6 +54,7 @@ describe('all 53 Storybook CSF 4 stories and 4 UX guides verify cleanly', () => 
     for (const guide of guideFiles) {
       const content = readFileSync(resolve(rootDir, guide), 'utf8');
       expect(content).toMatch(/<Meta title="指南\/.+" \/>/);
+      expect(content).not.toMatch(/^\|[\s:-]+\|/m);
     }
   });
 

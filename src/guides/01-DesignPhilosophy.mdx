@@ -12,12 +12,62 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 不同性质的规则落在最适合它的载体里，避免纯文本规范漂移，也避免把交互偏好写死进原子组件：
 
-| 层级                        | 目录                                                 | 承载内容                                                          | 变更频率           |
-| :-------------------------- | :--------------------------------------------------- | :---------------------------------------------------------------- | :----------------- |
-| **1. 指南层（Guidelines）** | `src/guides/*.mdx`                                   | 设计哲学、UX 选型理由（Why / When）、反模式红线                   | 随品味演进持续补充 |
-| **2. 令牌层（Tokens）**     | `src/tokens/` + `src/layouts/Responsive/`            | 色彩表面、文本层级、圆角、z-index、动效曲线、视口断点、快捷键契约 | 低频稳定、机器可读 |
-| **3. 纯净原子层（Atoms）**  | `src/kits/`、`src/layouts/`、`src/qipao/components/` | 不可再分的布局容器、基础件与纯元素组件                            | 极稳、零业务假设   |
-| **4. 范式层（Patterns）**   | `src/patterns/*.stories.tsx`                         | 用纯原子拼装的高频 UX 交互蓝图（带实时可试手感与 `play` 断言）    | 随交互选型扩展     |
+<table>
+  <thead>
+    <tr>
+      <th>层级</th>
+      <th>目录</th>
+      <th>承载内容</th>
+      <th>变更频率</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <strong>1. 指南层（Guidelines）</strong>
+      </td>
+      <td>
+        <code>src/guides/*.mdx</code>
+      </td>
+      <td>设计哲学、UX 选型理由（Why / When）、反模式红线</td>
+      <td>随品味演进持续补充</td>
+    </tr>
+    <tr>
+      <td>
+        <strong>2. 令牌层（Tokens）</strong>
+      </td>
+      <td>
+        <code>src/tokens/</code> + <code>src/layouts/Responsive/</code>
+      </td>
+      <td>色彩表面、文本层级、圆角、z-index、动效曲线、视口断点、快捷键契约</td>
+      <td>低频稳定、机器可读</td>
+    </tr>
+    <tr>
+      <td>
+        <strong>3. 纯净原子层（Atoms）</strong>
+      </td>
+      <td>
+        <code>src/kits/</code>、<code>src/layouts/</code>、
+        <code>src/qipao/components/</code>
+      </td>
+      <td>不可再分的布局容器、基础件与纯元素组件</td>
+      <td>极稳、零业务假设</td>
+    </tr>
+    <tr>
+      <td>
+        <strong>4. 范式层（Patterns）</strong>
+      </td>
+      <td>
+        <code>src/patterns/*.stories.tsx</code>
+      </td>
+      <td>
+        用纯原子拼装的高频 UX 交互蓝图（带实时可试手感与 <code>play</code>{' '}
+        断言）
+      </td>
+      <td>随交互选型扩展</td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 

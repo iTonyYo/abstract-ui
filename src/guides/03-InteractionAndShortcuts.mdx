@@ -23,10 +23,34 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 可执行契约维护于 `src/tokens/tokens.ts` 中的 `SHORTCUT_CONVENTIONS`，由中立原子 `HotkeyTrigger` / `useHotkey` / `matchHotkey` 执行：
 
-| 组合键      | 语义角色                              | 生效边界                                                                               |
-| :---------- | :------------------------------------ | :------------------------------------------------------------------------------------- |
-| `Shift + ?` | 打开 / 关闭居中偏好设置浮窗（Toggle） | 非输入焦点下全局生效；兼容美式键盘 `?`、中文输入法全角 `？` 与物理键位 `Shift + Slash` |
-| `Esc`       | 关闭当前居中模态浮窗或侧滑抽屉        | 浮层展开时生效（含输入聚焦态）                                                         |
+<table>
+  <thead>
+    <tr>
+      <th>组合键</th>
+      <th>语义角色</th>
+      <th>生效边界</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <code>Shift + ?</code>
+      </td>
+      <td>打开 / 关闭居中偏好设置浮窗（Toggle）</td>
+      <td>
+        非输入焦点下全局生效；兼容美式键盘 <code>?</code>、中文输入法全角{' '}
+        <code>？</code> 与物理键位 <code>Shift + Slash</code>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>Esc</code>
+      </td>
+      <td>关闭当前居中模态浮窗或侧滑抽屉</td>
+      <td>浮层展开时生效（含输入聚焦态）</td>
+    </tr>
+  </tbody>
+</table>
 
 ### 输入法与编辑态保护规则
 
@@ -39,8 +63,51 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 为了避免所有弹窗都长成同一种组件，三类浮层各司其职、绝不混用：
 
-| 浮层类型             | 原子组合                                              | 适用场景                                       | 典型交互                                                          |
-| :------------------- | :---------------------------------------------------- | :--------------------------------------------- | :---------------------------------------------------------------- |
-| **居中模态浮窗**     | `CenterOverlay` + `Scrim` + `WindowFrame`             | 偏好设置、快捷键速查、轻量单步确认             | 居中展示、背景压暗、不支持拖拽、`Esc` / 点击遮罩 / 再次快捷键关闭 |
-| **可拖拽工作小零件** | `DraggableBox` + `WindowFrame`（即 `PieceWindow`）    | 分享二维码、编辑属性等可能多窗体并存的工作面板 | 标题栏手柄拖拽、多实例可同时打开对照内容                          |
-| **侧滑抽屉**         | `SlideOverDrawer` + `Scrim`（内嵌于 `AdaptiveShell`） | 窄屏下的清单目录与次级导航                     | 从边缘滑入、不打断主画面上下文、选中后自动收起                    |
+<table>
+  <thead>
+    <tr>
+      <th>浮层类型</th>
+      <th>原子组合</th>
+      <th>适用场景</th>
+      <th>典型交互</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <strong>居中模态浮窗</strong>
+      </td>
+      <td>
+        <code>CenterOverlay</code> + <code>Scrim</code> +{' '}
+        <code>WindowFrame</code>
+      </td>
+      <td>偏好设置、快捷键速查、轻量单步确认</td>
+      <td>
+        居中展示、背景压暗、不支持拖拽、<code>Esc</code> / 点击遮罩 /
+        再次快捷键关闭
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <strong>可拖拽工作小零件</strong>
+      </td>
+      <td>
+        <code>DraggableBox</code> + <code>WindowFrame</code>（即{' '}
+        <code>PieceWindow</code>）
+      </td>
+      <td>分享二维码、编辑属性等可能多窗体并存的工作面板</td>
+      <td>标题栏手柄拖拽、多实例可同时打开对照内容</td>
+    </tr>
+    <tr>
+      <td>
+        <strong>侧滑抽屉</strong>
+      </td>
+      <td>
+        <code>SlideOverDrawer</code> + <code>Scrim</code>（内嵌于{' '}
+        <code>AdaptiveShell</code>）
+      </td>
+      <td>窄屏下的清单目录与次级导航</td>
+      <td>从边缘滑入、不打断主画面上下文、选中后自动收起</td>
+    </tr>
+  </tbody>
+</table>

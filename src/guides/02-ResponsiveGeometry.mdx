@@ -12,12 +12,82 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 ## 四档视口分级与侧边栏切换
 
-| 档位（`ViewportTier`） | 视口宽度         | 典型设备                             | 侧边栏形态                                      | 瀑布流轨道策略                                                               |
-| :--------------------- | :--------------- | :----------------------------------- | :---------------------------------------------- | :--------------------------------------------------------------------------- |
-| `mobile`               | `< 600px`        | 手机竖屏                             | 侧滑抽屉（`SlideOverDrawer`）                   | 单列流式卡片，结构贴满视口，左右保留 `16px` 视觉呼吸边距                     |
-| `tablet-sm`            | `600px ~ 839px`  | 折叠屏展开、8 寸平板、iPad Mini 竖屏 | 侧滑抽屉（`SlideOverDrawer`）                   | 2 列流式均分填满轨道，不留两侧大片死黑                                       |
-| `tablet-lg`            | `840px ~ 1199px` | iPad Air / Pro、小尺寸笔记本         | `< 1024px` 抽屉；`≥ 1024px` 常驻右侧（`280px`） | 按基础列宽（`228px`）自适应计算 3~4 列并流式撑满，不把卡片压窄到低于基础列宽 |
-| `desktop`              | `≥ 1200px`       | 桌面显示器                           | 常驻右侧（`337px`）                             | 回归经典 `228px` 固定列宽，列数上限 `5` 列，轨道居中对齐                     |
+<table>
+  <thead>
+    <tr>
+      <th>
+        档位（<code>ViewportTier</code>）
+      </th>
+      <th>视口宽度</th>
+      <th>典型设备</th>
+      <th>侧边栏形态</th>
+      <th>瀑布流轨道策略</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <code>mobile</code>
+      </td>
+      <td>
+        <code>&lt; 600px</code>
+      </td>
+      <td>手机竖屏</td>
+      <td>
+        侧滑抽屉（<code>SlideOverDrawer</code>）
+      </td>
+      <td>
+        单列流式卡片，结构贴满视口，左右保留 <code>16px</code> 视觉呼吸边距
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>tablet-sm</code>
+      </td>
+      <td>
+        <code>600px ~ 839px</code>
+      </td>
+      <td>折叠屏展开、8 寸平板、iPad Mini 竖屏</td>
+      <td>
+        侧滑抽屉（<code>SlideOverDrawer</code>）
+      </td>
+      <td>2 列流式均分填满轨道，不留两侧大片死黑</td>
+    </tr>
+    <tr>
+      <td>
+        <code>tablet-lg</code>
+      </td>
+      <td>
+        <code>840px ~ 1199px</code>
+      </td>
+      <td>iPad Air / Pro、小尺寸笔记本</td>
+      <td>
+        <code>&lt; 1024px</code> 抽屉；<code>≥ 1024px</code> 常驻右侧（
+        <code>280px</code>）
+      </td>
+      <td>
+        按基础列宽（<code>228px</code>）自适应计算 3~4
+        列并流式撑满，不把卡片压窄到低于基础列宽
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>desktop</code>
+      </td>
+      <td>
+        <code>≥ 1200px</code>
+      </td>
+      <td>桌面显示器</td>
+      <td>
+        常驻右侧（<code>337px</code>）
+      </td>
+      <td>
+        回归经典 <code>228px</code> 固定列宽，列数上限 <code>5</code>{' '}
+        列，轨道居中对齐
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ### 关键阈值契约
 

@@ -12,15 +12,92 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 深色界面不靠厚重投影制造层次，而靠微弱的明度阶梯 + 1px 细内描边区分前景与背景：
 
-| 语义层级   | CSS 变量                      | 色值      | 典型用途                                                 |
-| :--------- | :---------------------------- | :-------- | :------------------------------------------------------- |
-| 极黑画布   | `--aui-surface-canvas`        | `#000000` | 全屏内容底板                                             |
-| 应用表面   | `--aui-surface-app`           | `#1c1c1e` | 预览画布、Apple HIG 暗色基底                             |
-| 浮窗面板   | `--aui-surface-elevated`      | `#2d2f2f` | `WindowFrame` / `PieceWindow` 外壳                       |
-| 按键帽材质 | `--aui-surface-keycap`        | `#3a3c3c` | `Kbd` 键帽底面（配底部内阴影）                           |
-| 控件默认态 | `--aui-surface-control`       | `#444646` | 块状按钮、单选项未选中底色                               |
-| 控件悬停态 | `--aui-surface-control-hover` | `#505252` | 指针悬停微亮反馈                                         |
-| 主强调色   | `--aui-accent-primary`        | `#ea514e` | 当前选中态、品牌警示强调（克制使用，同屏仅一个视觉焦点） |
+<table>
+  <thead>
+    <tr>
+      <th>语义层级</th>
+      <th>CSS 变量</th>
+      <th>色值</th>
+      <th>典型用途</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>极黑画布</td>
+      <td>
+        <code>--aui-surface-canvas</code>
+      </td>
+      <td>
+        <code>#000000</code>
+      </td>
+      <td>全屏内容底板</td>
+    </tr>
+    <tr>
+      <td>应用表面</td>
+      <td>
+        <code>--aui-surface-app</code>
+      </td>
+      <td>
+        <code>#1c1c1e</code>
+      </td>
+      <td>预览画布、Apple HIG 暗色基底</td>
+    </tr>
+    <tr>
+      <td>浮窗面板</td>
+      <td>
+        <code>--aui-surface-elevated</code>
+      </td>
+      <td>
+        <code>#2d2f2f</code>
+      </td>
+      <td>
+        <code>WindowFrame</code> / <code>PieceWindow</code> 外壳
+      </td>
+    </tr>
+    <tr>
+      <td>按键帽材质</td>
+      <td>
+        <code>--aui-surface-keycap</code>
+      </td>
+      <td>
+        <code>#3a3c3c</code>
+      </td>
+      <td>
+        <code>Kbd</code> 键帽底面（配底部内阴影）
+      </td>
+    </tr>
+    <tr>
+      <td>控件默认态</td>
+      <td>
+        <code>--aui-surface-control</code>
+      </td>
+      <td>
+        <code>#444646</code>
+      </td>
+      <td>块状按钮、单选项未选中底色</td>
+    </tr>
+    <tr>
+      <td>控件悬停态</td>
+      <td>
+        <code>--aui-surface-control-hover</code>
+      </td>
+      <td>
+        <code>#505252</code>
+      </td>
+      <td>指针悬停微亮反馈</td>
+    </tr>
+    <tr>
+      <td>主强调色</td>
+      <td>
+        <code>--aui-accent-primary</code>
+      </td>
+      <td>
+        <code>#ea514e</code>
+      </td>
+      <td>当前选中态、品牌警示强调（克制使用，同屏仅一个视觉焦点）</td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
@@ -28,13 +105,68 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 严禁在业务或组件里随手写 `z-index: 999999`，所有层级必须落在统一阶梯内：
 
-| 层级常量                       | 数值    | 归属组件                                             |
-| :----------------------------- | :------ | :--------------------------------------------------- |
-| `Z_INDEX_TOKENS.base`          | `0`     | 普通文档流与卡片                                     |
-| `Z_INDEX_TOKENS.drawerTrigger` | `1000`  | 窄屏悬浮抽屉开关按钮                                 |
-| `Z_INDEX_TOKENS.drawer`        | `2000`  | `SlideOverDrawer` 及抽屉遮罩                         |
-| `Z_INDEX_TOKENS.pieceWindow`   | `10000` | `DraggableBox` / `PieceWindow` 可拖拽浮窗            |
-| `Z_INDEX_TOKENS.centerOverlay` | `10050` | `CenterOverlay` 居中模态浮窗（永远高于普通工作浮窗） |
+<table>
+  <thead>
+    <tr>
+      <th>层级常量</th>
+      <th>数值</th>
+      <th>归属组件</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <code>Z_INDEX_TOKENS.base</code>
+      </td>
+      <td>
+        <code>0</code>
+      </td>
+      <td>普通文档流与卡片</td>
+    </tr>
+    <tr>
+      <td>
+        <code>Z_INDEX_TOKENS.drawerTrigger</code>
+      </td>
+      <td>
+        <code>1000</code>
+      </td>
+      <td>窄屏悬浮抽屉开关按钮</td>
+    </tr>
+    <tr>
+      <td>
+        <code>Z_INDEX_TOKENS.drawer</code>
+      </td>
+      <td>
+        <code>2000</code>
+      </td>
+      <td>
+        <code>SlideOverDrawer</code> 及抽屉遮罩
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>Z_INDEX_TOKENS.pieceWindow</code>
+      </td>
+      <td>
+        <code>10000</code>
+      </td>
+      <td>
+        <code>DraggableBox</code> / <code>PieceWindow</code> 可拖拽浮窗
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>Z_INDEX_TOKENS.centerOverlay</code>
+      </td>
+      <td>
+        <code>10050</code>
+      </td>
+      <td>
+        <code>CenterOverlay</code> 居中模态浮窗（永远高于普通工作浮窗）
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
