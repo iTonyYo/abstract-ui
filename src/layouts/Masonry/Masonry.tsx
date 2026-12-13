@@ -75,7 +75,7 @@ function getMaxColumn(cols: ColumnState[]): ColumnState | undefined {
 }
 
 class Masonry extends Component<MasonryProps, MasonryState> {
-  private remeasureFrame: number | null = null;
+  private remeasureScheduled = false;
   private isMounted = false;
 
   constructor(props: MasonryProps) {
@@ -90,18 +90,13 @@ class Masonry extends Component<MasonryProps, MasonryState> {
   componentDidMount(): void {
     this.isMounted = true;
     if (this.props.cellCount > 0) {
-      queueMicrotask(() => {
-        if (!this.isMounted) {
-          return;
-        }
-        this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
-      });
+      this.scheduleRemeasure();
     }
   }
 
   /**
    * columnWidth 流式变化时绝不清缓存，沿用既有高度平滑过渡；
-   * 仅由真实发生换行高度变化的 <Measure /> 通过 ResizeObserver 局部更新并按帧重排。
+   * 仅由真实发生换行高度变化的 <Measure /> 通过 ResizeObserver 局部更新并在绘制前同帧微任务重排。
    */
   componentDidUpdate(prevProps: MasonryProps): void {
     if (
@@ -114,33 +109,26 @@ class Masonry extends Component<MasonryProps, MasonryState> {
 
   componentWillUnmount(): void {
     this.isMounted = false;
-    if (
-      this.remeasureFrame !== null &&
-      typeof cancelAnimationFrame === 'function'
-    ) {
-      cancelAnimationFrame(this.remeasureFrame);
-      this.remeasureFrame = null;
-    }
+    this.remeasureScheduled = false;
   }
 
+  /**
+   * 通过微任务合并同一轮 ResizeObserver / 测量上报，在浏览器当前帧 Paint 前完成
+   * top/left 重排，彻底消除换行增高导致的单帧重叠闪烁。
+   */
   scheduleRemeasure = (): void => {
-    if (!this.isMounted || this.remeasureFrame !== null) {
+    if (!this.isMounted || this.remeasureScheduled) {
       return;
     }
 
-    const trigger = () => {
-      this.remeasureFrame = null;
+    this.remeasureScheduled = true;
+    queueMicrotask(() => {
+      this.remeasureScheduled = false;
       if (!this.isMounted) {
         return;
       }
       this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
-    };
-
-    if (typeof requestAnimationFrame === 'function') {
-      this.remeasureFrame = requestAnimationFrame(trigger);
-    } else {
-      queueMicrotask(trigger);
-    }
+    });
   };
 
   computeLayout(): {
