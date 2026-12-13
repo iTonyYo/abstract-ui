@@ -82,8 +82,11 @@ function TokenShowcase() {
   return (
     <div
       style={{
-        width: 'min(780px, calc(100vw - 48px))',
-        padding: '24px 0',
+        width: '100%',
+        maxWidth: '840px',
+        margin: '0 auto',
+        padding: '28px 32px 48px',
+        boxSizing: 'border-box',
         color: '#e7e7e7',
         fontSize: '13px',
         lineHeight: 1.5,
@@ -256,8 +259,11 @@ function TokenShowcase() {
 const meta = preview.meta({
   title: '令牌/设计令牌总览',
   component: TokenShowcase,
+  globals: {
+    backgrounds: { value: 'dark', grid: false },
+  },
   parameters: {
-    layout: 'padded',
+    layout: 'fullscreen',
   },
 });
 
