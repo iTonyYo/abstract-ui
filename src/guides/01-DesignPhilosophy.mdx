@@ -1,0 +1,50 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+
+<Meta title="指南/设计哲学与原子边界" />
+
+# 设计哲学与原子边界
+
+`abstract-ui` 不只是一个 UI 组件集合，而是**个人设计系统（Design System）与可执行的 UX 语言**：用最合适的载体沉淀个人偏好的视觉品味、交互克制准则与可复用原子，让新项目与 AI 协作无需重复口头对齐。
+
+---
+
+## 四层架构与载体分工
+
+不同性质的规则落在最适合它的载体里，避免纯文本规范漂移，也避免把交互偏好写死进原子组件：
+
+| 层级                        | 目录                                                 | 承载内容                                                          | 变更频率           |
+| :-------------------------- | :--------------------------------------------------- | :---------------------------------------------------------------- | :----------------- |
+| **1. 指南层（Guidelines）** | `src/guides/*.mdx`                                   | 设计哲学、UX 选型理由（Why / When）、反模式红线                   | 随品味演进持续补充 |
+| **2. 令牌层（Tokens）**     | `src/tokens/` + `src/layouts/Responsive/`            | 色彩表面、文本层级、圆角、z-index、动效曲线、视口断点、快捷键契约 | 低频稳定、机器可读 |
+| **3. 纯净原子层（Atoms）**  | `src/kits/`、`src/layouts/`、`src/qipao/components/` | 不可再分的布局容器、基础件与纯元素组件                            | 极稳、零业务假设   |
+| **4. 范式层（Patterns）**   | `src/patterns/*.stories.tsx`                         | 用纯原子拼装的高频 UX 交互蓝图（带实时可试手感与 `play` 断言）    | 随交互选型扩展     |
+
+---
+
+## 六条核心设计原则
+
+1. **禁止元素（是什么）的实现包含布局（怎么摆放）的声明**
+   元素组件只描述自身材质、排版与交互反馈，不携带外部 `margin`、不擅自写 `position: fixed/absolute` 抢占定位权。定位、居中、拖拽、间距统一交给 `PaddingBox`、`YGutter`、`XyCenter`、`DraggableBox`、`CenterOverlay`、`AdaptiveShell` 等布局原子。
+2. **ECMA 与 Web 原生 API 优先**
+   优先使用原生 DOM、CSS Grid/Flex、CSS Custom Properties、`Intl.Collator`、`ResizeObserver`、`matchMedia` 等原生能力，拒绝无必要的重依赖。
+3. **单一职责与不可再分粒度**
+   凡是存在两种正交变化轴的组件，就应该继续拆解。典型例证：
+   - 既有的 `PieceWindow` 拆分为定位拖拽原子 `DraggableBox` + 纯外观外壳 `WindowFrame`，`PieceWindow` 本身退化为两者的轻量组合；
+   - 表单标签文本抽离为 `FieldLabel`，双行选项文案抽离为 `OptionCaption`，快捷键按键帽抽离为 `Kbd`。
+4. **最少功能**
+   不为臆想中的未来场景堆叠 20 个开关参数；属性集合严格收敛到当前真正在使用的正交轴。
+5. **组合优先**
+   复杂界面优先通过组合原子搭出，而不是通过层层继承或巨型配置 JSON 驱动。
+6. **主题化与语义解耦**
+   视觉表面通过令牌表达，业务语义只存在于业务应用层（如 `qipao.world`），绝不反向渗入 `abstract-ui`。
+
+---
+
+## 反模式红线（Anti-patterns）
+
+> 评审任何新增或改造组件时，命中以下任一条即应立即打回重拆。
+
+- **业务代码渗入组件库**：禁止在 `abstract-ui` 内出现业务域排序算法、特定后端接口协议、Cookie/Redux 读写、业务页面专属文案。
+- **UX 偏好硬编码进原子**：`Shift + ?` 唤起设置浮窗是个人 UX 选型，但 `HotkeyTrigger` 必须接受任意 `combo`，`CenterOverlay` 必须接受任意 `children` 与 `backdrop`，原子本身保持完全中立。
+- **元素自带外部定位或间距**：禁止在按钮、标签、输入框、卡片内部写 `margin-top` 或硬编码屏幕坐标。
+- **脱离代码的死规范**：新增交互约定若没有对应的可执行 Token（`src/tokens/`）或可运行范式 Story（`src/patterns/`），视为未完成沉淀。

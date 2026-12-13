@@ -1,0 +1,156 @@
+/* Storybook Docs（MDX）暗色阅读排版修复，避免 src/index.css 的 reset 压扁文档正文 */
+.sbdocs.sbdocs-wrapper {
+  background: #1c1c1e;
+  color: #e7e7e7;
+  padding: 36px 24px 64px;
+}
+
+.sbdocs .sbdocs-content {
+  max-width: 820px;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #d4d4d6;
+}
+
+.sbdocs h1 {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: #f5f5f7;
+  margin: 0 0 16px;
+}
+
+.sbdocs h2 {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f5f5f7;
+  margin: 32px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #303234;
+}
+
+.sbdocs h3 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #ececee;
+  margin: 22px 0 8px;
+}
+
+.sbdocs p {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #c8c8cc;
+  margin: 0 0 12px;
+}
+
+.sbdocs ul,
+.sbdocs ol {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  color: #c8c8cc;
+}
+
+.sbdocs ul {
+  list-style: disc;
+}
+
+.sbdocs ol {
+  list-style: decimal;
+}
+
+.sbdocs li {
+  font-size: 14px;
+  line-height: 1.75;
+  margin: 4px 0;
+}
+
+.sbdocs strong {
+  font-weight: 600;
+  color: #f5f5f7;
+}
+
+.sbdocs blockquote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  border-left: 3px solid #ea514e;
+  border-radius: 0 4px 4px 0;
+  background: #252728;
+  color: #d8d8dc;
+}
+
+.sbdocs blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.sbdocs code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #2d2f31;
+  border: 1px solid #3f4144;
+  color: #f2f2f4;
+}
+
+.sbdocs pre {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border-radius: 6px;
+  background: #141516;
+  border: 1px solid #2d2f31;
+  overflow-x: auto;
+}
+
+.sbdocs pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.sbdocs table {
+  width: 100%;
+  margin: 14px 0 20px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.sbdocs th,
+.sbdocs td {
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid #323437;
+  line-height: 1.6;
+  vertical-align: top;
+}
+
+.sbdocs th {
+  background: #26282a;
+  color: #f5f5f7;
+  font-weight: 600;
+}
+
+.sbdocs td {
+  color: #c8c8cc;
+  background: #1f2123;
+}
+
+.sbdocs hr {
+  border: 0;
+  border-top: 1px solid #303234;
+  margin: 28px 0;
+}
+
+.sbdocs a {
+  color: #ff6e6b;
+  text-decoration: none;
+}
+
+.sbdocs a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

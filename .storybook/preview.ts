@@ -1,8 +1,24 @@
 import { useEffect } from 'react';
 import { definePreview } from '@storybook/react-vite';
 import addonDocs from '@storybook/addon-docs';
+import { create } from 'storybook/theming/create';
 
 import '../src/index.css';
+import './docs.css';
+
+const docsTheme = create({
+  base: 'dark',
+  appBg: '#1C1C1E',
+  appContentBg: '#1C1C1E',
+  appPreviewBg: '#1C1C1E',
+  textColor: '#E7E7E7',
+  textInverseColor: '#1C1C1E',
+  barBg: '#252728',
+  barTextColor: '#A1A2A2',
+  fontBase:
+    '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif',
+  fontCode: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
+});
 
 export default definePreview({
   addons: [addonDocs()],
@@ -39,6 +55,7 @@ export default definePreview({
       },
     },
     docs: {
+      theme: docsTheme,
       codePanel: true,
     },
   },

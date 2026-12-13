@@ -1,0 +1,53 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+
+<Meta title="指南/视觉材质、层级与动效" />
+
+# 视觉材质、层级与动效
+
+视觉语言追求**暗色沉静、高对比层次、极窄圆角与克制反馈**——所有基础色值、层级与动效时长均已固化为 CSS Custom Properties（`src/tokens/tokens.css`）与 TypeScript 常量（`src/tokens/tokens.ts`）。
+
+---
+
+## 暗色表面层级（由深至浅）
+
+深色界面不靠厚重投影制造层次，而靠微弱的明度阶梯 + 1px 细内描边区分前景与背景：
+
+| 语义层级   | CSS 变量                      | 色值      | 典型用途                                                 |
+| :--------- | :---------------------------- | :-------- | :------------------------------------------------------- |
+| 极黑画布   | `--aui-surface-canvas`        | `#000000` | 全屏内容底板                                             |
+| 应用表面   | `--aui-surface-app`           | `#1c1c1e` | 预览画布、Apple HIG 暗色基底                             |
+| 浮窗面板   | `--aui-surface-elevated`      | `#2d2f2f` | `WindowFrame` / `PieceWindow` 外壳                       |
+| 按键帽材质 | `--aui-surface-keycap`        | `#3a3c3c` | `Kbd` 键帽底面（配底部内阴影）                           |
+| 控件默认态 | `--aui-surface-control`       | `#444646` | 块状按钮、单选项未选中底色                               |
+| 控件悬停态 | `--aui-surface-control-hover` | `#505252` | 指针悬停微亮反馈                                         |
+| 主强调色   | `--aui-accent-primary`        | `#ea514e` | 当前选中态、品牌警示强调（克制使用，同屏仅一个视觉焦点） |
+
+---
+
+## 分层 z-index 契约
+
+严禁在业务或组件里随手写 `z-index: 999999`，所有层级必须落在统一阶梯内：
+
+| 层级常量                       | 数值    | 归属组件                                             |
+| :----------------------------- | :------ | :--------------------------------------------------- |
+| `Z_INDEX_TOKENS.base`          | `0`     | 普通文档流与卡片                                     |
+| `Z_INDEX_TOKENS.drawerTrigger` | `1000`  | 窄屏悬浮抽屉开关按钮                                 |
+| `Z_INDEX_TOKENS.drawer`        | `2000`  | `SlideOverDrawer` 及抽屉遮罩                         |
+| `Z_INDEX_TOKENS.pieceWindow`   | `10000` | `DraggableBox` / `PieceWindow` 可拖拽浮窗            |
+| `Z_INDEX_TOKENS.centerOverlay` | `10050` | `CenterOverlay` 居中模态浮窗（永远高于普通工作浮窗） |
+
+---
+
+## 动效与可访问性底线
+
+1. **短促有韧性的缓动曲线**
+   统一使用 `cubic-bezier(0.22, 1, 0.36, 1)`：
+   - 控件状态切换：`140ms`
+   - 居中浮窗入场：`160ms`（仅做 6px 轻位移 + 0.98→1 微缩放）
+   - 侧滑抽屉：`240ms`
+2. **强制尊重 `prefers-reduced-motion: reduce`**
+   所有入场动画与位移动效必须在用户开启「减少动态效果」时关闭或退化为瞬时切换。
+3. **键盘与无障碍基本盘**
+   - 居中浮窗必须提供 `role="dialog"`、`aria-modal="true"` 与可读 `aria-label`；
+   - 单选组必须提供 `role="radiogroup"` / `role="radio"` / `aria-checked`，支持 `Tab` 聚焦与 `Enter` / `Space` 选中；
+   - 交互元素必须有清晰的 `:focus-visible` 外轮廓，不破坏鼠标点击时的视觉纯净。

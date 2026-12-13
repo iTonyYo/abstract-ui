@@ -16,6 +16,7 @@
       "#.storybook/*": ["./.storybook/*"],
       "kits/*": ["./src/kits/*"],
       "layouts/*": ["./src/layouts/*"],
+      "tokens/*": ["./src/tokens/*"],
       "utilities/*": ["./src/utilities/*"],
       "components/*": ["./src/qipao/components/*"],
       "pieces/*": ["./src/qipao/pieces/*"]

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { Glob } from 'bun';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ComponentType } from 'react';
 import { cleanup, render } from '@testing-library/react';
@@ -18,11 +19,17 @@ interface Csf4StoryExport {
 
 const rootDir = resolve(import.meta.dirname, '..');
 const storyFiles: string[] = [];
+const guideFiles: string[] = [];
 
 for await (const file of new Glob('src/**/*.stories.tsx').scan(rootDir)) {
   storyFiles.push(file);
 }
 storyFiles.sort();
+
+for await (const file of new Glob('src/guides/*.mdx').scan(rootDir)) {
+  guideFiles.push(file);
+}
+guideFiles.sort();
 
 let errorSpy: ReturnType<typeof spyOn>;
 let warnSpy: ReturnType<typeof spyOn>;
@@ -40,9 +47,14 @@ afterEach(() => {
   warnSpy.mockRestore();
 });
 
-describe('all 50 Storybook CSF 4 stories render with zero errors and warnings', () => {
-  test('discovers all 50 story modules', () => {
-    expect(storyFiles.length).toBe(50);
+describe('all 53 Storybook CSF 4 stories and 4 UX guides verify cleanly', () => {
+  test('discovers all 53 story modules and 4 MDX UX guides', () => {
+    expect(storyFiles.length).toBe(53);
+    expect(guideFiles.length).toBe(4);
+    for (const guide of guideFiles) {
+      const content = readFileSync(resolve(rootDir, guide), 'utf8');
+      expect(content).toMatch(/<Meta title="指南\/.+" \/>/);
+    }
   });
 
   for (const file of storyFiles) {

@@ -5,6 +5,11 @@ import Circle from 'kits/Circle';
 import Image from 'kits/Image';
 import Kbd from 'kits/Kbd';
 import SingleLineText from 'kits/SingleLineText';
+import {
+  DESIGN_TOKENS,
+  SHORTCUT_CONVENTIONS,
+  Z_INDEX_TOKENS,
+} from 'tokens/index';
 
 import AdaptiveShell from 'layouts/AdaptiveShell';
 import CenterOverlay from 'layouts/CenterOverlay';
@@ -601,5 +606,18 @@ describe('qipao components & pieces', () => {
     );
     const reorderedRows = container.querySelectorAll('.controlled-row');
     expect(reorderedRows[0].getAttribute('data-active')).toBe('yes');
+  });
+
+  test('DESIGN_TOKENS keeps z-index hierarchy and shortcut conventions consistent', () => {
+    expect(Z_INDEX_TOKENS.centerOverlay).toBeGreaterThan(
+      Z_INDEX_TOKENS.pieceWindow,
+    );
+    expect(Z_INDEX_TOKENS.pieceWindow).toBeGreaterThan(Z_INDEX_TOKENS.drawer);
+    expect(Z_INDEX_TOKENS.drawer).toBeGreaterThan(Z_INDEX_TOKENS.drawerTrigger);
+    expect(DESIGN_TOKENS.accent.primary).toBe('#ea514e');
+    expect(SHORTCUT_CONVENTIONS.map((item) => item.combo)).toEqual([
+      'shift+?',
+      'escape',
+    ]);
   });
 });
