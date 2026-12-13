@@ -70,7 +70,7 @@ export interface ShortcutConvention {
 }
 
 /**
- * 个人 UX 快捷键选型约定（仅作可执行契约常量，原子组件本身不硬编码具体快捷键）。
+ * UX 快捷键选型约定（仅作可执行契约常量，原子组件本身不硬编码具体快捷键）。
  */
 export const SHORTCUT_CONVENTIONS: readonly ShortcutConvention[] = [
   {
