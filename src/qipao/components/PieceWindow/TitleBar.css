@@ -1,9 +1,13 @@
 .title-bar {
-  cursor: move;
+  cursor: default;
   width: 100%;
   position: absolute;
   top: -30px;
   left: 0;
+}
+
+.title-bar.is-draggable {
+  cursor: move;
 }
 
 .title-bar:hover .circle {

@@ -1,0 +1,19 @@
+.option-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+
+.option-caption-label {
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 500;
+}
+
+.option-caption-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.72;
+}

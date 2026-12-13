@@ -1,0 +1,45 @@
+.center-overlay-root {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: calc(16px + env(safe-area-inset-top, 0px))
+    calc(16px + env(safe-area-inset-right, 0px))
+    calc(16px + env(safe-area-inset-bottom, 0px))
+    calc(16px + env(safe-area-inset-left, 0px));
+}
+
+.center-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+}
+
+.center-overlay-dialog {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  animation: center-overlay-enter 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes center-overlay-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .center-overlay-dialog {
+    animation: none;
+  }
+}

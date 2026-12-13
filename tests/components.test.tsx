@@ -3,12 +3,16 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 
 import Circle from 'kits/Circle';
 import Image from 'kits/Image';
+import Kbd from 'kits/Kbd';
 import SingleLineText from 'kits/SingleLineText';
 
 import AdaptiveShell from 'layouts/AdaptiveShell';
+import CenterOverlay from 'layouts/CenterOverlay';
 import CongruentGrid from 'layouts/CongruentGrid';
 import DiyCell from 'layouts/CongruentGrid/DiyCell';
+import DraggableBox from 'layouts/DraggableBox';
 import Expanded2ColsLayout from 'layouts/Expanded2ColsLayout';
+import HotkeyTrigger, { matchHotkey } from 'layouts/HotkeyTrigger';
 import IdenticalGrid from 'layouts/IdenticalGrid';
 import IGItem from 'layouts/IGItem';
 import Masonry from 'layouts/Masonry';
@@ -30,14 +34,21 @@ import Alert from 'components/Alert';
 import BitmapIcon from 'components/BitmapIcon';
 import DrawerToggleButton from 'components/DrawerToggleButton';
 import ElasticHeightPanel from 'components/ElasticHeightPanel';
+import ExpandedBlockRadioChoice from 'components/ExpandedBlockRadioChoice';
+import ExpandedBlockRadioGroup from 'components/ExpandedBlockRadioGroup';
+import FieldLabel from 'components/FieldLabel';
 import InputGroupSingleChar from 'components/InputGroupSingleChar';
 import InputSingleChar from 'components/InputSingleChar';
 import List from 'components/List';
+import OptionCaption from 'components/OptionCaption';
 import PieceWindow from 'components/PieceWindow';
 import Scrim from 'components/Scrim';
+import SettingSection from 'components/SettingSection';
+import ShortcutHintBar from 'components/ShortcutHintBar';
 import IconClose from 'components/SvgIcon/IconClose';
 import IconEdit from 'components/SvgIcon/IconEdit';
 import IconPublic from 'components/SvgIcon/IconPublic';
+import WindowFrame from 'components/WindowFrame';
 
 import EditCollectionPiece from 'pieces/EditCollectionPiece';
 import LetItBePublicPiece from 'pieces/LetItBePublicPiece';
@@ -445,5 +456,150 @@ describe('qipao components & pieces', () => {
     expect(
       container.querySelector('.let-it-be-public-piece svg'),
     ).not.toBeNull();
+  });
+
+  test('HotkeyTrigger, CenterOverlay, DraggableBox, Kbd, and WindowFrame compose cleanly', () => {
+    expect(
+      matchHotkey({ key: '?', code: 'Slash', shiftKey: true }, 'shift+?'),
+    ).toBe(true);
+    expect(
+      matchHotkey({ key: '？', code: 'Slash', shiftKey: true }, 'shift+?'),
+    ).toBe(true);
+    expect(
+      matchHotkey(
+        {
+          key: '?',
+          code: 'Slash',
+          shiftKey: true,
+          target: document.createElement('input'),
+        },
+        'shift+?',
+      ),
+    ).toBe(false);
+
+    let triggered = 0;
+    let closed = 0;
+    const { container } = render(
+      <>
+        <HotkeyTrigger
+          combo="shift+?"
+          onTrigger={() => {
+            triggered += 1;
+          }}
+        />
+        <CenterOverlay
+          open
+          label="原子测试弹窗"
+          backdrop={
+            <Scrim
+              onClick={() => {
+                closed += 1;
+              }}
+            />
+          }
+          onClose={() => {
+            closed += 1;
+          }}
+        >
+          <WindowFrame
+            width="280px"
+            title="原子窗体"
+            onClose={() => {
+              closed += 1;
+            }}
+          >
+            <Kbd>Esc</Kbd>
+          </WindowFrame>
+        </CenterOverlay>
+        <DraggableBox width="160px" defaultPosition={{ x: 10, y: 20 }}>
+          <span>drag-content</span>
+        </DraggableBox>
+      </>,
+    );
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '?',
+        code: 'Slash',
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    expect(triggered).toBe(1);
+
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.querySelector('.kit-kbd')?.textContent).toBe('Esc');
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    expect(closed).toBe(1);
+  });
+
+  test('FieldLabel, OptionCaption, SettingSection, ShortcutHintBar, RadioGroup onChange, and controlled List activeIndex', () => {
+    let selected = 'a';
+    const { container, rerender } = render(
+      <>
+        <SettingSection label="分组标题" hint="分组提示">
+          <ExpandedBlockRadioGroup
+            selected={selected}
+            gap="6px"
+            onChange={(value) => {
+              selected = value;
+            }}
+          >
+            <ExpandedBlockRadioChoice value="a" align="start">
+              <OptionCaption label="项 A" description="说明 A" />
+            </ExpandedBlockRadioChoice>
+            <ExpandedBlockRadioChoice value="b" align="start">
+              <OptionCaption label="项 B" description="说明 B" />
+            </ExpandedBlockRadioChoice>
+          </ExpandedBlockRadioGroup>
+        </SettingSection>
+        <FieldLabel>独立标签</FieldLabel>
+        <ShortcutHintBar items={[{ keys: ['Shift', '?'], label: '切换' }]} />
+        <List activeIndex={1} collections={[{ title: '一' }, { title: '二' }]}>
+          {({ index, getHighlight, rowData }) => (
+            <div
+              key={index}
+              data-active={index === getHighlight() ? 'yes' : 'no'}
+              className="controlled-row"
+            >
+              {rowData.title}
+            </div>
+          )}
+        </List>
+      </>,
+    );
+
+    expect(container.querySelectorAll('.field-label')).toHaveLength(2);
+    expect(container.querySelectorAll('.shortcut-hint-bar kbd')).toHaveLength(
+      2,
+    );
+    const radios = container.querySelectorAll<HTMLElement>('[role="radio"]');
+    expect(radios).toHaveLength(2);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(radios[1]);
+    expect(selected).toBe('b');
+
+    const rows = container.querySelectorAll('.controlled-row');
+    expect(rows[0].getAttribute('data-active')).toBe('no');
+    expect(rows[1].getAttribute('data-active')).toBe('yes');
+
+    rerender(
+      <List activeIndex={0} collections={[{ title: '二' }, { title: '一' }]}>
+        {({ index, getHighlight, rowData }) => (
+          <div
+            key={index}
+            data-active={index === getHighlight() ? 'yes' : 'no'}
+            className="controlled-row"
+          >
+            {rowData.title}
+          </div>
+        )}
+      </List>,
+    );
+    const reorderedRows = container.querySelectorAll('.controlled-row');
+    expect(reorderedRows[0].getAttribute('data-active')).toBe('yes');
   });
 });

@@ -9,16 +9,18 @@ import './TitleBar.css';
 
 export interface TitleBarProps {
   children?: ReactNode;
+  draggable?: boolean;
   onClose?: () => void;
   className?: string;
 }
 
 const TitleBar = ({
   children = '',
+  draggable = true,
   onClose = () => {},
   className = '',
 }: TitleBarProps) => (
-  <div className={cn('title-bar', className)}>
+  <div className={cn('title-bar', { 'is-draggable': draggable }, className)}>
     <SingleLineText size="12px" className="piece-name">
       {children}
     </SingleLineText>

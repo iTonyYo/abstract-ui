@@ -1,24 +1,10 @@
-import {
-  useRef,
-  type CSSProperties,
-  type HTMLAttributes,
-  type ReactNode,
-} from 'react';
+import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 import cn from 'classnames';
-import merge from 'deepmerge';
-import Draggable from 'react-draggable';
 
-import RoundCornerShrinkMask from 'components/RoundCornerShrinkMask';
-import PaddingBox from 'layouts/PaddingBox';
+import WindowFrame from 'components/WindowFrame';
+import DraggableBox, { type DraggablePosition } from 'layouts/DraggableBox';
 
-import TitleBar from './TitleBar';
-
-import './PieceWindow.css';
-
-export interface PieceWindowPosition {
-  x: number;
-  y: number;
-}
+export type PieceWindowPosition = DraggablePosition;
 
 export interface PieceWindowProps extends HTMLAttributes<HTMLDivElement> {
   w: string;
@@ -31,58 +17,39 @@ export interface PieceWindowProps extends HTMLAttributes<HTMLDivElement> {
   style?: CSSProperties;
 }
 
+/**
+ * 组合组件：由原子布局 <DraggableBox /> 与原子外观 <WindowFrame /> 组合而成的可拖拽浮窗。
+ */
 const PieceWindow = ({
   w,
   h,
   name,
   children,
   defaultPosition = { x: 0, y: 0 },
-
   onClose = () => {},
-
   className = '',
   style = {},
-
   ...restProps
-}: PieceWindowProps) => {
-  const nodeRef = useRef<HTMLDivElement>(null);
-
-  return (
-    <Draggable handle=".piece-name" nodeRef={nodeRef}>
-      <div
-        ref={nodeRef}
-        style={{
-          width: w,
-          height: h,
-          position: 'absolute',
-          zIndex: 10000,
-          top: defaultPosition.y,
-          left: defaultPosition.x,
-        }}
-      >
-        <RoundCornerShrinkMask
-          radius="6px"
-          className={cn('unselectable piece-window', className)}
-          {...restProps}
-        >
-          <PaddingBox
-            padding="30px 0 0 0"
-            style={merge<CSSProperties>(
-              {
-                width: w,
-                height: h,
-              },
-              style,
-            )}
-          >
-            <TitleBar onClose={onClose}>{name}</TitleBar>
-
-            {children}
-          </PaddingBox>
-        </RoundCornerShrinkMask>
-      </div>
-    </Draggable>
-  );
-};
+}: PieceWindowProps) => (
+  <DraggableBox
+    width={w}
+    height={h}
+    defaultPosition={defaultPosition}
+    handle=".piece-name"
+  >
+    <WindowFrame
+      width={w}
+      height={h}
+      title={name}
+      draggableHandle
+      onClose={onClose}
+      className={cn('piece-window', className)}
+      style={style}
+      {...restProps}
+    >
+      {children}
+    </WindowFrame>
+  </DraggableBox>
+);
 
 export default PieceWindow;

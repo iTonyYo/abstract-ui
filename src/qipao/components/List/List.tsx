@@ -30,6 +30,8 @@ export interface ListProps<T = unknown> extends Omit<
   'children'
 > {
   defaultHighlight?: number;
+  /** 受控高亮索引；传入时以该索引为准，排序变化时可保持原选中项高亮不漂移 */
+  activeIndex?: number;
   scrollToDefaultHighlight?: boolean;
   collections: T[];
   children: (args: ListRowRenderArgs<T>) => ReactNode;
@@ -38,6 +40,7 @@ export interface ListProps<T = unknown> extends Omit<
 
 function List<T = unknown>({
   defaultHighlight = 0,
+  activeIndex,
   scrollToDefaultHighlight = false,
   collections,
   children,
@@ -45,7 +48,9 @@ function List<T = unknown>({
   ...restProps
 }: ListProps<T>) {
   const scrollableNodeRef = useRef<HTMLDivElement>(null);
-  const [highlight, updateHighlight] = useState(defaultHighlight);
+  const [internalHighlight, updateHighlight] = useState(defaultHighlight);
+  const resolvedHighlight =
+    typeof activeIndex === 'number' ? activeIndex : internalHighlight;
 
   useLayoutEffect(() => {
     if (isEqual(scrollToDefaultHighlight, true)) {
@@ -69,7 +74,7 @@ function List<T = unknown>({
             style: {},
 
             highlight: updateHighlight,
-            getHighlight: () => highlight,
+            getHighlight: () => resolvedHighlight,
 
             rowData: collections[index],
           };

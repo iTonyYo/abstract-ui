@@ -1,0 +1,21 @@
+.shortcut-hint-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid #3c3e3e;
+  color: #8b8d8d;
+  font-size: 11px;
+}
+
+.shortcut-hint-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shortcut-hint-sep {
+  opacity: 0.6;
+}

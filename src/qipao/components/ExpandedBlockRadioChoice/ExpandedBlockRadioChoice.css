@@ -1,15 +1,35 @@
 .expanded-block-radio-choice {
   cursor: pointer;
-
-  color: #a1a2a2;
-
+  box-sizing: border-box;
+  width: 100%;
   height: 28px;
   border-radius: 3px;
-
+  color: #a1a2a2;
   background: #444646;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.expanded-block-radio-choice:hover {
+  color: #e7e7e7;
+  background: #505252;
+}
+
+.expanded-block-radio-choice.align-start {
+  height: auto;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 9px 12px;
 }
 
 .expanded-block-radio-choice.active {
   color: #fff;
   background: #ea514e;
+}
+
+.expanded-block-radio-choice:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
 }

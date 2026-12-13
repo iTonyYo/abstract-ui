@@ -40,9 +40,9 @@ afterEach(() => {
   warnSpy.mockRestore();
 });
 
-describe('all 41 Storybook CSF 4 stories render with zero errors and warnings', () => {
-  test('discovers all 41 story modules', () => {
-    expect(storyFiles.length).toBe(41);
+describe('all 50 Storybook CSF 4 stories render with zero errors and warnings', () => {
+  test('discovers all 50 story modules', () => {
+    expect(storyFiles.length).toBe(50);
   });
 
   for (const file of storyFiles) {

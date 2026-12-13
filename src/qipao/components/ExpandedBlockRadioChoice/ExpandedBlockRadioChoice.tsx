@@ -1,6 +1,7 @@
 import type {
   CSSProperties,
   HTMLAttributes,
+  KeyboardEvent,
   MouseEvent,
   ReactNode,
 } from 'react';
@@ -11,7 +12,7 @@ import InlineXyCenter from 'layouts/InlineXyCenter';
 import './ExpandedBlockRadioChoice.css';
 
 export interface ExpandedBlockRadioChoiceClickPayload {
-  e: MouseEvent<HTMLDivElement>;
+  e: MouseEvent<HTMLDivElement> | KeyboardEvent<HTMLDivElement>;
 }
 
 export interface ExpandedBlockRadioChoiceProps extends Omit<
@@ -19,6 +20,7 @@ export interface ExpandedBlockRadioChoiceProps extends Omit<
   'onClick'
 > {
   value: string;
+  align?: 'center' | 'start';
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
@@ -26,18 +28,36 @@ export interface ExpandedBlockRadioChoiceProps extends Omit<
 }
 
 const ExpandedBlockRadioChoice = ({
-  value: _value,
+  value,
+  align = 'center',
   children,
   className = '',
   onClick,
+  onKeyDown,
+  role = 'radio',
+  tabIndex = 0,
   ...restProps
 }: ExpandedBlockRadioChoiceProps) => (
   <div
-    className={cn('expanded-block-radio-choice', className)}
+    data-value={value}
+    role={role}
+    tabIndex={tabIndex}
+    className={cn(
+      'expanded-block-radio-choice',
+      { 'align-start': align === 'start' },
+      className,
+    )}
     onClick={onClick ? (e) => onClick({ e }) : undefined}
+    onKeyDown={(e) => {
+      onKeyDown?.(e);
+      if (onClick && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        onClick({ e });
+      }
+    }}
     {...restProps}
   >
-    <InlineXyCenter>{children}</InlineXyCenter>
+    {align === 'start' ? children : <InlineXyCenter>{children}</InlineXyCenter>}
   </div>
 );
 

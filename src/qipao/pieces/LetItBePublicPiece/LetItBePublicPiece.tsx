@@ -14,6 +14,7 @@ import XyCenter from 'layouts/XyCenter';
 import YGutter from 'layouts/YGutter';
 
 import ExpandedBlockRadioChoice from 'components/ExpandedBlockRadioChoice';
+import FieldLabel from 'components/FieldLabel';
 import RoundCornerExpandedMask from 'components/RoundCornerExpandedMask';
 import ExpandedBlockRadioGroup from 'components/ExpandedBlockRadioGroup';
 import InputGroupSingleChar from 'components/InputGroupSingleChar';
@@ -213,7 +214,7 @@ const LetItBePublicPiece = ({
 
       <YGutter height="25px" />
       <PaddingBox padding="0 30px">
-        <span className="col-access-permission">当前访问权限</span>
+        <FieldLabel className="col-access-permission">当前访问权限</FieldLabel>
       </PaddingBox>
 
       <YGutter height="5px" />
