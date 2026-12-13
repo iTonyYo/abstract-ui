@@ -18,6 +18,14 @@
   z-index: 0;
 }
 
+.center-overlay-draggable {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+}
+
 .center-overlay-dialog {
   position: relative;
   z-index: 1;

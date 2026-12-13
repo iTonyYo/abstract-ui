@@ -4,16 +4,76 @@ import { expect } from 'storybook/test';
 import Kbd from 'kits/Kbd';
 import FieldLabel from 'components/FieldLabel';
 import YGutter from 'layouts/YGutter';
+import { DEFAULT_VISUAL_THEME } from 'themes/index';
 import {
-  ACCENT_TOKENS,
   GEOMETRY_TOKENS,
   MOTION_TOKENS,
-  RADIUS_TOKENS,
   SHORTCUT_CONVENTIONS,
-  SURFACE_TOKENS,
-  TEXT_TOKENS,
   Z_INDEX_TOKENS,
-} from 'tokens/tokens';
+} from 'tokens/contracts';
+
+function SectionHeader({
+  badge,
+  title,
+  description,
+}: {
+  badge: string;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div
+      style={{
+        paddingBottom: '12px',
+        borderBottom: '1px solid #303234',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-block',
+            padding: '2px 7px',
+            borderRadius: '4px',
+            background: '#2d2f2f',
+            border: '1px solid #484a4d',
+            color: '#e7e7e7',
+            fontSize: '11px',
+            fontFamily: 'ui-monospace, Menlo, monospace',
+          }}
+        >
+          {badge}
+        </span>
+        <h2
+          style={{
+            margin: 0,
+            fontSize: '16px',
+            fontWeight: 600,
+            color: '#f5f5f7',
+          }}
+        >
+          {title}
+        </h2>
+      </div>
+      <p
+        style={{
+          margin: '6px 0 0',
+          fontSize: '12px',
+          color: '#8b8d8d',
+          lineHeight: 1.55,
+        }}
+      >
+        {description}
+      </p>
+    </div>
+  );
+}
 
 function ColorRow({
   title,
@@ -79,6 +139,8 @@ function ColorRow({
 }
 
 function TokenShowcase() {
+  const theme = DEFAULT_VISUAL_THEME;
+
   return (
     <div
       style={{
@@ -92,26 +154,60 @@ function TokenShowcase() {
         lineHeight: 1.5,
       }}
     >
-      <ColorRow
-        title="表面层级（SURFACE_TOKENS）"
-        entries={Object.entries(SURFACE_TOKENS)}
+      <SectionHeader
+        badge={`theme: ${theme.id} · ${theme.colorScheme}`}
+        title={`可替换视觉主题层 — ${theme.name}`}
+        description="以下色板、圆角与阴影隶属当前默认视觉风格（src/themes/default/）；后续扩展其他视觉风格时仅需实现 VisualTheme 契约并注册新主题，无需改动原子组件与跨主题结构契约。"
       />
-      <YGutter height="24px" />
+
+      <YGutter height="18px" />
       <ColorRow
-        title="文本与品牌强调（TEXT_TOKENS / ACCENT_TOKENS）"
+        title="表面层级（theme.surface）"
+        entries={Object.entries(theme.surface)}
+      />
+
+      <YGutter height="20px" />
+      <ColorRow
+        title="文本与品牌强调（theme.text / theme.accent）"
         entries={[
-          ...Object.entries(TEXT_TOKENS),
-          ...Object.entries(ACCENT_TOKENS).map(([k, v]): [string, string] => [
+          ...Object.entries(theme.text),
+          ...Object.entries(theme.accent).map(([k, v]): [string, string] => [
             `accent.${k}`,
             v,
           ]),
         ]}
       />
-      <YGutter height="24px" />
+
+      <YGutter height="20px" />
       <section>
-        <FieldLabel>
-          几何、圆角、层级与动效（GEOMETRY / Z_INDEX / MOTION）
-        </FieldLabel>
+        <FieldLabel>圆角与阴影（theme.radius / theme.shadow）</FieldLabel>
+        <YGutter height="8px" />
+        <div
+          style={{
+            background: '#252728',
+            border: '1px solid #3c3e3e',
+            borderRadius: '6px',
+            padding: '12px',
+            color: '#a1a2a2',
+            fontSize: '12px',
+          }}
+        >
+          圆角：控件 {theme.radius.control} / 按键帽 {theme.radius.kbd} / 窗体{' '}
+          {theme.radius.window} · 窗体阴影：
+          <code style={{ color: '#e7e7e7' }}>{theme.shadow.window}</code>
+        </div>
+      </section>
+
+      <YGutter height="36px" />
+      <SectionHeader
+        badge="theme-invariant · tokens/contracts"
+        title="跨主题结构契约（不随视觉皮肤变化）"
+        description="响应式断点、z-index 层级阶梯、动效节奏与快捷键选型属于结构与交互骨架，在所有视觉主题下保持一致。"
+      />
+
+      <YGutter height="18px" />
+      <section>
+        <FieldLabel>几何、层级与动效（GEOMETRY / Z_INDEX / MOTION）</FieldLabel>
         <YGutter height="8px" />
         <div
           style={{
@@ -154,9 +250,7 @@ function TokenShowcase() {
               padding: '12px',
             }}
           >
-            <div style={{ color: '#f5f5f7', fontWeight: 500 }}>
-              层级与圆角契约
-            </div>
+            <div style={{ color: '#f5f5f7', fontWeight: 500 }}>层级契约</div>
             <div
               style={{ marginTop: '6px', color: '#a1a2a2', fontSize: '12px' }}
             >
@@ -167,8 +261,7 @@ function TokenShowcase() {
             <div
               style={{ marginTop: '4px', color: '#8b8d8d', fontSize: '12px' }}
             >
-              圆角：控件 {RADIUS_TOKENS.control} / 按键帽 {RADIUS_TOKENS.kbd} /
-              窗体 {RADIUS_TOKENS.window}
+              居中模态永远高于普通可拖拽工作窗体
             </div>
           </div>
 
@@ -197,7 +290,7 @@ function TokenShowcase() {
         </div>
       </section>
 
-      <YGutter height="24px" />
+      <YGutter height="22px" />
       <section>
         <FieldLabel>快捷键选型契约（SHORTCUT_CONVENTIONS）</FieldLabel>
         <YGutter height="8px" />
@@ -268,12 +361,13 @@ const meta = preview.meta({
 });
 
 export const Overview = meta.story({
-  name: '色板、几何、层级与快捷键契约',
+  name: '默认视觉主题与跨主题结构契约',
   play: async ({ canvas }) => {
-    await expect(
-      canvas.getByText('表面层级（SURFACE_TOKENS）'),
-    ).toBeInTheDocument();
+    await expect(canvas.getByText('theme: default · dark')).toBeInTheDocument();
     await expect(canvas.getByText('#ea514e')).toBeInTheDocument();
+    await expect(
+      canvas.getByText('theme-invariant · tokens/contracts'),
+    ).toBeInTheDocument();
     await expect(canvas.getByText('Shift')).toBeInTheDocument();
     await expect(canvas.getByText('Esc')).toBeInTheDocument();
   },

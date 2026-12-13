@@ -8,6 +8,7 @@
 
 .title-bar.is-draggable {
   cursor: move;
+  touch-action: none;
 }
 
 .title-bar:hover .circle {

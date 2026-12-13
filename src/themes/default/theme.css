@@ -1,0 +1,31 @@
+/* 默认视觉风格（Default Theme）：同时作为 :root 默认值与显式 [data-aui-theme='default'] 作用域 */
+:root,
+[data-aui-theme='default'] {
+  /* 表面层级（从深到浅） */
+  --aui-surface-canvas: #000000;
+  --aui-surface-app: #1c1c1e;
+  --aui-surface-elevated: #2d2f2f;
+  --aui-surface-keycap: #3a3c3c;
+  --aui-surface-control: #444646;
+  --aui-surface-control-hover: #505252;
+  --aui-surface-border: #3c3e3e;
+  --aui-surface-border-strong: #555757;
+
+  /* 文本对比层级 */
+  --aui-text-primary: #f5f5f7;
+  --aui-text-regular: #e7e7e7;
+  --aui-text-secondary: #a1a2a2;
+  --aui-text-muted: #8b8d8d;
+  --aui-text-subtle: #7c7e7e;
+
+  /* 品牌强调与焦点 */
+  --aui-accent-primary: #ea514e;
+  --aui-accent-contrast: #ffffff;
+  --aui-focus-ring: #ffffff;
+
+  /* 圆角与阴影 */
+  --aui-radius-control: 3px;
+  --aui-radius-kbd: 4px;
+  --aui-radius-window: 6px;
+  --aui-shadow-window: inset 0 0 1px #737474, 0px 10px 30px #000000;
+}

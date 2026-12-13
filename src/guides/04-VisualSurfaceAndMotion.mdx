@@ -4,13 +4,18 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 # 视觉材质、层级与动效
 
-视觉语言追求**暗色沉静、高对比层次、极窄圆角与克制反馈**——所有基础色值、层级与动效时长均已固化为 CSS Custom Properties（`src/tokens/tokens.css`）与 TypeScript 常量（`src/tokens/tokens.ts`）。
+`abstract-ui` 显式区分**「可替换视觉主题」**与**「跨主题结构契约」**：
+
+- **视觉主题层（`src/themes/`）**：定义表面色彩、文本对比、强调色、圆角与阴影。当前仅内置**默认视觉风格**（`src/themes/default/`，对应 `[data-aui-theme="default"]`）；后续扩展其他视觉风格时，只需实现统一的 `VisualTheme` 接口并注册至 `src/themes/registry.ts`，无需修改原子组件、布局几何或交互范式。
+- **跨主题结构契约（`src/tokens/contracts.ts` / `contracts.css`）**：定义 `z-index` 层级阶梯、动效节奏、响应式断点与快捷键约定，在所有视觉风格下保持一致。
 
 ---
 
-## 暗色表面层级（由深至浅）
+## 默认视觉风格（`themes/default`）表面层级
 
-深色界面不靠厚重投影制造层次，而靠微弱的明度阶梯 + 1px 细内描边区分前景与背景：
+> 以下色值与圆角仅描述当前**默认视觉主题**，不限制未来其他视觉主题（如浅色编辑风、高对比工作站风等）的表达空间。
+
+默认暗色主题不靠厚重投影制造层次，而靠微弱的明度阶梯 + 1px 细内描边区分前景与背景：
 
 <table>
   <thead>

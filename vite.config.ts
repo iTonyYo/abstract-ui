@@ -10,6 +10,7 @@ export default defineConfig({
     alias: {
       kits: resolve(rootDir, 'src/kits'),
       layouts: resolve(rootDir, 'src/layouts'),
+      themes: resolve(rootDir, 'src/themes'),
       tokens: resolve(rootDir, 'src/tokens'),
       utilities: resolve(rootDir, 'src/utilities'),
       components: resolve(rootDir, 'src/qipao/components'),

@@ -1,7 +1,7 @@
 import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 import cn from 'classnames';
 
-import WindowFrame from 'components/WindowFrame';
+import WindowFrame, { WINDOW_FRAME_DRAG_HANDLE } from 'components/WindowFrame';
 import DraggableBox, { type DraggablePosition } from 'layouts/DraggableBox';
 
 export type PieceWindowPosition = DraggablePosition;
@@ -35,7 +35,8 @@ const PieceWindow = ({
     width={w}
     height={h}
     defaultPosition={defaultPosition}
-    handle=".piece-name"
+    handle={WINDOW_FRAME_DRAG_HANDLE}
+    cancel=".btn-close-piece-window"
   >
     <WindowFrame
       width={w}

@@ -34,13 +34,17 @@ import { Meta } from '@storybook/addon-docs/blocks';
     </tr>
     <tr>
       <td>
-        <strong>2. 令牌层（Tokens）</strong>
+        <strong>2. 令牌与主题层（Contracts &amp; Themes）</strong>
       </td>
       <td>
-        <code>src/tokens/</code> + <code>src/layouts/Responsive/</code>
+        <code>src/tokens/</code> + <code>src/themes/</code>
       </td>
-      <td>色彩表面、文本层级、圆角、z-index、动效曲线、视口断点、快捷键契约</td>
-      <td>低频稳定、机器可读</td>
+      <td>
+        明确分离<strong>跨主题结构契约</strong>（断点、z-index、动效、快捷键）与
+        <strong>可替换视觉主题</strong>（当前内置 <code>themes/default</code>
+        ，未来可扩展多套视觉风格）
+      </td>
+      <td>结构极稳、视觉可插拔</td>
     </tr>
     <tr>
       <td>
@@ -85,8 +89,8 @@ import { Meta } from '@storybook/addon-docs/blocks';
    不为臆想中的未来场景堆叠 20 个开关参数；属性集合严格收敛到当前真正在使用的正交轴。
 5. **组合优先**
    复杂界面优先通过组合原子搭出，而不是通过层层继承或巨型配置 JSON 驱动。
-6. **主题化与语义解耦**
-   视觉表面通过令牌表达，业务语义只存在于业务应用层（如 `qipao.world`），绝不反向渗入 `abstract-ui`。
+6. **主题边界与业务解耦**
+   视觉皮肤与结构契约显式隔离：当前呈现的暗色材质仅是 `abstract-ui` 的**默认视觉主题**（`src/themes/default/`），未来扩展其他视觉风格只需实现 `VisualTheme` 契约并挂载 `[data-aui-theme="<id>"]`；业务语义只存在于业务应用层（如 `qipao.world`），绝不反向渗入 `abstract-ui`。
 
 ---
 

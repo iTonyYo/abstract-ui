@@ -6,8 +6,16 @@ import Image from 'kits/Image';
 import Kbd from 'kits/Kbd';
 import SingleLineText from 'kits/SingleLineText';
 import {
+  DEFAULT_THEME_ID,
+  DEFAULT_VISUAL_THEME,
+  listThemes,
+  resolveTheme,
+  themeToCssVariables,
+} from 'themes/index';
+import {
   DESIGN_TOKENS,
   SHORTCUT_CONVENTIONS,
+  STRUCTURAL_CONTRACTS,
   Z_INDEX_TOKENS,
 } from 'tokens/index';
 
@@ -53,7 +61,7 @@ import ShortcutHintBar from 'components/ShortcutHintBar';
 import IconClose from 'components/SvgIcon/IconClose';
 import IconEdit from 'components/SvgIcon/IconEdit';
 import IconPublic from 'components/SvgIcon/IconPublic';
-import WindowFrame from 'components/WindowFrame';
+import WindowFrame, { WINDOW_FRAME_DRAG_HANDLE } from 'components/WindowFrame';
 
 import EditCollectionPiece from 'pieces/EditCollectionPiece';
 import LetItBePublicPiece from 'pieces/LetItBePublicPiece';
@@ -495,6 +503,8 @@ describe('qipao components & pieces', () => {
         <CenterOverlay
           open
           label="原子测试弹窗"
+          dragHandle={WINDOW_FRAME_DRAG_HANDLE}
+          dragBounds={false}
           backdrop={
             <Scrim
               onClick={() => {
@@ -509,6 +519,7 @@ describe('qipao components & pieces', () => {
           <WindowFrame
             width="280px"
             title="原子窗体"
+            draggableHandle
             onClose={() => {
               closed += 1;
             }}
@@ -518,6 +529,9 @@ describe('qipao components & pieces', () => {
         </CenterOverlay>
         <DraggableBox width="160px" defaultPosition={{ x: 10, y: 20 }}>
           <span>drag-content</span>
+        </DraggableBox>
+        <DraggableBox positioning="relative" width="160px" className="rel-drag">
+          <span>rel-drag-content</span>
         </DraggableBox>
       </>,
     );
@@ -534,6 +548,30 @@ describe('qipao components & pieces', () => {
 
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(container.querySelector('.kit-kbd')?.textContent).toBe('Esc');
+    expect(
+      container.querySelector('.center-overlay-draggable.react-draggable'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('.rel-drag')?.style.position,
+    ).toBe('relative');
+
+    // 验证通过标题栏句柄拖拽模态浮窗可产生相对位移，且关闭按钮不受拖拽拦截
+    const dragHost = container.querySelector<HTMLElement>(
+      '.center-overlay-draggable',
+    );
+    const dragHandleEl = container.querySelector<HTMLElement>('.piece-name');
+    expect(dragHost).not.toBeNull();
+    expect(dragHandleEl).not.toBeNull();
+    if (dragHandleEl && dragHost) {
+      fireEvent.mouseDown(dragHandleEl, {
+        clientX: 100,
+        clientY: 100,
+        button: 0,
+      });
+      fireEvent.mouseMove(document, { clientX: 160, clientY: 145 });
+      fireEvent.mouseUp(document, { clientX: 160, clientY: 145 });
+      expect(dragHost.style.transform).toMatch(/translate\(60px,\s*45px\)/);
+    }
 
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -608,12 +646,24 @@ describe('qipao components & pieces', () => {
     expect(reorderedRows[0].getAttribute('data-active')).toBe('yes');
   });
 
-  test('DESIGN_TOKENS keeps z-index hierarchy and shortcut conventions consistent', () => {
+  test('themes layer isolates default visual theme from theme-invariant structural contracts', () => {
+    expect(DEFAULT_VISUAL_THEME.id).toBe(DEFAULT_THEME_ID);
+    expect(resolveTheme('default')).toBe(DEFAULT_VISUAL_THEME);
+    expect(resolveTheme('unregistered-theme')).toBe(DEFAULT_VISUAL_THEME);
+    expect(listThemes()).toEqual([DEFAULT_VISUAL_THEME]);
+
+    const cssVars = themeToCssVariables(DEFAULT_VISUAL_THEME);
+    expect(cssVars['--aui-accent-primary']).toBe('#ea514e');
+    expect(cssVars['--aui-radius-window']).toBe('6px');
+    expect(Object.keys(cssVars)).toHaveLength(20);
+
+    expect(STRUCTURAL_CONTRACTS.zIndex).toBe(Z_INDEX_TOKENS);
     expect(Z_INDEX_TOKENS.centerOverlay).toBeGreaterThan(
       Z_INDEX_TOKENS.pieceWindow,
     );
     expect(Z_INDEX_TOKENS.pieceWindow).toBeGreaterThan(Z_INDEX_TOKENS.drawer);
     expect(Z_INDEX_TOKENS.drawer).toBeGreaterThan(Z_INDEX_TOKENS.drawerTrigger);
+    expect(DESIGN_TOKENS.theme).toBe(DEFAULT_VISUAL_THEME);
     expect(DESIGN_TOKENS.accent.primary).toBe('#ea514e');
     expect(SHORTCUT_CONVENTIONS.map((item) => item.combo)).toEqual([
       'shift+?',

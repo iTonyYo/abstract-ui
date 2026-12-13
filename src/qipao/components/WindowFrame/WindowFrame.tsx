@@ -7,6 +7,9 @@ import PaddingBox from 'layouts/PaddingBox';
 
 import './WindowFrame.css';
 
+/** WindowFrame 标题栏拖拽手柄默认选择器（避开右上角关闭按钮） */
+export const WINDOW_FRAME_DRAG_HANDLE = '.piece-name';
+
 export interface WindowFrameProps extends HTMLAttributes<HTMLDivElement> {
   width: string;
   height?: string;

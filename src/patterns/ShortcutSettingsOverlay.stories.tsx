@@ -13,7 +13,7 @@ import OptionCaption from 'components/OptionCaption';
 import Scrim from 'components/Scrim';
 import SettingSection from 'components/SettingSection';
 import ShortcutHintBar from 'components/ShortcutHintBar';
-import WindowFrame from 'components/WindowFrame';
+import WindowFrame, { WINDOW_FRAME_DRAG_HANDLE } from 'components/WindowFrame';
 
 interface ShortcutSettingsPatternProps {
   defaultOpen?: boolean;
@@ -88,11 +88,14 @@ function ShortcutSettingsPattern({
         open={open}
         onClose={() => setOpen(false)}
         label="偏好设置范式"
+        dragHandle={WINDOW_FRAME_DRAG_HANDLE}
+        dragCancel=".btn-close-piece-window, button, input, textarea, select, a, [contenteditable='true']"
         backdrop={<Scrim onClick={() => setOpen(false)} />}
       >
         <WindowFrame
           width="min(340px, calc(100vw - 32px))"
           title="偏好设置"
+          draggableHandle
           onClose={() => setOpen(false)}
         >
           <PaddingBox padding="20px 24px 18px">
@@ -177,12 +180,18 @@ export const TriggerByHotkey = meta.story({
 });
 
 export const OpenPreview = meta.story({
-  name: '展开态预览',
+  name: '展开态预览（可拖拽标题栏）',
   args: {
     defaultOpen: true,
   },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await expect(canvas.getByRole('dialog')).toBeInTheDocument();
+    await expect(
+      canvasElement.querySelector('.center-overlay-draggable.react-draggable'),
+    ).not.toBeNull();
+    await expect(
+      canvasElement.querySelector('.title-bar.is-draggable'),
+    ).not.toBeNull();
     await expect(
       canvas.getByRole('radio', { checked: true }),
     ).toHaveTextContent('高密度排列');

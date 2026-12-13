@@ -1,0 +1,15 @@
+/* 跨主题结构契约（不随视觉皮肤切换而变化） */
+:root {
+  /* 分层 z-index 契约 */
+  --aui-z-base: 0;
+  --aui-z-drawer-trigger: 1000;
+  --aui-z-drawer: 2000;
+  --aui-z-piece-window: 10000;
+  --aui-z-center-overlay: 10050;
+
+  /* 动效节奏 */
+  --aui-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --aui-duration-fast: 140ms;
+  --aui-duration-overlay: 160ms;
+  --aui-duration-drawer: 240ms;
+}

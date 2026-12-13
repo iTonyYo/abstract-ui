@@ -78,25 +78,27 @@ import { Meta } from '@storybook/addon-docs/blocks';
         <strong>居中模态浮窗</strong>
       </td>
       <td>
-        <code>CenterOverlay</code> + <code>Scrim</code> +{' '}
-        <code>WindowFrame</code>
+        <code>CenterOverlay</code>（内嵌{' '}
+        <code>DraggableBox positioning=&quot;relative&quot;</code>）+{' '}
+        <code>Scrim</code> + <code>WindowFrame</code>（
+        <code>draggableHandle</code>）
       </td>
       <td>偏好设置、快捷键速查、轻量单步确认</td>
       <td>
-        居中展示、背景压暗、不支持拖拽、<code>Esc</code> / 点击遮罩 /
-        再次快捷键关闭
+        居中入场、背景压暗、<strong>支持按住标题栏在视口安全区内拖拽</strong>
+        （关闭重开自动居中复位）、<code>Esc</code> / 点击遮罩 / 再次快捷键关闭
       </td>
     </tr>
     <tr>
       <td>
-        <strong>可拖拽工作小零件</strong>
+        <strong>自由坐标工作小零件</strong>
       </td>
       <td>
-        <code>DraggableBox</code> + <code>WindowFrame</code>（即{' '}
-        <code>PieceWindow</code>）
+        <code>DraggableBox</code>（<code>positioning=&quot;absolute&quot;</code>
+        ）+ <code>WindowFrame</code>（即 <code>PieceWindow</code>）
       </td>
       <td>分享二维码、编辑属性等可能多窗体并存的工作面板</td>
-      <td>标题栏手柄拖拽、多实例可同时打开对照内容</td>
+      <td>按坐标悬浮打开、标题栏手柄拖拽、多实例可同时打开对照内容</td>
     </tr>
     <tr>
       <td>
@@ -111,3 +113,10 @@ import { Meta } from '@storybook/addon-docs/blocks';
     </tr>
   </tbody>
 </table>
+
+### 弹窗拖拽统一架构说明
+
+- **元素与拖拽解耦**：`WindowFrame` 保持纯外观外壳，仅通过 `draggableHandle` 控制标题栏拖拽手势并导出 `WINDOW_FRAME_DRAG_HANDLE`（`.piece-name`），绝不自带定位或拖拽逻辑。
+- **单一拖拽原语双模复用**：`DraggableBox` 通过 `positioning` 正交轴同时覆盖两类浮窗：
+  - `positioning="absolute"`（默认）：给 `PieceWindow` 这类按坐标定位、可多开并存的悬浮小零件使用；
+  - `positioning="relative"`：嵌入 `CenterOverlay` 外层包裹 `.center-overlay-dialog`，既保留 Flexbox 自然居中与独立入场动效（零 `transform` 冲突、零 `overflow` 裁切），又能按 `bounds="parent"` 在视口安全区内自由拖动标题栏。
