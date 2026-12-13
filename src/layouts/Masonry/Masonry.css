@@ -3,3 +3,7 @@
   z-index: 150;
   margin: 0 auto;
 }
+
+.masonry[data-masonry-ready='false'] {
+  visibility: hidden;
+}

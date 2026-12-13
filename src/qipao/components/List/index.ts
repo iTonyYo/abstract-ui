@@ -1,3 +1,6 @@
-import List from './List.tsx';
-
-export default List;
+export {
+  default,
+  resolveListInitialScrollTop,
+  type ListProps,
+  type ListRowRenderArgs,
+} from './List.tsx';

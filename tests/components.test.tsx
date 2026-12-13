@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 import Circle from 'kits/Circle';
 import Image from 'kits/Image';
@@ -669,5 +670,98 @@ describe('qipao components & pieces', () => {
       'shift+?',
       'escape',
     ]);
+  });
+
+  test('zero-flicker SSR & pre-paint contracts: Masonry ready gate, ViewportObserver initialWidth, List scroll-top metadata, and RadioGroup columns grid', () => {
+    // 1. Masonry: unmeasured SSR emits data-masonry-ready="false" + geometry metadata; client mount settles synchronously to "true"
+    const coldCache = new CellMeasurerCache({
+      defaultWidth: 228,
+      fixedWidth: false,
+      fixedHeight: false,
+    });
+    const ssrMasonryHtml = renderToStaticMarkup(
+      <Masonry
+        cache={coldCache}
+        identity="ssr-zero-flicker"
+        cellCount={2}
+        columnCount={2}
+        initialWidth={472}
+        columnWidth={228}
+        gap={16}
+      >
+        {({ key, cellIndex, style }) => (
+          <div key={key} data-masonry-index={cellIndex} style={style} />
+        )}
+      </Masonry>,
+    );
+    expect(ssrMasonryHtml).toContain('data-masonry-ready="false"');
+    expect(ssrMasonryHtml).toContain('data-masonry-columns="2"');
+    expect(ssrMasonryHtml).toContain('data-masonry-column-width="228"');
+    expect(ssrMasonryHtml).toContain('data-masonry-gap="16"');
+
+    const { container: mountedMasonry } = render(
+      <Masonry
+        cache={coldCache}
+        identity="ssr-zero-flicker"
+        cellCount={2}
+        columnCount={2}
+        initialWidth={472}
+        columnWidth={228}
+        gap={16}
+      >
+        {({ key, cellIndex, style }) => (
+          <div key={key} data-masonry-index={cellIndex} style={style} />
+        )}
+      </Masonry>,
+    );
+    expect(
+      mountedMasonry
+        .querySelector('.masonry')
+        ?.getAttribute('data-masonry-ready'),
+    ).toBe('true');
+
+    // 2. ViewportObserver respects initialWidth on SSR
+    const ssrViewportHtml = renderToStaticMarkup(
+      <ViewportObserver initialWidth={720}>
+        {({ width, tier }) => <div data-width={width} data-tier={tier} />}
+      </ViewportObserver>,
+    );
+    expect(ssrViewportHtml).toContain('data-width="720"');
+    expect(ssrViewportHtml).toContain('data-tier="tablet-sm"');
+
+    // 3. List exposes deterministic data-initial-scroll-top for pre-paint positioning
+    const ssrListHtml = renderToStaticMarkup(
+      <List
+        scrollToDefaultHighlight
+        defaultHighlight={4}
+        collections={[
+          { title: '1' },
+          { title: '2' },
+          { title: '3' },
+          { title: '4' },
+          { title: '5' },
+        ]}
+      >
+        {({ index, rowData }) => <div key={index}>{rowData.title}</div>}
+      </List>,
+    );
+    expect(ssrListHtml).toContain('data-initial-scroll-top="154"');
+
+    // 4. ExpandedBlockRadioGroup supports multi-column grid layout
+    const { container: gridContainer } = render(
+      <ExpandedBlockRadioGroup selected="a" columns={2} gap="6px">
+        <ExpandedBlockRadioChoice value="a" align="start">
+          <OptionCaption label="项 A" description="正序" />
+        </ExpandedBlockRadioChoice>
+        <ExpandedBlockRadioChoice value="b" align="start">
+          <OptionCaption label="项 B" description="倒序" />
+        </ExpandedBlockRadioChoice>
+      </ExpandedBlockRadioGroup>,
+    );
+    const gridEl = gridContainer.querySelector<HTMLElement>(
+      '.expanded-block-radio-group-grid',
+    );
+    expect(gridEl).not.toBeNull();
+    expect(gridEl?.style.getPropertyValue('--radio-columns')).toBe('2');
   });
 });

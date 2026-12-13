@@ -98,6 +98,7 @@ export const Default = meta.story({
             }
           }}
           key={key}
+          data-masonry-index={cellIndex}
           className="clearfix cell"
           style={style}
         >
@@ -113,6 +114,7 @@ export const Default = meta.story({
   play: async ({ canvasElement, args, userEvent }) => {
     const masonry = canvasElement.querySelector<HTMLElement>('.masonry');
     await expect(masonry).not.toBeNull();
+    await expect(masonry).toHaveAttribute('data-masonry-ready', 'true');
     const cells = canvasElement.querySelectorAll<HTMLElement>('.masonry .cell');
     await expect(cells).toHaveLength(args.cellCount);
     const firstLink = canvasElement.querySelector<HTMLAnchorElement>('.brick');
@@ -183,6 +185,7 @@ export const Responsive = meta.story({
                   }
                 }}
                 key={key}
+                data-masonry-index={cellIndex}
                 className="clearfix cell"
                 style={style}
               >
@@ -200,8 +203,10 @@ export const Responsive = meta.story({
   },
   play: async ({ canvasElement, args }) => {
     const track = canvasElement.querySelector<HTMLElement>('.responsive-track');
+    const masonry = canvasElement.querySelector<HTMLElement>('.masonry');
     const cells = canvasElement.querySelectorAll<HTMLElement>('.masonry .cell');
     await expect(track).not.toBeNull();
+    await expect(masonry).toHaveAttribute('data-masonry-ready', 'true');
     await expect(cells).toHaveLength(args.cellCount);
   },
 });

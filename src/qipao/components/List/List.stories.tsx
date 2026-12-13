@@ -74,6 +74,8 @@ export const Default = meta.story({
     </List>
   ),
   play: async ({ canvasElement, args, userEvent }) => {
+    const list = canvasElement.querySelector<HTMLElement>('.list');
+    await expect(list).toHaveAttribute('data-initial-scroll-top', '58');
     const buttons = canvasElement.querySelectorAll<HTMLElement>(
       '.btn-open-collection',
     );

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 function subscribeViewportWidth(onStoreChange: () => void): () => void {
   if (typeof window === 'undefined') {
@@ -20,15 +20,13 @@ function getViewportWidthSnapshot(): number {
   return typeof window === 'undefined' ? 0 : window.innerWidth;
 }
 
-function getServerViewportWidthSnapshot(): number {
-  return 0;
-}
+export function useViewportWidth(initialWidth = 0): number {
+  const getServerSnapshot = useCallback(() => initialWidth, [initialWidth]);
 
-export function useViewportWidth(): number {
   return useSyncExternalStore(
     subscribeViewportWidth,
     getViewportWidthSnapshot,
-    getServerViewportWidthSnapshot,
+    getServerSnapshot,
   );
 }
 

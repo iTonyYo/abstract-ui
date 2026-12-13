@@ -2,12 +2,13 @@
  * 堆砌布局，
  *
  * - [X] 给定数据
- * - [X] 动态测量砖的高度（原生 ResizeObserver + 无闪烁按帧重排）
+ * - [X] 动态测量砖的高度（首帧未测完禁绘 + 提交阶段同步排布 + ResizeObserver 微任务 flushSync 零叠卡）
  * - [X] 给定行间距与流式列宽
- * - [X] 在 CSR / Next.js 框架下使用
+ * - [X] 在 CSR / SSR / Next.js 框架下零闪烁使用
  */
 
 import { Component, type CSSProperties, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import cn from 'classnames';
 
 import floor from 'utilities/floor';
@@ -50,6 +51,23 @@ export interface MasonryProps {
 
 interface MasonryState {
   layoutRevision: number;
+  settledLayoutKey: string | null;
+}
+
+function buildLayoutKey(identity: string, cellCount: number): string {
+  return `${identity}:${cellCount}`;
+}
+
+function areAllCellsMeasured(
+  cache: CellMeasurerCache,
+  cellCount: number,
+): boolean {
+  for (let index = 0; index < cellCount; index++) {
+    if (!cache.has(index, 0)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function getMinColumn(cols: ColumnState[]): ColumnState {
@@ -77,61 +95,112 @@ function getMaxColumn(cols: ColumnState[]): ColumnState | undefined {
 class Masonry extends Component<MasonryProps, MasonryState> {
   private remeasureScheduled = false;
   private isMounted = false;
+  private pendingMeasureDuringCommit = false;
+  private commitEpoch = 0;
 
   constructor(props: MasonryProps) {
     super(props);
-    this.state = { layoutRevision: 0 };
+    const layoutKey = buildLayoutKey(props.identity ?? '', props.cellCount);
+    const initiallyReady =
+      props.cellCount === 0 ||
+      areAllCellsMeasured(props.cache, props.cellCount);
+    this.state = {
+      layoutRevision: 0,
+      settledLayoutKey: initiallyReady ? layoutKey : null,
+    };
   }
 
   /**
-   * 首次挂载提交阶段：子级 <Measure /> 的 useLayoutEffect 已将实测高度写入 cache，
-   * 通过微任务在浏览器首次绘制前完成精确排布（零首帧跳闪，同时遵循 no-did-mount-set-state）。
+   * 首次挂载提交阶段：子级 <Measure /> 的 useLayoutEffect 已将实测高度同步写入 cache，
+   * 在浏览器首次 Paint 前同步完成精确排布并切为 data-masonry-ready="true"，彻底消除默认高度叠卡闪烁。
    */
   componentDidMount(): void {
     this.isMounted = true;
-    if (this.props.cellCount > 0) {
-      this.scheduleRemeasure();
+    const layoutKey = buildLayoutKey(
+      this.props.identity ?? '',
+      this.props.cellCount,
+    );
+    if (
+      this.props.cellCount > 0 &&
+      (this.state.settledLayoutKey !== layoutKey ||
+        this.pendingMeasureDuringCommit)
+    ) {
+      this.pendingMeasureDuringCommit = false;
+      this.commitEpoch += 1;
+      // 必须在首次绘制前同步提交实测高度，禁止让帧到异步任务（否则浏览器会实绘默认高度叠卡帧）
+      // oxlint-disable-next-line react/no-did-mount-set-state
+      this.setState((prev) => ({
+        layoutRevision: prev.layoutRevision + 1,
+        settledLayoutKey: layoutKey,
+      }));
     }
   }
 
   /**
    * columnWidth 流式变化时绝不清缓存，沿用既有高度平滑过渡；
-   * 仅由真实发生换行高度变化的 <Measure /> 通过 ResizeObserver 局部更新并在绘制前同帧微任务重排。
+   * 切换数据源（identity 或 cellCount 变化）时在提交阶段同步完成首轮精确排版。
    */
   componentDidUpdate(prevProps: MasonryProps): void {
+    const layoutKey = buildLayoutKey(
+      this.props.identity ?? '',
+      this.props.cellCount,
+    );
     if (
       prevProps.identity !== this.props.identity ||
       prevProps.cellCount !== this.props.cellCount
     ) {
-      this.scheduleRemeasure();
+      this.pendingMeasureDuringCommit = false;
+      this.commitEpoch += 1;
+      if (this.props.cellCount > 0) {
+        // 切换数据源时在绘制前同步落盘新实测高度，杜绝切集合闪现叠卡墙
+        // oxlint-disable-next-line react/no-did-update-set-state
+        this.setState((prev) => ({
+          layoutRevision: prev.layoutRevision + 1,
+          settledLayoutKey: layoutKey,
+        }));
+      }
     }
   }
 
   componentWillUnmount(): void {
     this.isMounted = false;
     this.remeasureScheduled = false;
+    this.pendingMeasureDuringCommit = false;
   }
 
   /**
-   * 通过微任务合并同一轮 ResizeObserver / 测量上报，在浏览器当前帧 Paint 前完成
-   * top/left 重排，彻底消除换行增高导致的单帧重叠闪烁。
+   * 通过微任务合批同一帧 ResizeObserver 测量上报，并以 flushSync 在浏览器 Paint 前完成重排，
+   * 杜绝并发调度让帧导致的单帧重叠闪烁。
    */
   scheduleRemeasure = (): void => {
-    if (!this.isMounted || this.remeasureScheduled) {
+    if (!this.isMounted) {
+      this.pendingMeasureDuringCommit = true;
+      return;
+    }
+    if (this.remeasureScheduled) {
       return;
     }
 
+    const scheduledEpoch = this.commitEpoch;
     this.remeasureScheduled = true;
     queueMicrotask(() => {
       this.remeasureScheduled = false;
-      if (!this.isMounted) {
+      if (!this.isMounted || scheduledEpoch !== this.commitEpoch) {
         return;
       }
-      this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
+      const commit = () => {
+        this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
+      };
+      try {
+        flushSync(commit);
+      } catch {
+        commit();
+      }
     });
   };
 
   computeLayout(): {
+    columnCount: number;
     masonryWidth: number;
     masonryHeight: number;
     brickPositions: BrickPosition[];
@@ -178,21 +247,28 @@ class Masonry extends Component<MasonryProps, MasonryState> {
     const masonryWidth = columnCount * columnWidth + (columnCount - 1) * gap;
     const masonryHeight = getMaxColumn(cols)?.height ?? 0;
 
-    return { masonryWidth, masonryHeight, brickPositions };
+    return { columnCount, masonryWidth, masonryHeight, brickPositions };
   }
 
   render(): ReactNode {
     const {
+      cache,
       cellCount,
       columnWidth,
+      gap = 0,
       identity = '',
       className = '',
       children,
       cellRenderer,
     } = this.props;
+    const layoutKey = buildLayoutKey(identity, cellCount);
+    const isReady =
+      cellCount === 0 ||
+      this.state.settledLayoutKey === layoutKey ||
+      areAllCellsMeasured(cache, cellCount);
     const content: MasonryCellRenderer =
       children || cellRenderer || (() => null);
-    const { masonryWidth, masonryHeight, brickPositions } =
+    const { columnCount, masonryWidth, masonryHeight, brickPositions } =
       this.computeLayout();
 
     const childs: ReactNode[] = [];
@@ -215,6 +291,11 @@ class Masonry extends Component<MasonryProps, MasonryState> {
     return (
       <div
         className={cn('masonry', className)}
+        data-masonry-ready={isReady ? 'true' : 'false'}
+        data-masonry-identity={identity}
+        data-masonry-columns={columnCount}
+        data-masonry-column-width={columnWidth}
+        data-masonry-gap={gap}
         style={{
           width: masonryWidth,
           height: masonryHeight,

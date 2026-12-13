@@ -7,19 +7,24 @@ const meta = preview.meta({
   title: '布局/视口监听',
   component: ViewportObserver,
   argTypes: {
+    initialWidth: {
+      name: 'SSR 已知视口宽度 (px)',
+      control: { type: 'range', min: 0, max: 1920, step: 20 },
+    },
     children: {
       control: false,
     },
   },
   args: {
+    initialWidth: 1440,
     children: () => null,
   },
 });
 
 export const Default = meta.story({
   name: '默认',
-  render: () => (
-    <ViewportObserver>
+  render: (args) => (
+    <ViewportObserver initialWidth={args.initialWidth}>
       {({ width, tier }) => (
         <div
           className="viewport-observer-demo"

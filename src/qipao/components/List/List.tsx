@@ -1,7 +1,8 @@
 import {
-  useState,
-  useRef,
+  useEffect,
   useLayoutEffect,
+  useRef,
+  useState,
   type CSSProperties,
   type Dispatch,
   type HTMLAttributes,
@@ -16,6 +17,16 @@ import times from 'utilities/times';
 import isEqual from 'utilities/isEqual';
 
 import './List.css';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export function resolveListInitialScrollTop(defaultHighlight: number): number {
+  if (defaultHighlight <= 0) {
+    return 0;
+  }
+  return Math.max(0, (defaultHighlight - 1) * 48 + 10);
+}
 
 export interface ListRowRenderArgs<T> {
   index: number;
@@ -51,18 +62,24 @@ function List<T = unknown>({
   const [internalHighlight, updateHighlight] = useState(defaultHighlight);
   const resolvedHighlight =
     typeof activeIndex === 'number' ? activeIndex : internalHighlight;
+  const initialScrollTop = isEqual(scrollToDefaultHighlight, true)
+    ? resolveListInitialScrollTop(defaultHighlight)
+    : 0;
 
-  useLayoutEffect(() => {
-    if (isEqual(scrollToDefaultHighlight, true)) {
-      scrollableNodeRef.current?.scrollTo?.(
-        0,
-        Math.max(0, (defaultHighlight - 1) * 48 + 8),
-      );
+  useIsomorphicLayoutEffect(() => {
+    if (isEqual(scrollToDefaultHighlight, true) && scrollableNodeRef.current) {
+      scrollableNodeRef.current.scrollTop = initialScrollTop;
     }
-  }, [defaultHighlight, scrollToDefaultHighlight]);
+  }, [initialScrollTop, scrollToDefaultHighlight]);
 
   return (
-    <div className={cn('list', className)} {...restProps}>
+    <div
+      className={cn('list', className)}
+      data-initial-scroll-top={
+        initialScrollTop > 0 ? String(initialScrollTop) : undefined
+      }
+      {...restProps}
+    >
       <SimpleBar
         style={{ width: '100%', height: '100%' }}
         scrollableNodeProps={{ ref: scrollableNodeRef }}

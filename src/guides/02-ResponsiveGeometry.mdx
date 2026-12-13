@@ -98,15 +98,19 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 ## 瀑布流零闪烁工程红线
 
-流式列宽在窗口缩放或横竖屏切换时极易产生高度塌陷、重叠与剧烈闪烁，以下四条为强制工程约束：
+刷新、切源与流式列宽缩放极易产生黑屏清场、侧栏跳滚、卡片叠成墙与剧烈闪烁，以下六条为强制工程约束：
 
-1. **列宽变化绝不调用 `cache.clearAll()`**
+1. **首帧未实测严禁显影，提交阶段绘制前同步落盘**
+   `Masonry` 在首次挂载或数据源切换且 `CellMeasurerCache` 尚未完整命中时，必须输出 `data-masonry-ready="false"`（CSS `visibility: hidden`，保留真实宽度以完成精确 `clientHeight` 测量，但零像素显影杜绝 `DEFAULT_HEIGHT` 叠卡墙）。子级 `<Measure />` 的 `useLayoutEffect` 回填高度后，父级在 `componentDidMount` / `componentDidUpdate` 同步提交重排并切为 `data-masonry-ready="true"`——**禁止在首轮挂载中把 `setState` 丢进 `queueMicrotask`**（React 19 并发调度会让出 Paint，导致浏览器实绘叠卡帧）。
+2. **运行期 `ResizeObserver` 合批后须以 `flushSync` 在 Paint 前重排**
+   窗口流体缩放或封面异步定高引发的二次尺寸变化，经 `queueMicrotask` 合批单帧所有上报后，在微任务检查点内调用 `flushSync` 完成重排，确保当帧 Paint 即呈现新坐标，消除单帧重叠。
+3. **列宽变化绝不调用 `cache.clearAll()`**
    `CellMeasurerCache` 在列宽变化时应保留既有缓存高度作为首帧占位，等真实测量返回后再平滑回写，禁止清空回退到默认高度导致整屏跳动。
-2. **Cell Key 必须包含稳定实体标识**
+4. **Cell Key 必须包含稳定实体标识**
    采用 `${identity}-${index}` 形式，避免跨数据源切换时复用旧高度，同时保证同源缩放时不销毁重挂节点。
-3. **重排合批在微任务执行**
-   宽变与单卡高度回写通过 `queueMicrotask` 合并为单次布局刷新，避免同步连续触发 `setState` 与布局抖动，也消除 `componentDidMount` 同步改状态告警。
-4. **不在瀑布流内部重复嵌套冗余尺寸监听**
+5. **严禁首屏瀑布流套用 `ssr: false` 懒加载或空 `<Suspense fallback={null}>` 抢先清屏**
+   SSR 业务端应静态直出瀑布流主结构，配合 `ViewportObserver(initialWidth)` 锁定首帧档位、`List(data-initial-scroll-top)` 锁定侧栏初始滚位，并可基于 `Masonry` 输出的几何属性（`data-masonry-columns` / `data-masonry-column-width` / `data-masonry-gap`）通过独立 `<style>` 预排布实现 **0px 水合衔接、首绘即终态**（全程不改写 React 托管的 DOM 属性，零 Hydration Mismatch）。
+6. **不在瀑布流内部重复嵌套冗余尺寸监听**
    宽度由外层容器单源测量下发，避免父子双 `ResizeObserver` 振荡。
 
 ---
