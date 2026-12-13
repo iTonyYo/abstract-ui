@@ -154,14 +154,10 @@ export const TriggerByHotkey = meta.story({
     defaultOpen: false,
   },
   play: async ({ canvas, userEvent }) => {
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: '?',
-        code: 'Slash',
-        shiftKey: true,
-        bubbles: true,
-      }),
-    );
+    await expect(
+      await canvas.findByTestId('selected-density'),
+    ).toHaveTextContent('compact');
+    await userEvent.keyboard('{Shift>}?{/Shift}');
 
     await expect(await canvas.findByRole('dialog')).toBeInTheDocument();
 
@@ -173,13 +169,7 @@ export const TriggerByHotkey = meta.story({
       );
     });
 
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        bubbles: true,
-      }),
-    );
+    await userEvent.keyboard('{Escape}');
     await waitFor(async () => {
       await expect(canvas.queryByRole('dialog')).toBeNull();
     });

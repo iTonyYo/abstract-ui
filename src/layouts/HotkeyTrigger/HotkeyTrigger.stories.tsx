@@ -60,15 +60,11 @@ const meta = preview.meta({
 export const Default = meta.story({
   name: 'Shift + ? 触发',
   render: (args) => <HotkeyDemo {...args} />,
-  play: async ({ canvas, args }) => {
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: '?',
-        code: 'Slash',
-        shiftKey: true,
-        bubbles: true,
-      }),
+  play: async ({ canvas, args, userEvent }) => {
+    await expect(await canvas.findByTestId('hotkey-count')).toHaveTextContent(
+      '0',
     );
+    await userEvent.keyboard('{Shift>}?{/Shift}');
     await waitFor(async () => {
       await expect(canvas.getByTestId('hotkey-count')).toHaveTextContent('1');
       await expect(args.onTrigger).toHaveBeenCalledTimes(1);
