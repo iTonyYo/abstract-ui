@@ -42,6 +42,12 @@ import ResponsiveTrack from 'layouts/ResponsiveTrack';
 import SlideOverDrawer from 'layouts/SlideOverDrawer';
 import Stack from 'layouts/Stack';
 import ViewportObserver from 'layouts/ViewportObserver';
+import VirtualList, {
+  computeScrollOffsetForIndex,
+  normalizeStickyIndices,
+  resolveFixedVirtualRange,
+  type VirtualListHandle,
+} from 'layouts/VirtualList';
 import YGutter from 'layouts/YGutter';
 
 import Alert from 'components/Alert';
@@ -763,5 +769,130 @@ describe('qipao components & pieces', () => {
     );
     expect(gridEl).not.toBeNull();
     expect(gridEl?.style.getPropertyValue('--radio-columns')).toBe('2');
+  });
+
+  test('VirtualList renders only visible window + overscan, preserves ascending DOM order with native CSS sticky rows, and supports imperative scrollToIndex & variable heights', () => {
+    // 1. Pure range & scroll alignment calculations
+    expect(resolveFixedVirtualRange(10_000, 40, 4, 0, 320, 5)).toEqual({
+      startIndex: 0,
+      endIndex: 13,
+      totalHeight: 10_000 * 44 - 4,
+    });
+    expect(resolveFixedVirtualRange(0, 40, 4, 0, 320, 5)).toEqual({
+      startIndex: 0,
+      endIndex: 0,
+      totalHeight: 0,
+    });
+    expect(normalizeStickyIndices([42, -1, 5, 42, 999, 5], 100)).toEqual([
+      5, 42,
+    ]);
+    expect(
+      computeScrollOffsetForIndex({
+        itemOffset: 4400,
+        itemSize: 40,
+        baseOffset: 0,
+        currentScrollTop: 0,
+        viewportHeight: 320,
+        totalScrollableHeight: 44_000,
+        align: 'start',
+      }),
+    ).toBe(4400);
+
+    // 2. Fixed-height 10,000-row list mounts only a tiny slice + sticky row in strict ascending DOM order
+    let handle: VirtualListHandle | null = null;
+    const { container, rerender } = render(
+      <VirtualList
+        listRef={(instance) => {
+          handle = instance;
+        }}
+        count={10_000}
+        itemSize={40}
+        gap={4}
+        overscan={3}
+        initialViewportHeight={220}
+        stickyIndices={[350]}
+        getItemKey={(index) => `row-${index}`}
+      >
+        {({ index, isSticky }) => (
+          <div data-row-id={index} data-is-sticky={String(isSticky)}>
+            Row {index}
+          </div>
+        )}
+      </VirtualList>,
+    );
+
+    const listEl = container.querySelector<HTMLElement>('.aui-virtual-list');
+    expect(listEl).not.toBeNull();
+    const initialIndices = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-virtual-index]'),
+    ).map((el) => Number(el.getAttribute('data-virtual-index')));
+    expect(initialIndices.length).toBeLessThan(20);
+    expect(initialIndices[0]).toBe(0);
+    // Sticky row #350 sits after the initial [0..7] window in exact ascending DOM order
+    expect(initialIndices[initialIndices.length - 1]).toBe(350);
+    const stickyWrapper = container.querySelector<HTMLElement>(
+      '[data-virtual-sticky="true"]',
+    );
+    expect(stickyWrapper?.style.position).toBe('sticky');
+    expect(stickyWrapper?.style.top).toBe('0px');
+    expect(stickyWrapper?.style.bottom).toBe('0px');
+
+    // 3. Scroll past sticky row #350 -> #350 stays mounted and moves BEFORE the visible window in DOM order
+    expect(handle).not.toBeNull();
+    handle!.scrollToIndex(500, { align: 'start' });
+    fireEvent.scroll(listEl!);
+    const afterScrollIndices = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-virtual-index]'),
+    ).map((el) => Number(el.getAttribute('data-virtual-index')));
+    expect(afterScrollIndices[0]).toBe(350);
+    expect(afterScrollIndices.includes(500)).toBe(true);
+    // Strictly ascending DOM order with zero duplicates
+    for (let i = 1; i < afterScrollIndices.length; i += 1) {
+      expect(afterScrollIndices[i]!).toBeGreaterThan(
+        afterScrollIndices[i - 1]!,
+      );
+    }
+
+    // 4. Sticky row inside the visible window splits slices cleanly without duplicating the sticky row
+    rerender(
+      <VirtualList
+        count={10_000}
+        itemSize={40}
+        gap={4}
+        overscan={3}
+        initialViewportHeight={220}
+        stickyIndices={[500]}
+        getItemKey={(index) => `row-${index}`}
+      >
+        {({ index, isSticky }) => (
+          <div data-row-id={index} data-is-sticky={String(isSticky)}>
+            Row {index}
+          </div>
+        )}
+      </VirtualList>,
+    );
+    const inWindowIndices = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-virtual-index]'),
+    ).map((el) => Number(el.getAttribute('data-virtual-index')));
+    expect(inWindowIndices.filter((n) => n === 500)).toHaveLength(1);
+    for (let i = 1; i < inWindowIndices.length; i += 1) {
+      expect(inWindowIndices[i]!).toBeGreaterThan(inWindowIndices[i - 1]!);
+    }
+
+    // 5. Variable-height list + SSR static markup safety
+    const ssrHtml = renderToStaticMarkup(
+      <VirtualList
+        count={200}
+        itemSize={(index) => (index % 2 === 0 ? 50 : 30)}
+        gap={2}
+        overscan={2}
+        initialViewportHeight={200}
+      >
+        {({ index }) => <div>Var {index}</div>}
+      </VirtualList>,
+    );
+    expect(ssrHtml).toContain('data-virtual-count="200"');
+    expect(ssrHtml).toContain('Var 0');
+    expect(ssrHtml).not.toContain('Var 150');
   });
 });

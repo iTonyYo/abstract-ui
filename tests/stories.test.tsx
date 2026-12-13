@@ -47,9 +47,9 @@ afterEach(() => {
   warnSpy.mockRestore();
 });
 
-describe('all 53 Storybook CSF 4 stories and 4 UX guides verify cleanly', () => {
-  test('discovers all 53 story modules and 4 MDX UX guides', () => {
-    expect(storyFiles.length).toBe(53);
+describe('all 54 Storybook CSF 4 stories and 4 UX guides verify cleanly', () => {
+  test('discovers all 54 story modules and 4 MDX UX guides', () => {
+    expect(storyFiles.length).toBe(54);
     expect(guideFiles.length).toBe(4);
     for (const guide of guideFiles) {
       const content = readFileSync(resolve(rootDir, guide), 'utf8');
