@@ -1,0 +1,42 @@
+.slide-over-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.slide-over-drawer-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.slide-over-drawer-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 910;
+  max-width: 86vw;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  transform: translate3d(100%, 0, 0);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.slide-over-drawer-panel.is-open {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-over-drawer-backdrop,
+  .slide-over-drawer-panel {
+    transition: none;
+  }
+}

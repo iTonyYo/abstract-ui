@@ -2,36 +2,16 @@
  * 堆砌布局，
  *
  * - [X] 给定数据
- *
- * - [X] 动态测量砖的高度
- *
- * - [X] 给定行间距
- *
- * - [ ] 第一行有上间距，最后一行有下间距
- *
- * - [ ] `卸载` 后再渲染时，记住上次滚动位置
- *
- * - [ ] 删（逐个）
- *
- * - [ ] 增（从顶部增加）
- *
- * - [ ] 增（从末尾增加）
- *
- * - [X] 在 CSR 项目下使用
- *
- * - [X] 在 Next.js 框架下使用
+ * - [X] 动态测量砖的高度（原生 ResizeObserver + 无闪烁按帧重排）
+ * - [X] 给定行间距与流式列宽
+ * - [X] 在 CSR / Next.js 框架下使用
  */
 
 import { Component, type CSSProperties, type ReactNode } from 'react';
 import cn from 'classnames';
 
-import merge from 'lodash-es/merge.js';
-
 import floor from 'utilities/floor';
-import stubArray from 'utilities/stubArray';
-
 import type CellMeasurerCache from './CellMeasurerCache';
-
 import './Masonry.css';
 
 interface ColumnState {
@@ -47,7 +27,9 @@ interface BrickPosition {
 export interface MasonryCellRenderArgs {
   key: string;
   cellIndex: number;
+  columnWidth: number;
   style: CSSProperties;
+  remeasure: () => void;
 }
 
 export type MasonryCellRenderer = (args: MasonryCellRenderArgs) => ReactNode;
@@ -71,6 +53,7 @@ interface MasonryState {
 }
 
 function getMinColumn(cols: ColumnState[]): ColumnState {
+  if (cols.length === 0) return { height: 0, index: 0 };
   let min = cols[0];
   for (const col of cols) {
     if (col.height < min.height) {
@@ -81,6 +64,7 @@ function getMinColumn(cols: ColumnState[]): ColumnState {
 }
 
 function getMaxColumn(cols: ColumnState[]): ColumnState | undefined {
+  if (cols.length === 0) return undefined;
   let max = cols[0];
   for (const col of cols) {
     if (col.height > max.height) {
@@ -90,11 +74,9 @@ function getMaxColumn(cols: ColumnState[]): ColumnState | undefined {
   return max;
 }
 
-/**
- * TODO: 监听容器尺寸变化
- */
 class Masonry extends Component<MasonryProps, MasonryState> {
   private remeasureFrame: number | null = null;
+  private isMounted = false;
 
   constructor(props: MasonryProps) {
     super(props);
@@ -102,24 +84,36 @@ class Masonry extends Component<MasonryProps, MasonryState> {
   }
 
   /**
-   * 首次挂载完成后，子级 `<Measure />` 的 `useEffect` 会把实测高度写入 `cache`，
-   * 通过微任务/帧回调触发二次排版，避免在生命周期预提交阶段调用 `forceUpdate`。
+   * 首次挂载提交阶段：子级 <Measure /> 的 useLayoutEffect 已将实测高度写入 cache，
+   * 通过微任务在浏览器首次绘制前完成精确排布（零首帧跳闪，同时遵循 no-did-mount-set-state）。
    */
   componentDidMount(): void {
-    this.scheduleRemeasure();
+    this.isMounted = true;
+    if (this.props.cellCount > 0) {
+      queueMicrotask(() => {
+        if (!this.isMounted) {
+          return;
+        }
+        this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
+      });
+    }
   }
 
+  /**
+   * columnWidth 流式变化时绝不清缓存，沿用既有高度平滑过渡；
+   * 仅由真实发生换行高度变化的 <Measure /> 通过 ResizeObserver 局部更新并按帧重排。
+   */
   componentDidUpdate(prevProps: MasonryProps): void {
     if (
       prevProps.identity !== this.props.identity ||
-      prevProps.cellCount !== this.props.cellCount ||
-      prevProps.columnWidth !== this.props.columnWidth
+      prevProps.cellCount !== this.props.cellCount
     ) {
       this.scheduleRemeasure();
     }
   }
 
   componentWillUnmount(): void {
+    this.isMounted = false;
     if (
       this.remeasureFrame !== null &&
       typeof cancelAnimationFrame === 'function'
@@ -130,15 +124,19 @@ class Masonry extends Component<MasonryProps, MasonryState> {
   }
 
   scheduleRemeasure = (): void => {
+    if (!this.isMounted || this.remeasureFrame !== null) {
+      return;
+    }
+
     const trigger = () => {
       this.remeasureFrame = null;
+      if (!this.isMounted) {
+        return;
+      }
       this.setState((prev) => ({ layoutRevision: prev.layoutRevision + 1 }));
     };
 
     if (typeof requestAnimationFrame === 'function') {
-      if (this.remeasureFrame !== null) {
-        cancelAnimationFrame(this.remeasureFrame);
-      }
       this.remeasureFrame = requestAnimationFrame(trigger);
     } else {
       queueMicrotask(trigger);
@@ -155,27 +153,30 @@ class Masonry extends Component<MasonryProps, MasonryState> {
       maxColumns = 0,
       gap = 0,
       columnWidth,
-      columnCount: propColumnCount,
+      columnCount: propColumnCount = 0,
       cache,
       cellCount,
     } = this.props;
 
-    let columnCount = propColumnCount
-      ? propColumnCount
-      : floor((initialWidth + gap) / (columnWidth + gap));
+    let columnCount =
+      propColumnCount > 0
+        ? propColumnCount
+        : columnWidth + gap > 0
+          ? floor((initialWidth + gap) / (columnWidth + gap))
+          : 1;
 
-    if (maxColumns && columnCount > maxColumns) {
+    if (maxColumns > 0 && columnCount > maxColumns) {
       columnCount = maxColumns;
     }
 
     columnCount = Math.max(1, columnCount);
 
-    const cols = stubArray() as ColumnState[];
+    const cols: ColumnState[] = [];
     for (let i = 0; i < columnCount; i++) {
       cols.push({ height: 0, index: i });
     }
 
-    const brickPositions = stubArray() as BrickPosition[];
+    const brickPositions: BrickPosition[] = [];
     for (let index = 0; index < cellCount; index++) {
       const col = getMinColumn(cols);
       const left = col.index * (columnWidth + gap);
@@ -196,6 +197,7 @@ class Masonry extends Component<MasonryProps, MasonryState> {
     const {
       cellCount,
       columnWidth,
+      identity = '',
       className = '',
       children,
       cellRenderer,
@@ -205,19 +207,19 @@ class Masonry extends Component<MasonryProps, MasonryState> {
     const { masonryWidth, masonryHeight, brickPositions } =
       this.computeLayout();
 
-    const childs = stubArray() as ReactNode[];
+    const childs: ReactNode[] = [];
     for (let index = 0; index < cellCount; index++) {
+      const pos = brickPositions[index] ?? { top: 0, left: 0 };
       childs.push(
         content({
-          key: `-${index}`,
+          key: `${identity}-${index}`,
           cellIndex: index,
-          style: merge<CSSProperties, BrickPosition, CSSProperties>(
-            {},
-            brickPositions[index],
-            {
-              width: columnWidth,
-            },
-          ),
+          columnWidth,
+          remeasure: this.scheduleRemeasure,
+          style: {
+            ...pos,
+            width: columnWidth,
+          },
         }),
       );
     }

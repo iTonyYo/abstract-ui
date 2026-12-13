@@ -1,0 +1,10 @@
+.brick-cover {
+  width: 100%;
+  overflow: hidden;
+}
+
+.brick-cover .brick-cover-image {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+}

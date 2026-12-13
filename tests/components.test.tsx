@@ -5,6 +5,7 @@ import Circle from 'kits/Circle';
 import Image from 'kits/Image';
 import SingleLineText from 'kits/SingleLineText';
 
+import AdaptiveShell from 'layouts/AdaptiveShell';
 import CongruentGrid from 'layouts/CongruentGrid';
 import DiyCell from 'layouts/CongruentGrid/DiyCell';
 import Expanded2ColsLayout from 'layouts/Expanded2ColsLayout';
@@ -13,16 +14,27 @@ import IGItem from 'layouts/IGItem';
 import Masonry from 'layouts/Masonry';
 import CellMeasurerCache from 'layouts/Masonry/CellMeasurerCache';
 import Measure from 'layouts/Measure';
+import {
+  isDrawerSidebarViewport,
+  resolveMasonryTrack,
+  resolveSidebarWidth,
+  resolveViewportTier,
+} from 'layouts/Responsive';
+import ResponsiveTrack from 'layouts/ResponsiveTrack';
+import SlideOverDrawer from 'layouts/SlideOverDrawer';
 import Stack from 'layouts/Stack';
+import ViewportObserver from 'layouts/ViewportObserver';
 import YGutter from 'layouts/YGutter';
 
 import Alert from 'components/Alert';
 import BitmapIcon from 'components/BitmapIcon';
+import DrawerToggleButton from 'components/DrawerToggleButton';
 import ElasticHeightPanel from 'components/ElasticHeightPanel';
 import InputGroupSingleChar from 'components/InputGroupSingleChar';
 import InputSingleChar from 'components/InputSingleChar';
 import List from 'components/List';
 import PieceWindow from 'components/PieceWindow';
+import Scrim from 'components/Scrim';
 import IconClose from 'components/SvgIcon/IconClose';
 import IconEdit from 'components/SvgIcon/IconEdit';
 import IconPublic from 'components/SvgIcon/IconPublic';
@@ -155,6 +167,135 @@ describe('kits & layouts', () => {
       </Masonry>,
     );
     expect(container.querySelectorAll('.measure').length).toBe(3);
+  });
+
+  test('Responsive track & breakpoints resolve mobile, small/large tablet, and desktop geometry cleanly', () => {
+    expect(resolveViewportTier(390)).toBe('mobile');
+    expect(resolveViewportTier(744)).toBe('tablet-sm');
+    expect(resolveViewportTier(1024)).toBe('tablet-lg');
+    expect(resolveViewportTier(1440)).toBe('desktop');
+
+    expect(isDrawerSidebarViewport(768)).toBe(true);
+    expect(isDrawerSidebarViewport(1024)).toBe(false);
+    expect(resolveSidebarWidth(390)).toBe(0);
+    expect(resolveSidebarWidth(1024)).toBe(280);
+    expect(resolveSidebarWidth(1440)).toBe(337);
+
+    const mobile = resolveMasonryTrack(390);
+    expect(mobile.columnCount).toBe(1);
+    expect(mobile.columnWidth).toBe(358);
+    expect(mobile.insetX).toBe(16);
+
+    const tabletSm = resolveMasonryTrack(744);
+    expect(tabletSm.columnCount).toBe(2);
+    expect(tabletSm.columnWidth).toBe(340);
+
+    const tabletLg = resolveMasonryTrack(1024);
+    expect(tabletLg.columnCount).toBe(4);
+    expect(tabletLg.columnWidth).toBe(228);
+
+    const desktop = resolveMasonryTrack(1440);
+    expect(desktop.columnCount).toBe(5);
+    expect(desktop.columnWidth).toBe(228);
+  });
+
+  test('Masonry preserves cached heights across fluid columnWidth changes without collapsing', () => {
+    const cache = new CellMeasurerCache({
+      defaultWidth: 228,
+      fixedWidth: false,
+      fixedHeight: false,
+    });
+    cache.set(0, 0, 251, 180);
+    cache.set(1, 0, 251, 120);
+
+    const { rerender, container } = render(
+      <Masonry
+        cache={cache}
+        identity="fluid-1"
+        cellCount={2}
+        columnCount={1}
+        initialWidth={251}
+        columnWidth={251}
+        gap={16}
+      >
+        {({ key, style }) => (
+          <div key={key} className="fluid-cell" style={style} />
+        )}
+      </Masonry>,
+    );
+
+    rerender(
+      <Masonry
+        cache={cache}
+        identity="fluid-1"
+        cellCount={2}
+        columnCount={1}
+        initialWidth={252}
+        columnWidth={252}
+        gap={16}
+      >
+        {({ key, style }) => (
+          <div key={key} className="fluid-cell" style={style} />
+        )}
+      </Masonry>,
+    );
+
+    // 高度缓存不应被清空回退到默认 30px
+    expect(cache.getHeight(0, 0)).toBe(180);
+    const cells = container.querySelectorAll<HTMLElement>('.fluid-cell');
+    expect(cells[1]?.style.top).toBe('196px');
+  });
+
+  test('ResponsiveTrack, ViewportObserver, AdaptiveShell, SlideOverDrawer, Scrim & DrawerToggleButton compose cleanly', () => {
+    let closed = false;
+    const { container } = render(
+      <ViewportObserver>
+        {() => (
+          <AdaptiveShell
+            sidebarVisible
+            sidebarMode="drawer"
+            drawerOpen
+            onDrawerClose={() => {
+              closed = true;
+            }}
+            drawerBackdrop={
+              <Scrim
+                onClick={() => {
+                  closed = true;
+                }}
+              />
+            }
+            drawerTrigger={<DrawerToggleButton expanded onClick={() => {}} />}
+            sidebar={<div>sidebar-body</div>}
+            main={
+              <ResponsiveTrack insetX={16} contentWidth={358}>
+                <div>track-body</div>
+              </ResponsiveTrack>
+            }
+          />
+        )}
+      </ViewportObserver>,
+    );
+
+    expect(container.querySelector('.responsive-track-lane')).not.toBeNull();
+    expect(
+      container.querySelector('.slide-over-drawer-panel.is-open'),
+    ).not.toBeNull();
+    const scrim = container.querySelector<HTMLElement>('.scrim');
+    expect(scrim).not.toBeNull();
+    if (scrim) {
+      fireEvent.click(scrim);
+    }
+    expect(closed).toBe(true);
+
+    const drawerOnly = render(
+      <SlideOverDrawer open onClose={() => {}}>
+        <div>drawer</div>
+      </SlideOverDrawer>,
+    );
+    expect(
+      drawerOnly.container.querySelector('.slide-over-drawer-panel.is-open'),
+    ).not.toBeNull();
   });
 });
 

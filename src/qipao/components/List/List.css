@@ -1,9 +1,13 @@
 .list {
-  position: absolute;
-  top: 0;
-  width: 337px !important;
+  position: relative;
+  width: 100%;
   height: 100%;
   background: #1b1c1c;
+}
+
+.list.list-demo {
+  width: 337px;
+  height: 100vh;
 }
 
 .list-row {

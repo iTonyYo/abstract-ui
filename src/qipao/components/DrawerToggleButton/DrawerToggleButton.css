@@ -1,0 +1,29 @@
+.drawer-toggle-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(45, 47, 47, 0.86);
+  backdrop-filter: blur(10px);
+  color: #e7e7e7;
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.drawer-toggle-button:hover,
+.drawer-toggle-button:active {
+  background: #444646;
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.drawer-toggle-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

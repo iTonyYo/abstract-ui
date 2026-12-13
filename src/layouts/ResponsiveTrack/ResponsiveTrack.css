@@ -1,0 +1,12 @@
+.responsive-track {
+  box-sizing: border-box;
+  width: 100%;
+  padding-left: var(--track-inset-x, 16px);
+  padding-right: var(--track-inset-x, 16px);
+}
+
+.responsive-track-lane {
+  position: relative;
+  margin: 0 auto;
+  max-width: 100%;
+}

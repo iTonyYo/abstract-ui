@@ -1,3 +1,6 @@
-import Masonry from './Masonry.tsx';
-
-export default Masonry;
+export {
+  default,
+  type MasonryCellRenderArgs,
+  type MasonryCellRenderer,
+  type MasonryProps,
+} from './Masonry.tsx';

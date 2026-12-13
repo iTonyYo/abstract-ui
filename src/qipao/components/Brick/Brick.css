@@ -6,15 +6,18 @@
   background: #161818;
 }
 
-.brick:hover {
+.brick:hover,
+.brick:active {
   background: #444646;
 }
 
-.brick:hover .brick-title {
+.brick:hover .brick-title,
+.brick:active .brick-title {
   color: #fff;
 }
 
-.brick:hover .brick-description {
+.brick:hover .brick-description,
+.brick:active .brick-description {
   color: #d0d0d0;
 }
 
