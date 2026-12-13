@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import preview from '#.storybook/preview';
-import { expect } from 'storybook/test';
+import { expect, waitFor } from 'storybook/test';
 
 import Kbd from 'kits/Kbd';
 import CenterOverlay from 'layouts/CenterOverlay';
@@ -163,13 +163,15 @@ export const TriggerByHotkey = meta.story({
       }),
     );
 
-    await expect(canvas.getByRole('dialog')).toBeInTheDocument();
+    await expect(await canvas.findByRole('dialog')).toBeInTheDocument();
 
-    const relaxed = canvas.getByText('宽舒阅读');
+    const relaxed = await canvas.findByText('宽舒阅读');
     await userEvent.click(relaxed);
-    await expect(canvas.getByTestId('selected-density')).toHaveTextContent(
-      'relaxed',
-    );
+    await waitFor(async () => {
+      await expect(canvas.getByTestId('selected-density')).toHaveTextContent(
+        'relaxed',
+      );
+    });
 
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -178,7 +180,9 @@ export const TriggerByHotkey = meta.story({
         bubbles: true,
       }),
     );
-    await expect(canvas.queryByRole('dialog')).toBeNull();
+    await waitFor(async () => {
+      await expect(canvas.queryByRole('dialog')).toBeNull();
+    });
   },
 });
 

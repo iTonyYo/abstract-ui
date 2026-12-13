@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import preview from '#.storybook/preview';
-import { expect, fn } from 'storybook/test';
+import { expect, fn, waitFor } from 'storybook/test';
 
 import Kbd from 'kits/Kbd';
 
@@ -69,7 +69,9 @@ export const Default = meta.story({
         bubbles: true,
       }),
     );
-    await expect(canvas.getByTestId('hotkey-count')).toHaveTextContent('1');
-    await expect(args.onTrigger).toHaveBeenCalledTimes(1);
+    await waitFor(async () => {
+      await expect(canvas.getByTestId('hotkey-count')).toHaveTextContent('1');
+      await expect(args.onTrigger).toHaveBeenCalledTimes(1);
+    });
   },
 });
