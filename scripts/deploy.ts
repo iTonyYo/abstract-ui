@@ -51,20 +51,37 @@ await run([
   `${REMOTE_HOST}:${REMOTE_DIR}/`,
 ]);
 
-console.log(`[deploy] 3/4 在 ${REMOTE_HOST} 上通过 Podman 重建并启动容器...`);
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+console.log(
+  `[deploy] 3/4 在 ${REMOTE_HOST} 上持久化 .env 并通过 Podman 重建启动容器...`,
+);
+const envLines = [
+  `HOST_BIND=${HOST_BIND}`,
+  `PORT=${PORT}`,
+  'CONTAINER_TARGET=prebuilt',
+];
 const remoteCmd = [
   'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
   `cd ${REMOTE_DIR}`,
+  `printf '%s\\n' ${envLines.map(shellQuote).join(' ')} > .env`,
   'podman build --format docker --target prebuilt -f Containerfile -t localhost/abstract-ui:latest .',
-  `HOST_BIND=${HOST_BIND} PORT=${PORT} CONTAINER_TARGET=prebuilt podman-compose -f compose.yaml up -d --force-recreate --no-build abstract-ui`,
+  'podman-compose -f compose.yaml up -d --force-recreate --no-build abstract-ui',
 ].join(' && ');
 await run(['ssh', REMOTE_HOST, remoteCmd]);
 
-console.log(`[deploy] 4/4 验证 ${REMOTE_HOST} 源站健康状态...`);
+console.log(`[deploy] 4/4 验证 ${REMOTE_HOST} 源站端口绑定与健康状态...`);
 await run([
   'ssh',
   REMOTE_HOST,
-  `for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:${PORT}/healthz && echo " OK" && exit 0; sleep 0.5; done; exit 1`,
+  [
+    'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    `for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:${PORT}/healthz && echo " OK" && break; sleep 0.5; done`,
+    `curl -fsS http://127.0.0.1:${PORT}/healthz >/dev/null`,
+    `podman port abstract-ui 8080/tcp | grep -Fx ${shellQuote(`${HOST_BIND}:${PORT}`)}`,
+  ].join(' && '),
 ]);
 
 console.log(
