@@ -1,20 +1,6 @@
-import { createHash } from 'node:crypto';
-import {
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import {
-  brotliCompressSync,
-  constants as zlibConstants,
-  gzipSync,
-} from 'node:zlib';
+import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { minifySync } from 'vite';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
@@ -37,17 +23,15 @@ const COMPRESSIBLE_EXTS = new Set([
   '.webmanifest',
 ]);
 
-async function walk(dir: string, out: string[] = []): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      await walk(fullPath, out);
-    } else if (entry.isFile()) {
-      out.push(fullPath);
-    }
+async function walk(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  for await (const rel of new Bun.Glob('**/*').scan({
+    cwd: dir,
+    onlyFiles: true,
+  })) {
+    files.push(join(dir, rel));
   }
-  return out;
+  return files;
 }
 
 function toPosixRel(baseDir: string, fullPath: string): string {
@@ -56,11 +40,11 @@ function toPosixRel(baseDir: string, fullPath: string): string {
 
 async function hashDirectoryTree(dir: string): Promise<string> {
   const files = (await walk(dir)).sort();
-  const hash = createHash('sha256');
+  const hash = new Bun.CryptoHasher('sha256');
   for (const filePath of files) {
     hash.update(relative(dir, filePath).split(sep).join('/'));
     hash.update('\0');
-    hash.update(await readFile(filePath));
+    hash.update(await Bun.file(filePath).bytes());
     hash.update('\0');
   }
   return hash.digest('hex').slice(0, 8);
@@ -82,33 +66,32 @@ async function buildLandingAssets(): Promise<string> {
 
   const cssSrcPath = join(SITE_SRC_DIR, 'landing.css');
   let cssBytes: Uint8Array;
-  if (typeof Bun !== 'undefined') {
-    const res = await Bun.build({
-      entrypoints: [cssSrcPath],
-      minify: true,
-    });
-    if (res.success && res.outputs[0]) {
-      cssBytes = new Uint8Array(await res.outputs[0].arrayBuffer());
-    } else {
-      cssBytes = new Uint8Array(await readFile(cssSrcPath));
-    }
+  const res = await Bun.build({
+    entrypoints: [cssSrcPath],
+    minify: true,
+  });
+  if (res.success && res.outputs[0]) {
+    cssBytes = new Uint8Array(await res.outputs[0].arrayBuffer());
   } else {
-    cssBytes = new Uint8Array(await readFile(cssSrcPath));
+    cssBytes = await Bun.file(cssSrcPath).bytes();
   }
 
-  const cssHash = createHash('sha256')
+  const cssHash = new Bun.CryptoHasher('sha256')
     .update(cssBytes)
     .digest('hex')
     .slice(0, 8);
   const cssFileName = `landing-${cssHash}.css`;
-  await writeFile(join(DIST_DIR, cssFileName), cssBytes);
+  await Bun.write(join(DIST_DIR, cssFileName), cssBytes);
 
-  const htmlSrc = await readFile(join(SITE_SRC_DIR, 'index.html'), 'utf8');
+  const htmlSrc = await Bun.file(join(SITE_SRC_DIR, 'index.html')).text();
   const htmlOut = htmlSrc.replaceAll('./landing.css', `/${cssFileName}`);
-  await writeFile(join(DIST_DIR, 'index.html'), htmlOut, 'utf8');
+  await Bun.write(join(DIST_DIR, 'index.html'), htmlOut);
 
   for (const assetName of ['brand.svg', 'favicon.svg']) {
-    await copyFile(join(PUBLIC_DIR, assetName), join(DIST_DIR, assetName));
+    await Bun.write(
+      join(DIST_DIR, assetName),
+      Bun.file(join(PUBLIC_DIR, assetName)),
+    );
   }
 
   return cssFileName;
@@ -135,14 +118,14 @@ async function minifyStorybookRuntimeJs(): Promise<{
     const rel = toPosixRel(STORYBOOK_DIR, filePath);
     if (!shouldMinifyStorybookJs(rel)) continue;
 
-    const source = await readFile(filePath, 'utf8');
+    const source = await Bun.file(filePath).text();
     const result = minifySync(filePath, source, {
       compress: true,
       mangle: true,
       module: true,
     });
     if (result.errors.length === 0 && result.code.length < source.length) {
-      await writeFile(filePath, result.code, 'utf8');
+      await Bun.write(filePath, result.code);
       count += 1;
       savedBytes +=
         Buffer.byteLength(source, 'utf8') -
@@ -156,8 +139,8 @@ async function minifyStorybookRuntimeJs(): Promise<{
 async function fingerprintStorybookAssetTrees(): Promise<number> {
   const indexPath = join(STORYBOOK_DIR, 'index.html');
   const iframePath = join(STORYBOOK_DIR, 'iframe.html');
-  let indexHtml = await readFile(indexPath, 'utf8');
-  let iframeHtml = await readFile(iframePath, 'utf8');
+  let indexHtml = await Bun.file(indexPath).text();
+  let iframeHtml = await Bun.file(iframePath).text();
   let renamed = 0;
 
   // 移除未使用的 Nunito Sans @font-face（主题已切换至 Apple HIG 原生系统字体）
@@ -183,8 +166,8 @@ async function fingerprintStorybookAssetTrees(): Promise<number> {
 
   const mockerPath = join(STORYBOOK_DIR, 'vite-inject-mocker-entry.js');
   try {
-    const mockerBuf = await readFile(mockerPath);
-    const hash = createHash('sha256')
+    const mockerBuf = await Bun.file(mockerPath).bytes();
+    const hash = new Bun.CryptoHasher('sha256')
       .update(mockerBuf)
       .digest('hex')
       .slice(0, 8);
@@ -199,8 +182,8 @@ async function fingerprintStorybookAssetTrees(): Promise<number> {
     // 跳过不存在或已指纹化的 mocker 入口
   }
 
-  await writeFile(indexPath, indexHtml, 'utf8');
-  await writeFile(iframePath, iframeHtml, 'utf8');
+  await Bun.write(indexPath, indexHtml);
+  await Bun.write(iframePath, iframeHtml);
   return renamed;
 }
 
@@ -223,10 +206,10 @@ for (const filePath of files) {
   const ext = extname(filePath).toLowerCase();
   if (!COMPRESSIBLE_EXTS.has(ext)) continue;
 
-  const info = await stat(filePath);
-  if (info.size < MIN_COMPRESS_BYTES) continue;
+  const file = Bun.file(filePath);
+  if (file.size < MIN_COMPRESS_BYTES) continue;
 
-  const raw = await readFile(filePath);
+  const raw = await file.bytes();
   rawBytesTotal += raw.byteLength;
 
   const br = brotliCompressSync(raw, {
@@ -238,14 +221,14 @@ for (const filePath of files) {
   });
 
   if (br.byteLength < raw.byteLength) {
-    await writeFile(`${filePath}.br`, br);
+    await Bun.write(`${filePath}.br`, br);
     brCount += 1;
     brBytesTotal += br.byteLength;
   }
 
-  const gz = gzipSync(raw, { level: 9 });
+  const gz = Bun.gzipSync(raw, { level: 9 });
   if (gz.byteLength < raw.byteLength) {
-    await writeFile(`${filePath}.gz`, gz);
+    await Bun.write(`${filePath}.gz`, gz);
     gzCount += 1;
     gzBytesTotal += gz.byteLength;
   }
