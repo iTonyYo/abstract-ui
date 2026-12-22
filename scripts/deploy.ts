@@ -7,6 +7,49 @@ const REMOTE_DIR = process.env.DEPLOY_DIR ?? '~/srv/stacks/abstract-ui';
 const HOST_BIND = process.env.HOST_BIND ?? '0.0.0.0';
 const PORT = process.env.PORT ?? '8089';
 
+const HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._@-]*$/;
+const REMOTE_DIR_RE = /^(?:~\/|\/)[a-zA-Z0-9._/-]+$/;
+const HOST_BIND_IPV4_OR_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9.-]*$/;
+const HOST_BIND_IPV6_RE = /^(?=.*:)[0-9a-fA-F:.]+$/;
+const PORT_RE = /^[1-9]\d{0,4}$/;
+
+function assertValidEnv(): number {
+  if (!HOST_RE.test(REMOTE_HOST)) {
+    throw new Error(`非法 DEPLOY_HOST: ${JSON.stringify(REMOTE_HOST)}`);
+  }
+  if (!REMOTE_DIR_RE.test(REMOTE_DIR) || REMOTE_DIR.split('/').includes('..')) {
+    throw new Error(`非法 DEPLOY_DIR: ${JSON.stringify(REMOTE_DIR)}`);
+  }
+  if (
+    !HOST_BIND_IPV4_OR_HOST_RE.test(HOST_BIND) &&
+    !HOST_BIND_IPV6_RE.test(HOST_BIND)
+  ) {
+    throw new Error(`非法 HOST_BIND: ${JSON.stringify(HOST_BIND)}`);
+  }
+  if (!PORT_RE.test(PORT)) {
+    throw new Error(`非法 PORT: ${JSON.stringify(PORT)}`);
+  }
+  const portNum = Number(PORT);
+  if (portNum < 1 || portNum > 65535) {
+    throw new Error(`PORT 超出有效范围 (1-65535): ${PORT}`);
+  }
+  return portNum;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function quoteRemotePath(path: string, suffix = ''): string {
+  if (path.startsWith('~/')) {
+    return `"$HOME/"${shellQuote(`${path.slice(2)}${suffix}`)}`;
+  }
+  return shellQuote(`${path}${suffix}`);
+}
+
+const validatedPort = assertValidEnv();
+const remoteDirQuoted = quoteRemotePath(REMOTE_DIR);
+
 async function run(cmd: string[], cwd = ROOT_DIR): Promise<void> {
   const proc = spawn(cmd, {
     cwd,
@@ -27,8 +70,9 @@ console.log(
 );
 await run([
   'ssh',
+  '--',
   REMOTE_HOST,
-  `mkdir -p ${REMOTE_DIR}/scripts ${REMOTE_DIR}/dist && rm -rf ${REMOTE_DIR}/storybook-static`,
+  `mkdir -p ${quoteRemotePath(REMOTE_DIR, '/scripts')} ${quoteRemotePath(REMOTE_DIR, '/dist')} && rm -rf ${quoteRemotePath(REMOTE_DIR, '/storybook-static')}`,
 ]);
 await run([
   'rsync',
@@ -51,39 +95,37 @@ await run([
   `${REMOTE_HOST}:${REMOTE_DIR}/`,
 ]);
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 console.log(
   `[deploy] 3/4 在 ${REMOTE_HOST} 上持久化 .env 并通过 Podman 重建启动容器...`,
 );
 const envLines = [
   `HOST_BIND=${HOST_BIND}`,
-  `PORT=${PORT}`,
+  `PORT=${validatedPort}`,
   'CONTAINER_TARGET=prebuilt',
 ];
 const remoteCmd = [
   'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
-  `cd ${REMOTE_DIR}`,
+  `cd ${remoteDirQuoted}`,
   `printf '%s\\n' ${envLines.map(shellQuote).join(' ')} > .env`,
   'podman build --format docker --target prebuilt -f Containerfile -t localhost/abstract-ui:latest .',
   'podman-compose -f compose.yaml up -d --force-recreate --no-build abstract-ui',
 ].join(' && ');
-await run(['ssh', REMOTE_HOST, remoteCmd]);
+await run(['ssh', '--', REMOTE_HOST, remoteCmd]);
 
 console.log(`[deploy] 4/4 验证 ${REMOTE_HOST} 源站端口绑定与健康状态...`);
+const healthUrl = shellQuote(`http://127.0.0.1:${validatedPort}/healthz`);
 await run([
   'ssh',
+  '--',
   REMOTE_HOST,
   [
     'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
-    `for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:${PORT}/healthz && echo " OK" && break; sleep 0.5; done`,
-    `curl -fsS http://127.0.0.1:${PORT}/healthz >/dev/null`,
-    `podman port abstract-ui 8080/tcp | grep -Fx ${shellQuote(`${HOST_BIND}:${PORT}`)}`,
+    `for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS ${healthUrl} && echo " OK" && break; sleep 0.5; done`,
+    `curl -fsS ${healthUrl} >/dev/null`,
+    `podman port abstract-ui 8080/tcp | grep -Fx ${shellQuote(`${HOST_BIND}:${validatedPort}`)}`,
   ].join(' && '),
 ]);
 
 console.log(
-  `[deploy] 部署完成: ${REMOTE_HOST} 已在 ${HOST_BIND}:${PORT} 稳定运行。`,
+  `[deploy] 部署完成: ${REMOTE_HOST} 已在 ${HOST_BIND}:${validatedPort} 稳定运行。`,
 );
