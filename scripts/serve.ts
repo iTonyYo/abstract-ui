@@ -5,7 +5,12 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 
 const STATIC_DIR = resolve(import.meta.dirname, '..', 'dist');
 const INDEX_FILE = join(STATIC_DIR, 'index.html');
-const PORT = Number(process.env.PORT ?? 8080);
+const PORT_RAW = process.env.PORT ?? '8080';
+const PORT = Number(PORT_RAW);
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  console.error(`非法 PORT: ${JSON.stringify(PORT_RAW)}（需为 1-65535 整数）`);
+  process.exit(1);
+}
 const HOST = process.env.HOST ?? '127.0.0.1';
 
 if (process.argv.includes('--healthcheck')) {
@@ -346,6 +351,30 @@ function normalizePathname(rawPathname: string): string | null {
   return normalized;
 }
 
+function parseEncodingQuality(
+  acceptEncoding: string,
+  target: 'br' | 'gzip',
+): number {
+  let matched = false;
+  let maxQ = 0;
+  for (const part of acceptEncoding.split(',')) {
+    const [rawName, ...params] = part.trim().split(';');
+    const name = rawName?.trim().toLowerCase();
+    if (name !== target) continue;
+    matched = true;
+    let q = 1;
+    for (const param of params) {
+      const [key, val] = param.split('=');
+      if (key?.trim().toLowerCase() === 'q' && val !== undefined) {
+        const parsed = Number(val.trim());
+        q = Number.isFinite(parsed) ? parsed : 0;
+      }
+    }
+    if (q > maxQ) maxQ = q;
+  }
+  return matched ? maxQ : 0;
+}
+
 function selectVariant(
   asset: CachedAsset,
   acceptEncoding: string | null,
@@ -353,11 +382,10 @@ function selectVariant(
   if (!acceptEncoding || !asset.compressible) {
     return asset.raw;
   }
-  const ae = acceptEncoding.toLowerCase();
-  if (asset.br && /\bbr\b/.test(ae)) {
+  if (asset.br && parseEncodingQuality(acceptEncoding, 'br') > 0) {
     return asset.br;
   }
-  if (asset.gz && /\bgzip\b/.test(ae)) {
+  if (asset.gz && parseEncodingQuality(acceptEncoding, 'gzip') > 0) {
     return asset.gz;
   }
   return asset.raw;
@@ -365,9 +393,18 @@ function selectVariant(
 
 function isNotModified(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch) return false;
+  if (ifNoneMatch.trim() === '*') return true;
   return ifNoneMatch
     .split(',')
     .some((tag) => tag.trim().replace(/^W\//, '') === etag);
+}
+
+function parseRequestUrl(rawUrl: string, base?: string): URL | null {
+  try {
+    return base ? new URL(rawUrl, base) : new URL(rawUrl);
+  } catch {
+    return null;
+  }
 }
 
 function buildAssetHeaders(
@@ -486,7 +523,18 @@ if (typeof Bun !== 'undefined') {
         });
       }
 
-      const url = new URL(req.url);
+      const url = parseRequestUrl(req.url);
+      if (!url) {
+        return new Response('Bad Request', {
+          status: 400,
+          headers: {
+            ...BASE_SECURITY_HEADERS,
+            'X-Frame-Options': 'DENY',
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
       if (url.pathname === '/healthz') {
         return new Response(req.method === 'HEAD' ? null : 'ok', {
           status: 200,
@@ -582,7 +630,17 @@ if (typeof Bun !== 'undefined') {
       return;
     }
 
-    const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
+    const url = parseRequestUrl(req.url ?? '/', `http://${HOST}:${PORT}`);
+    if (!url) {
+      res.writeHead(400, {
+        ...BASE_SECURITY_HEADERS,
+        'X-Frame-Options': 'DENY',
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end('Bad Request');
+      return;
+    }
     if (url.pathname === '/healthz') {
       res.writeHead(200, {
         ...BASE_SECURITY_HEADERS,
