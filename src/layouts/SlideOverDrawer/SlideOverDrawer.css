@@ -1,7 +1,7 @@
 .slide-over-drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 900;
+  z-index: calc(var(--aui-z-drawer, 2000) - 10);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.22s ease;
@@ -17,20 +17,27 @@
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 910;
+  z-index: var(--aui-z-drawer, 2000);
   max-width: 86vw;
   box-sizing: border-box;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+  visibility: hidden;
   transform: translate3d(100%, 0, 0);
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.24s;
   pointer-events: none;
   will-change: transform;
 }
 
 .slide-over-drawer-panel.is-open {
+  visibility: visible;
   transform: translate3d(0, 0, 0);
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
   pointer-events: auto;
 }
 
