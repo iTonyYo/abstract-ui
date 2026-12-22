@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import cn from 'classnames';
+import { useHotkey } from 'layouts/HotkeyTrigger';
 import './SlideOverDrawer.css';
 
 export interface SlideOverDrawerProps {
@@ -21,22 +22,7 @@ function SlideOverDrawer({
   children,
   className = '',
 }: SlideOverDrawerProps) {
-  useEffect(() => {
-    if (!open) {
-      return () => {};
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, onClose]);
+  useHotkey('escape', onClose, { enabled: open, allowInInput: true });
 
   const panelWidth = typeof width === 'number' ? `${width}px` : width;
 
