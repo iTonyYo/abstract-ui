@@ -19,11 +19,12 @@
     "online": "bun run scripts/serve.ts",
     "deploy:woz": "bun run scripts/deploy.ts",
     "remount": "bun run scripts/remount.ts",
-    "typecheck": "bun --bun tsc --noEmit",
-    "lint": "bun --bun oxlint --type-aware --deny-warnings",
+    "typecheck": "bun check",
+    "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
-    "test": "bun test"
+    "test": "bun test",
+    "test:check": "bun test --check"
   },
   "browserslist": {
     "production": [
