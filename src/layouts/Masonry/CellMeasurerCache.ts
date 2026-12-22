@@ -161,6 +161,14 @@ export default class CellMeasurerCache {
     height: number,
   ): void {
     const key = this.$keyMapper(rowIndex, columnIndex);
+    const prevWidth =
+      !this.$hasFixedWidth && Object.hasOwn(this.$cellWidthCache, key)
+        ? Math.max(this.$minWidth, this.$cellWidthCache[key])
+        : undefined;
+    const prevHeight =
+      !this.$hasFixedHeight && Object.hasOwn(this.$cellHeightCache, key)
+        ? Math.max(this.$minHeight, this.$cellHeightCache[key])
+        : undefined;
 
     if (columnIndex >= this.$columnCount) {
       this.$columnCount = columnIndex + 1;
@@ -174,31 +182,61 @@ export default class CellMeasurerCache {
     this.$cellHeightCache[key] = height;
     this.$cellWidthCache[key] = width;
 
-    this.$updateCachedColumnAndRowSizes(rowIndex, columnIndex);
+    // 增量维护行列最大值（避免批量 set 时 O(N^2) 全量扫描）；仅当缩小旧最大值时回退扫描
+    if (!this.$hasFixedWidth) {
+      const effectiveWidth = Math.max(this.$minWidth, width);
+      const columnKey = this.$keyMapper(0, columnIndex);
+      const currentMaxWidth = Object.hasOwn(this.$columnWidthCache, columnKey)
+        ? this.$columnWidthCache[columnKey]
+        : 0;
+      if (effectiveWidth >= currentMaxWidth) {
+        this.$columnWidthCache[columnKey] = effectiveWidth;
+      } else if (prevWidth !== undefined && prevWidth >= currentMaxWidth) {
+        this.$updateCachedColumnWidth(columnIndex);
+      }
+    }
+
+    if (!this.$hasFixedHeight) {
+      const effectiveHeight = Math.max(this.$minHeight, height);
+      const rowKey = this.$keyMapper(rowIndex, 0);
+      const currentMaxHeight = Object.hasOwn(this.$rowHeightCache, rowKey)
+        ? this.$rowHeightCache[rowKey]
+        : 0;
+      if (effectiveHeight >= currentMaxHeight) {
+        this.$rowHeightCache[rowKey] = effectiveHeight;
+      } else if (prevHeight !== undefined && prevHeight >= currentMaxHeight) {
+        this.$updateCachedRowHeight(rowIndex);
+      }
+    }
+  }
+
+  private $updateCachedColumnWidth(columnIndex: number): void {
+    let columnWidth = 0;
+    for (let i = 0; i < this.$rowCount; i++) {
+      columnWidth = Math.max(columnWidth, this.getWidth(i, columnIndex));
+    }
+    const columnKey = this.$keyMapper(0, columnIndex);
+    this.$columnWidthCache[columnKey] = columnWidth;
+  }
+
+  private $updateCachedRowHeight(rowIndex: number): void {
+    let rowHeight = 0;
+    for (let i = 0; i < this.$columnCount; i++) {
+      rowHeight = Math.max(rowHeight, this.getHeight(rowIndex, i));
+    }
+    const rowKey = this.$keyMapper(rowIndex, 0);
+    this.$rowHeightCache[rowKey] = rowHeight;
   }
 
   private $updateCachedColumnAndRowSizes(
     rowIndex: number,
     columnIndex: number,
   ): void {
-    // :columnWidth and :rowHeight are derived based on all cells in a column/row.
-    // Pre-cache these derived values for faster lookup later.
-    // Only update non-fixed dimensions though to avoid doing unnecessary work.
     if (!this.$hasFixedWidth) {
-      let columnWidth = 0;
-      for (let i = 0; i < this.$rowCount; i++) {
-        columnWidth = Math.max(columnWidth, this.getWidth(i, columnIndex));
-      }
-      const columnKey = this.$keyMapper(0, columnIndex);
-      this.$columnWidthCache[columnKey] = columnWidth;
+      this.$updateCachedColumnWidth(columnIndex);
     }
     if (!this.$hasFixedHeight) {
-      let rowHeight = 0;
-      for (let i = 0; i < this.$columnCount; i++) {
-        rowHeight = Math.max(rowHeight, this.getHeight(rowIndex, i));
-      }
-      const rowKey = this.$keyMapper(rowIndex, 0);
-      this.$rowHeightCache[rowKey] = rowHeight;
+      this.$updateCachedRowHeight(rowIndex);
     }
   }
 }

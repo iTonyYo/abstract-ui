@@ -895,4 +895,31 @@ describe('qipao components & pieces', () => {
     expect(ssrHtml).toContain('Var 0');
     expect(ssrHtml).not.toContain('Var 150');
   });
+
+  test('CellMeasurerCache maintains exact columnWidth/rowHeight across O(1) growth, shrink-max, and clear', () => {
+    const cache = new CellMeasurerCache({
+      defaultWidth: 100,
+      defaultHeight: 40,
+    });
+
+    cache.set(0, 0, 120, 80);
+    cache.set(1, 0, 200, 60);
+    cache.set(2, 0, 150, 90);
+    expect(cache.columnWidth({ index: 0 })).toBe(200);
+    expect(cache.rowHeight({ index: 1 })).toBe(60);
+
+    // Updating a non-max cell preserves current column max
+    cache.set(2, 0, 160, 110);
+    expect(cache.columnWidth({ index: 0 })).toBe(200);
+    expect(cache.rowHeight({ index: 2 })).toBe(110);
+
+    // Shrinking the current max triggers rescan to next largest cell (160)
+    cache.set(1, 0, 110, 50);
+    expect(cache.columnWidth({ index: 0 })).toBe(160);
+    expect(cache.rowHeight({ index: 1 })).toBe(50);
+
+    // Clearing the current max cell falls back to remaining max (120)
+    cache.clear(2, 0);
+    expect(cache.columnWidth({ index: 0 })).toBe(120);
+  });
 });
