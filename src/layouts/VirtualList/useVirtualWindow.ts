@@ -480,19 +480,9 @@ export function useVirtualWindow({
     [count, variableMetrics, fixedItemSize],
   );
 
-  const handleScroll = useCallback(
-    (nextScrollTop: number) => {
-      const spacerEl = spacerElementRef.current;
-      if (spacerEl) {
-        const nextOffsetTop = spacerEl.offsetTop;
-        setSpacerOffsetTop((prev) =>
-          prev === nextOffsetTop ? prev : nextOffsetTop,
-        );
-      }
-      setScrollTop((prev) => (prev === nextScrollTop ? prev : nextScrollTop));
-    },
-    [spacerElementRef],
-  );
+  const handleScroll = useCallback((nextScrollTop: number) => {
+    setScrollTop((prev) => (prev === nextScrollTop ? prev : nextScrollTop));
+  }, []);
 
   const scrollToOffset = useCallback(
     (offset: number, behavior: ScrollBehavior = 'auto') => {
