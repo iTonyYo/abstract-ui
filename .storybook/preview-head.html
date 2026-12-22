@@ -1,5 +1,14 @@
 <meta name="color-scheme" content="dark" />
 <style>
+  @keyframes aui-sb-delayed-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   html,
   body {
     background-color: #1c1c1e;
@@ -8,13 +17,73 @@
   }
 
   .sb-preparing-story,
-  .sb-preparing-docs {
+  .sb-preparing-docs,
+  .sb-nopreview {
     background-color: #1c1c1e;
   }
 
-  .sb-previewBlock,
+  /* 正常快速刷新（< 400ms）不闪现加载圈与骨架屏，慢网才平滑淡入 */
+  .sb-preparing-story .sb-loader {
+    opacity: 0;
+    animation:
+      sb-rotate360 0.7s linear infinite,
+      aui-sb-delayed-fade 0.16s ease 0.4s forwards;
+  }
+
+  .sb-preparing-docs .sb-previewBlock,
+  .sb-preparing-docs .sb-argstableBlock {
+    opacity: 0;
+    animation: aui-sb-delayed-fade 0.16s ease 0.4s forwards;
+  }
+
+  .sb-previewBlock {
+    background-color: #242426;
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: none;
+  }
+
+  .sb-previewBlock_header {
+    box-shadow: rgba(255, 255, 255, 0.08) 0 -1px 0 0 inset;
+  }
+
+  .sb-previewBlock_icon,
+  .sb-previewBlock_body,
+  .sb-argstableBlock th span,
+  .sb-argstableBlock td span,
+  .sb-argstableBlock-body button {
+    animation: none;
+    -webkit-animation: none;
+  }
+
+  .sb-previewBlock_icon {
+    background-color: rgba(255, 255, 255, 0.1);
+    border-radius: 3px;
+  }
+
+  .sb-argstableBlock-body {
+    box-shadow:
+      rgba(255, 255, 255, 0.08) 0 0 0 1px,
+      rgba(0, 0, 0, 0.25) 0 2px 6px 0;
+  }
+
   .sb-argstableBlock-body td {
-    background-color: #2c2c2e;
+    background-color: #242426;
+  }
+
+  .sb-argstableBlock-body tr:not(:first-child) {
+    border-top-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .sb-argstableBlock th span,
+  .sb-argstableBlock td span,
+  .sb-argstableBlock-body button {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .sb-nopreview_main,
+  .sb-nopreview_main * {
+    background-color: #242426;
+    color: #e5e5ea;
   }
 
   .sb-loader {
