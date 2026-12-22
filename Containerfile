@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Shared rootless runtime base serving precompressed assets from RAM
-FROM docker.io/oven/bun:1.4.5-slim AS runtime-base
+FROM docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS runtime-base
 
 LABEL org.opencontainers.image.title="abstract-ui" \
       org.opencontainers.image.description="Abstract UI (气泡世界) Storybook static showcase" \
@@ -32,7 +32,7 @@ FROM runtime-base AS prebuilt
 COPY --chown=bun:bun dist ./dist
 
 # Standalone builder stage (only executed when building the default `runtime` target)
-FROM docker.io/oven/bun:1.4.5-slim AS builder
+FROM docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS builder
 
 WORKDIR /app
 
