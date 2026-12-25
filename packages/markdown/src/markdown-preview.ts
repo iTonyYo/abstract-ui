@@ -466,3 +466,99 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   }
   return blocks;
 }
+
+export interface StripMarkdownLinksOptions {
+  /**
+   * Custom replacement for Markdown images `![alt](url)`.
+   * Defaults to `' '` (matches preview snippet cleanup).
+   */
+  formatImage?: (alt: string) => string;
+}
+
+/**
+ * Strip Markdown links `[label](url)` -> `label` and images `![alt](url)` -> replacement
+ * in bounded linear time, handling nested brackets/parens, `<...>` destinations, escapes,
+ * and unclosed truncated URL/path destinations without swallowing normal prose.
+ */
+export function stripMarkdownLinksAndImages(
+  input: string,
+  options?: StripMarkdownLinksOptions,
+): string {
+  const formatImage = options?.formatImage;
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const isImage = input[i] === '!' && input[i + 1] === '[';
+    const labelStart = isImage ? i + 2 : input[i] === '[' ? i + 1 : -1;
+    if (labelStart < 0) {
+      out += input[i];
+      i += 1;
+      continue;
+    }
+    const labelEndLimit = Math.min(len, labelStart + 512);
+    let j = labelStart;
+    let bracketDepth = 1;
+    while (j < labelEndLimit && bracketDepth > 0) {
+      const ch = input[j];
+      if (ch === '\\' && j + 1 < len) {
+        j += 2;
+        continue;
+      }
+      if (ch === '[') bracketDepth += 1;
+      else if (ch === ']') bracketDepth -= 1;
+      j += 1;
+    }
+    if (bracketDepth !== 0 || input[j] !== '(') {
+      out += input[i];
+      i += 1;
+      continue;
+    }
+    const label = input.slice(labelStart, j - 1);
+    const urlStart = j + 1;
+    const urlEndLimit = Math.min(len, urlStart + 2048);
+    let k = urlStart;
+    let parenDepth = 1;
+    let inAngle = false;
+    while (k < urlEndLimit && parenDepth > 0) {
+      const ch = input[k];
+      if (ch === '\\' && k + 1 < len) {
+        k += 2;
+        continue;
+      }
+      if (ch === '<' && k === urlStart) inAngle = true;
+      else if (inAngle && ch === '>') inAngle = false;
+      else if (!inAngle) {
+        if (ch === '(') parenDepth += 1;
+        else if (ch === ')') parenDepth -= 1;
+      }
+      k += 1;
+    }
+    if (parenDepth === 0) {
+      out += isImage
+        ? formatImage
+          ? formatImage(label)
+          : ' '
+        : stripMarkdownLinksAndImages(label, options);
+      i = k;
+      continue;
+    }
+    const rest = input.slice(urlStart, urlEndLimit);
+    if (/^(?:\/|\.{1,2}\/|https?:\/\/|mailto:|file:\/\/|data:)/i.test(rest)) {
+      let end = urlStart;
+      while (end < len && !/\s/.test(input[end]!)) {
+        end += 1;
+      }
+      out += isImage
+        ? formatImage
+          ? formatImage(label)
+          : ' '
+        : stripMarkdownLinksAndImages(label, options);
+      i = end;
+      continue;
+    }
+    out += input[i];
+    i += 1;
+  }
+  return out;
+}

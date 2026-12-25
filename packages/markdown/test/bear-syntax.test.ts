@@ -26,6 +26,7 @@ import {
   setBearImageAlign,
   setBearImageFullWidth,
   setBearImageWidth,
+  stripMarkdownLinksAndImages,
   toggleHighlight,
   toggleStrikethrough,
   toggleTodoLineInBlock,
@@ -382,5 +383,38 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     expect(serialized).toContain('"tag":"a"');
     expect(serialized).toContain('"href":"#舱内电池供电为什么必须放弃单节点直连-wi-fi"');
     expect(serialized).toContain('"href":"#穿过打印舱金属背板与-89-㎡-承重墙的信号底线与极限兜底"');
+  });
+
+  test('strips Markdown links and images in bounded linear time with optional image formatter', () => {
+    expect(
+      stripMarkdownLinksAndImages(
+        '![cover(1).png](/api/uploads/files/cover_(1).png) [Spec](https://example.com/a_(b_(c)).pdf) 价格 (含税)',
+      ),
+    ).toBe('  Spec 价格 (含税)');
+    expect(stripMarkdownLinksAndImages('[v1 [draft].pdf](/api/uploads/files/def.pdf)')).toBe(
+      'v1 [draft].pdf',
+    );
+    expect(stripMarkdownLinksAndImages('[Spec](<https://example.com/a)b.pdf>) tail')).toBe(
+      'Spec tail',
+    );
+    expect(stripMarkdownLinksAndImages('[white-sheet.pdf](/api/uploads/files/abc 说明')).toBe(
+      'white-sheet.pdf 说明',
+    );
+    expect(stripMarkdownLinksAndImages('备注 [草稿] (待确认)')).toBe('备注 [草稿] (待确认)');
+    expect(stripMarkdownLinksAndImages('[](https://example.com/empty)')).toBe('');
+    expect(stripMarkdownLinksAndImages('[a\\]b](https://example.com/x) ok')).toBe('a\\]b ok');
+
+    const formatImage = (alt: string) => (alt ? `[图片: ${alt}]` : '[图片]');
+    expect(
+      stripMarkdownLinksAndImages(
+        '![示意图](https://example.com/a_(1).png) ![](https://example.com/b.png) [![嵌套](https://example.com/c.png)](https://example.com/d)',
+        { formatImage },
+      ),
+    ).toBe('[图片: 示意图] [图片] [图片: 嵌套]');
+
+    // Label exceeding 512-char bound must not swallow text
+    const longLabel = 'x'.repeat(520);
+    const untouched = `[${longLabel}](https://example.com/file)`;
+    expect(stripMarkdownLinksAndImages(untouched)).toBe(untouched);
   });
 });
