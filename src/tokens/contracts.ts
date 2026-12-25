@@ -65,9 +65,43 @@ export const SHORTCUT_CONVENTIONS: readonly ShortcutConvention[] = [
   },
 ] as const;
 
+export interface QuietUiConventions {
+  /** 结构/虚线已表达空态时省略冗余零计数文案（如避免逐行显示「0 项」） */
+  omitZeroCountLabels: boolean;
+  /** 仅当存在不同于序号本身的自定义标题时才渲染独立序号徽标 */
+  suppressRedundantIdentityBadge: boolean;
+  /** 次要行操作显隐策略：细指针下原地交叉淡入淡出，零隐形占宽；触屏保持并行可见 */
+  hoverRevealMode: 'in-place-crossfade';
+  /** 悬停显隐作用域：绑定到标题行/条目自身，避免阅读子内容时闪烁 */
+  hoverRevealScope: 'header-only';
+  /** 次要辅助状态提示锚定方式：Flex 纵向容器内 margin-top: auto 贴底，不用不透明 sticky 割裂玻璃层 */
+  auxiliaryHintAnchor: 'flex-foot';
+  /** 连续空槽推荐间距（px） */
+  emptySlotSpacingPx: number;
+  /** 非空分组与其后内容推荐间距（px） */
+  populatedSectionGapPx: number;
+  /** 卡片头部与子行共享的右侧逻辑内边距基准线（px） */
+  sharedEndDatumPaddingPx: number;
+}
+
+/**
+ * 跨主题信号经济与视觉静默契约（主题无关、业务无关，参见 src/guides/05-QuietInformationDensity.mdx）。
+ */
+export const QUIET_UI_CONVENTIONS: QuietUiConventions = {
+  omitZeroCountLabels: true,
+  suppressRedundantIdentityBadge: true,
+  hoverRevealMode: 'in-place-crossfade',
+  hoverRevealScope: 'header-only',
+  auxiliaryHintAnchor: 'flex-foot',
+  emptySlotSpacingPx: 8,
+  populatedSectionGapPx: 16,
+  sharedEndDatumPaddingPx: 14,
+} as const;
+
 export const STRUCTURAL_CONTRACTS = {
   zIndex: Z_INDEX_TOKENS,
   motion: MOTION_TOKENS,
   geometry: GEOMETRY_TOKENS,
   shortcuts: SHORTCUT_CONVENTIONS,
+  quietUi: QUIET_UI_CONVENTIONS,
 } as const;

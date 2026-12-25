@@ -46,10 +46,10 @@ afterEach(() => {
   warnSpy.mockRestore();
 });
 
-describe('all 54 Storybook CSF 4 stories and 4 UX guides verify cleanly', () => {
-  test('discovers all 54 story modules and 4 MDX UX guides', async () => {
+describe('all 54 Storybook CSF 4 stories and 5 UX guides verify cleanly', () => {
+  test('discovers all 54 story modules and 5 MDX UX guides', async () => {
     expect(storyFiles.length).toBe(54);
-    expect(guideFiles.length).toBe(4);
+    expect(guideFiles.length).toBe(5);
     for (const guide of guideFiles) {
       const content = await Bun.file(resolve(rootDir, guide)).text();
       expect(content).toMatch(/<Meta title="指南\/.+" \/>/);

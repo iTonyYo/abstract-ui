@@ -25,6 +25,7 @@
 - [响应式与瀑布流几何](./src/guides/02-ResponsiveGeometry.mdx)：手机 / 小平板 / 大平板 / 桌面 4 档分级、侧边栏 `1024px` 抽屉停靠切换、瀑布流零闪烁与滚动条边界约束
 - [交互克制与快捷键体系](./src/guides/03-InteractionAndShortcuts.mdx)：「藏低频入口」原则、`Shift + ?` 偏好浮窗 / `Esc` 关闭约定、中英文输入法兼容与三类浮层分工
 - [视觉材质、层级与动效](./src/guides/04-VisualSurfaceAndMotion.mdx)：默认视觉主题边界（`src/themes/default/`）、跨主题 z-index 分层契约、动效曲线与无障碍底线
+- [信号经济与视觉静默](./src/guides/05-QuietInformationDensity.mdx)：单一信号编码（省略冗余零值）、零幽灵占宽原地显隐、非冗余标识节奏与辅助提示贴底收口
 
 ---
 

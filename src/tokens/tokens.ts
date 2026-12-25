@@ -2,6 +2,7 @@ import { DEFAULT_VISUAL_THEME } from 'themes/default';
 import {
   GEOMETRY_TOKENS,
   MOTION_TOKENS,
+  QUIET_UI_CONVENTIONS,
   SHORTCUT_CONVENTIONS,
   STRUCTURAL_CONTRACTS,
   Z_INDEX_TOKENS,
@@ -19,11 +20,12 @@ export const SHADOW_TOKENS = DEFAULT_VISUAL_THEME.shadow;
 export {
   GEOMETRY_TOKENS,
   MOTION_TOKENS,
+  QUIET_UI_CONVENTIONS,
   SHORTCUT_CONVENTIONS,
   STRUCTURAL_CONTRACTS,
   Z_INDEX_TOKENS,
 };
-export type { ShortcutConvention } from './contracts.ts';
+export type { QuietUiConventions, ShortcutConvention } from './contracts.ts';
 
 export const DESIGN_TOKENS = {
   theme: DEFAULT_VISUAL_THEME,
@@ -37,4 +39,5 @@ export const DESIGN_TOKENS = {
   motion: MOTION_TOKENS,
   geometry: GEOMETRY_TOKENS,
   shortcuts: SHORTCUT_CONVENTIONS,
+  quietUi: QUIET_UI_CONVENTIONS,
 } as const;

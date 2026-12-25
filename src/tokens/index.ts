@@ -3,6 +3,7 @@ export {
   DESIGN_TOKENS,
   GEOMETRY_TOKENS,
   MOTION_TOKENS,
+  QUIET_UI_CONVENTIONS,
   RADIUS_TOKENS,
   SHADOW_TOKENS,
   SHORTCUT_CONVENTIONS,
@@ -11,4 +12,4 @@ export {
   TEXT_TOKENS,
   Z_INDEX_TOKENS,
 } from './tokens.ts';
-export type { ShortcutConvention } from './tokens.ts';
+export type { QuietUiConventions, ShortcutConvention } from './tokens.ts';
