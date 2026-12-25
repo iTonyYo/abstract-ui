@@ -1,0 +1,29 @@
+{
+  "name": "@qipao/markdown",
+  "version": "0.1.0",
+  "description": "Zero-dependency Bear 2 compatible Markdown AST, live inline folding, hashtag, and lossless block utilities",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./tag-paths": {
+      "types": "./src/tag-paths.ts",
+      "default": "./src/tag-paths.ts"
+    },
+    "./bear-syntax": {
+      "types": "./src/bear-syntax.ts",
+      "default": "./src/bear-syntax.ts"
+    }
+  },
+  "files": [
+    "src",
+    "package.json"
+  ]
+}

@@ -1,0 +1,386 @@
+import { describe, expect, test } from 'bun:test';
+import { parseInlineLiveTokens } from '../src/markdown-inline-live.ts';
+import {
+  addTableColumn,
+  addTableRow,
+  applyLiveBackspace,
+  applyLiveDeleteLineBackward,
+  applyLiveDeleteWordBackward,
+  applyWikiLink,
+  compileActiveBlockSegments,
+  stepRawHorizontalArrow,
+  computeHeadingFoldRanges,
+  formatBearInlineTag,
+  insertFootnote,
+  parseBearImageLine,
+  parseMarkdownBlocks,
+  parseMarkdownDocument,
+  isSafeAnchorUrl,
+  parseMarkdownTags,
+  slugifyHeading,
+  parsePipeTable,
+  removeTagFromMarkdown,
+  replaceTagInMarkdown,
+  serializeMarkdownDocument,
+  serializePipeTable,
+  setBearImageAlign,
+  setBearImageFullWidth,
+  setBearImageWidth,
+  toggleHighlight,
+  toggleStrikethrough,
+  toggleTodoLineInBlock,
+  toggleUnderline,
+  tokenizeCodeLine,
+  utf16OffsetToCp,
+  cpOffsetToUtf16,
+  utf16SpliceToCpEdit,
+} from '../src/index.ts';
+
+describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
+  test('distinguishes single-tilde underline from double-tilde strikethrough and supports highlight + nesting', () => {
+    const blocks = parseMarkdownBlocks(
+      '~underline~ and ~~strike~~ and ==highlight== and **~==nested==~**',
+    );
+    expect(blocks).toHaveLength(1);
+    const para = blocks[0]!;
+    expect(para.type).toBe('paragraph');
+    if (para.type !== 'paragraph') return;
+    expect(para.children.some((n) => n.type === 'u')).toBe(true);
+    expect(para.children.some((n) => n.type === 'del')).toBe(true);
+    expect(para.children.some((n) => n.type === 'mark')).toBe(true);
+    const strong = para.children.find((n) => n.type === 'strong');
+    expect(strong && strong.type === 'strong' && strong.children[0]?.type).toBe('u');
+    const uInStrong =
+      strong && strong.type === 'strong' ? strong.children[0] : undefined;
+    expect(uInStrong && uInStrong.type === 'u' && uInStrong.children[0]?.type).toBe('mark');
+
+    // Editing commands keep single ~ and double ~~ strictly separate
+    expect(toggleUnderline({ value: 'hello', selectionStart: 0, selectionEnd: 5 }).value).toBe('~hello~');
+    expect(toggleStrikethrough({ value: 'hello', selectionStart: 0, selectionEnd: 5 }).value).toBe('~~hello~~');
+    expect(toggleHighlight({ value: 'hello', selectionStart: 0, selectionEnd: 5 }).value).toBe('==hello==');
+    expect(toggleUnderline({ value: '~~hello~~', selectionStart: 2, selectionEnd: 7 }).value).toBe('~~hello~~'.slice(0, 2) + '~hello~' + '~~hello~~'.slice(7));
+  });
+
+  test('parses Bear 2 closing-hash multi-word tags and rewrites tags safely via AST spans', () => {
+    const md = [
+      '# 标题 #not heading',
+      '普通 #work、#2026#、#project plan#、#work/client name/sub# 和 ＃中文标签。',
+      '忽略 PR #1634、#1637/#1638、颜色 #12151A / #EDEDEB、#130、[[页|#标签#整理]] 与 #facade 保留。',
+      '`#code-tag` 与 https://example.com/#frag 与 \\#escaped',
+      '<!-- #hidden-comment -->',
+      '```ts',
+      'const x = "#fenced";',
+      '```',
+      '    #indented-code',
+    ].join('\n');
+
+    const parsed = parseMarkdownTags(md);
+    expect(parsed.tags).toEqual([
+      'not',
+      'work',
+      '2026',
+      'project plan',
+      'work/client name/sub',
+      '中文标签',
+      'facade',
+    ]);
+
+    const renamed = replaceTagInMarkdown(md, 'work', '公司 项目');
+    expect(renamed.replacedCount).toBe(2);
+    expect(renamed.markdown).toContain('#公司 项目#');
+    expect(renamed.markdown).toContain('#公司 项目/client name/sub#');
+    expect(renamed.markdown).toContain('`#code-tag`');
+    expect(renamed.markdown).toContain('https://example.com/#frag');
+    expect(renamed.markdown).toContain('\\#escaped');
+    expect(renamed.markdown).toContain('<!-- #hidden-comment -->');
+    expect(renamed.markdown).toContain('"#fenced"');
+    expect(renamed.markdown).toContain('    #indented-code');
+    expect(formatBearInlineTag('project plan')).toBe('#project plan#');
+
+    const removed = removeTagFromMarkdown('hello #work/client name/sub# world #work', 'work');
+    expect(removed.removedCount).toBe(2);
+    expect(removed.markdown).toBe('hello  world ');
+  });
+
+  test('supports wiki links, footnotes, comments, image width metadata, todos, tables, indented code, and folding', () => {
+    const md = [
+      '# 根节点',
+      '',
+      '参阅 [[架构设计/CRDT|协同方案]][^1] <!-- 内部备注 -->',
+      '',
+      '![图](https://example.com/a.png)<!-- {"width":562} -->',
+      '',
+      '- [ ] 任务一',
+      '- [x] 任务二',
+      '',
+      '| 名称 | 数值 |',
+      '| :--- | ---: |',
+      '| 甲 | 10 |',
+      '',
+      '    const indented = 42;',
+      '',
+      '[^1]: 脚注正文',
+      '',
+      '## 子节',
+    ].join('\n');
+
+    // Lossless block roundtrip
+    const doc = parseMarkdownDocument(md);
+    expect(serializeMarkdownDocument(doc)).toBe(md);
+    expect(doc.blocks.some((b) => b.kind === 'image')).toBe(true);
+    expect(doc.blocks.some((b) => b.kind === 'table')).toBe(true);
+    expect(doc.blocks.some((b) => b.kind === 'code')).toBe(true);
+    expect(doc.blocks.some((b) => b.kind === 'footnote')).toBe(true);
+    expect(doc.blocks.some((b) => b.kind === 'list' && b.todo)).toBe(true);
+
+    // Folding ranges (UI only)
+    const folds = computeHeadingFoldRanges(doc.blocks);
+    expect(folds[0]?.level).toBe(1);
+    expect(folds[0]?.headingIndex).toBe(0);
+
+    // Image resize, alignment, and full-width metadata comment
+    const img = parseBearImageLine('![图](https://example.com/a.png)<!-- {"width":562} -->');
+    expect(img?.width).toBe(562);
+    expect(setBearImageWidth('![图](https://example.com/a.png)', 420)).toBe(
+      '![图](https://example.com/a.png)<!-- {"width":420} -->',
+    );
+    const leftAligned = setBearImageAlign('![图](https://example.com/a.png)<!-- {"width":420} -->', 'left');
+    expect(parseBearImageLine(leftAligned)).toMatchObject({ width: 420, align: 'left' });
+    // Center is the default alignment and omits the key for clean Bear Markdown.
+    expect(setBearImageAlign(leftAligned, 'center')).toBe('![图](https://example.com/a.png)<!-- {"width":420} -->');
+    const full = setBearImageFullWidth(leftAligned, true);
+    expect(parseBearImageLine(full)).toMatchObject({ fullWidth: true });
+    expect(parseBearImageLine(full)?.width).toBeUndefined();
+    expect(setBearImageFullWidth(full, false)).toBe('![图](https://example.com/a.png)');
+
+    // Todo toggle
+    expect(toggleTodoLineInBlock('- [ ] 任务一\n- [x] 任务二', 0)).toBe(
+      '- [x] 任务一\n- [x] 任务二',
+    );
+
+    // Pipe table mutation
+    const tbl = parsePipeTable('| 名称 | 数值 |\n| :--- | ---: |\n| 甲 | 10 |')!;
+    const expanded = addTableColumn(addTableRow(tbl), '备注');
+    expect(serializePipeTable(expanded)).toContain('| 名称 | 数值 | 备注 |');
+    expect(expanded.rows).toHaveLength(2);
+
+    // Live inline HTML comment hidden when caret outside, revealed when caret inside
+    const hidden = compileActiveBlockSegments('hello <!-- secret --> world', 0, 0);
+    expect(hidden.nodes.some((n) => n.type === 'leaf' && n.kind === 'comment')).toBe(false);
+    const revealed = compileActiveBlockSegments('hello <!-- secret --> world', 10, 10);
+    expect(revealed.nodes.some((n) => n.type === 'leaf' && n.kind === 'comment')).toBe(true);
+
+    // Wiki link & footnote helpers
+    expect(applyWikiLink({ value: '说明', selectionStart: 0, selectionEnd: 2 }).value).toBe('[[说明]]');
+    expect(insertFootnote({ value: '正文', selectionStart: 2, selectionEnd: 2 }, '1').value).toBe('正文[^1]\n\n[^1]: ');
+
+    // Safe syntax highlighter tokenizer
+    const tokens = tokenizeCodeLine('const count = 42; // ok', 'ts');
+    expect(tokens.some((t) => t.kind === 'keyword' && t.text === 'const')).toBe(true);
+    expect(tokens.some((t) => t.kind === 'number' && t.text === '42')).toBe(true);
+    expect(tokens.some((t) => t.kind === 'comment')).toBe(true);
+
+    // UTF-16 <-> code-point conversion with emoji surrogate pairs
+    const emoji = 'a😀b';
+    expect(utf16OffsetToCp(emoji, 3)).toBe(2);
+    expect(cpOffsetToUtf16(emoji, 2)).toBe(3);
+    expect(utf16SpliceToCpEdit(emoji, 3, 4, 'X')).toEqual({ index: 2, deleteCount: 1, text: 'X' });
+  });
+
+  test('supports Bear 2.3+ multi-color highlights without rendering color emojis when inactive', () => {
+    const line = '我==🟣Day1==【帕羊镇】 ==🟢绿== ==🔴红== ==🔵蓝== ==🟡黄== ==🟣==';
+    const blocks = parseMarkdownBlocks(line);
+    expect(blocks).toHaveLength(1);
+    const para = blocks[0]!;
+    expect(para.type).toBe('paragraph');
+    if (para.type !== 'paragraph') return;
+    const marks = para.children.filter((n) => n.type === 'mark');
+    expect(marks).toHaveLength(6);
+    expect(marks.map((m) => (m.type === 'mark' ? m.color : undefined))).toEqual([
+      'purple',
+      'green',
+      'red',
+      'blue',
+      'yellow',
+      undefined,
+    ]);
+    // Empty `==🟣==` keeps the emoji literal; colored highlights hide their emoji prefix.
+    const firstMark = marks[0]!;
+    expect(
+      firstMark.type === 'mark' && firstMark.children[0]?.type === 'text'
+        ? firstMark.children[0].text
+        : '',
+    ).toBe('Day1');
+
+    // Active block hides `==🟣` and `==` when caret outside, reveals full raw syntax when inside.
+    const hidden = compileActiveBlockSegments('？==🟣Day1==【帕羊镇】', 0, 0);
+    const hiddenWrap = hidden.nodes.find((n) => n.type === 'wrap' && n.tag === 'mark');
+    expect(hiddenWrap?.type === 'wrap' && hiddenWrap.highlightColor).toBe('purple');
+    const hiddenText = JSON.stringify(hidden.nodes);
+    expect(hiddenText).not.toContain('🟣');
+    expect(hiddenText).toContain('Day1');
+
+    const revealed = compileActiveBlockSegments('？==🟣Day1==【帕羊镇】', 6, 6);
+    const revealedText = JSON.stringify(revealed.nodes);
+    expect(revealedText).toContain('==🟣');
+    expect(revealedText).toContain('Day1');
+
+    // When revealMarkSyntax is false, `==` and color emoji stay hidden even when caret is inside the highlight.
+    const suppressed = compileActiveBlockSegments('？==🟣Day1==【帕羊镇】', 6, 6, {
+      revealMarkSyntax: false,
+    });
+    const suppressedText = JSON.stringify(suppressed.nodes);
+    expect(suppressedText).not.toContain('==');
+    expect(suppressedText).not.toContain('🟣');
+    expect(suppressedText).toContain('Day1');
+  });
+
+  test('keeps trailing slash inside live hashtag pill while keeping taxonomy tag clean', () => {
+    expect(parseMarkdownTags('#123/').tags).toEqual([]);
+    expect(parseMarkdownTags('#abc/').tags).toEqual(['abc']);
+    const live = compileActiveBlockSegments('#abc/', 0, 0);
+    const pill = live.nodes.find((n) => n.type === 'leaf' && n.kind === 'hashtag');
+    expect(pill && pill.type === 'leaf' ? pill.text : '').toBe('#abc/');
+    const liveFull = compileActiveBlockSegments('#abc／', 0, 0);
+    const pillFull = liveFull.nodes.find((n) => n.type === 'leaf' && n.kind === 'hashtag');
+    expect(pillFull && pillFull.type === 'leaf' ? pillFull.text : '').toBe('#abc／');
+  });
+
+  test('hides blockquote > prefix in active edit segments and handles Backspace/Delete/arrows cleanly', () => {
+    const seg = compileActiveBlockSegments('> ddsdd fff', 0, 0);
+    expect(seg.kind).toBe('quote');
+    const serialized = JSON.stringify(seg.nodes);
+    expect(serialized).not.toContain('>');
+    expect(serialized).toContain('ddsdd fff');
+    expect(seg.nodes[0]).toMatchObject({ type: 'leaf', rawStart: 2, rawEnd: 11, text: 'ddsdd fff' });
+
+    const emptySeg = compileActiveBlockSegments('> ', 2, 2);
+    expect(emptySeg.kind).toBe('quote');
+    expect(emptySeg.nodes).toMatchObject([{ type: 'leaf', kind: 'zwsp', rawStart: 2, rawEnd: 2 }]);
+
+    // Backspace at visual start unwraps `> `
+    expect(applyLiveBackspace('> hello', 2, 2)).toEqual({ raw: 'hello', selStart: 0, selEnd: 0 });
+    expect(applyLiveBackspace('> line1\n> line2', 10, 10)).toEqual({
+      raw: '> line1\nline2',
+      selStart: 8,
+      selEnd: 8,
+    });
+    // Word / line delete clamps at visual start, then unwraps on next press
+    expect(applyLiveDeleteLineBackward('> hello world', 7, 7)).toEqual({
+      raw: '>  world',
+      selStart: 2,
+      selEnd: 2,
+    });
+    expect(applyLiveDeleteLineBackward('> hello', 2, 2)).toEqual({
+      raw: 'hello',
+      selStart: 0,
+      selEnd: 0,
+    });
+    expect(applyLiveDeleteWordBackward('> hello', 7, 7)).toEqual({
+      raw: '> ',
+      selStart: 2,
+      selEnd: 2,
+    });
+    // Arrow keys never step invisibly into `> `
+    expect(stepRawHorizontalArrow('> hello', 2, 2, -1, false)).toEqual({
+      handled: true,
+      selStart: 2,
+      selEnd: 2,
+    });
+    expect(stepRawHorizontalArrow('> line1\n> line2', 10, 10, -1, false)).toEqual({
+      handled: true,
+      selStart: 7,
+      selEnd: 7,
+    });
+    expect(stepRawHorizontalArrow('> line1\n> line2', 7, 7, 1, false)).toEqual({
+      handled: true,
+      selStart: 10,
+      selEnd: 10,
+    });
+  });
+
+  test('renders Bear ==...== marker highlights ending or starting with punctuation next to CJK text', () => {
+    const line = '→26==5km/4h/铺装路→ 【昂仁浪措湖】 →182km/3h/==铺装路→ ==（重点）==字 a == b';
+    const blocks = parseMarkdownBlocks(line);
+    expect(blocks).toHaveLength(1);
+    const para = blocks[0]!;
+    expect(para.type).toBe('paragraph');
+    if (para.type !== 'paragraph') return;
+    const marks = para.children.filter((n) => n.type === 'mark');
+    expect(marks).toHaveLength(2);
+    expect(
+      marks[0]?.type === 'mark' && marks[0].children[0]?.type === 'text'
+        ? marks[0].children[0].text
+        : '',
+    ).toBe('5km/4h/铺装路→ 【昂仁浪措湖】 →182km/3h/');
+    expect(
+      marks[1]?.type === 'mark' && marks[1].children[0]?.type === 'text'
+        ? marks[1].children[0].text
+        : '',
+    ).toBe('（重点）');
+    // Spaced `a == b` stays plain text
+    expect(JSON.stringify(para.children)).toContain('a == b');
+  });
+
+  test('wraps checked todo text inside active edit mode and preserves multi-image metadata', () => {
+    const activeTodo = compileActiveBlockSegments('- [x] 已完成\n- [ ] 待完成', 20, 20, {
+      revealMarkSyntax: false,
+    });
+    const checkedWrap = activeTodo.nodes.find(
+      (n) => n.type === 'wrap' && n.tag === 'span' && n.className === 'qe-active-todo-checked',
+    );
+    expect(checkedWrap).toBeDefined();
+    expect(
+      activeTodo.nodes.some((n) => n.type === 'leaf' && n.kind === 'todoBoxChecked'),
+    ).toBe(true);
+    expect(activeTodo.nodes.some((n) => n.type === 'leaf' && n.kind === 'todoBox')).toBe(true);
+
+    const dualLine =
+      '![](/api/uploads/files/EHDAihUaPz93tESbuLvDie3t.jpg)<!-- {"width":382} -->![](/api/uploads/files/mj24EVBXLSsn-HYR5dMkjLjn.jpg)<!-- {"width":352,"align":"left"} -->';
+    const compiled = compileActiveBlockSegments(dualLine, 0, 0, { revealMarkSyntax: false });
+    expect(compiled.nodes.length).toBeGreaterThan(0);
+    const refs = parseInlineLiveTokens(dualLine).filter((n) => n.type === 'imageRef');
+    expect(refs).toHaveLength(2);
+    expect(refs[0]).toMatchObject({
+      type: 'imageRef',
+      src: '/api/uploads/files/EHDAihUaPz93tESbuLvDie3t.jpg',
+      width: 382,
+    });
+    expect(refs[1]).toMatchObject({
+      type: 'imageRef',
+      src: '/api/uploads/files/mj24EVBXLSsn-HYR5dMkjLjn.jpg',
+      width: 352,
+      align: 'left',
+    });
+  });
+
+  test('parses same-document Markdown heading anchor links (#slug) and slugifies CJK headings cleanly', () => {
+    expect(isSafeAnchorUrl('#舱内电池供电为什么必须放弃单节点直连-wi-fi')).toBe(true);
+    expect(isSafeAnchorUrl('#')).toBe(false);
+    expect(isSafeAnchorUrl('#bad space')).toBe(false);
+    expect(isSafeAnchorUrl('javascript:alert(1)')).toBe(false);
+
+    expect(slugifyHeading('舱内电池供电为什么必须放弃单节点直连 Wi-Fi')).toBe(
+      '舱内电池供电为什么必须放弃单节点直连-wi-fi',
+    );
+    expect(slugifyHeading('舱内发包配舱外常电网关: 分布式 BLE 协议选型与耗电账')).toBe(
+      '舱内发包配舱外常电网关-分布式-ble-协议选型与耗电账',
+    );
+    expect(slugifyHeading('穿过打印舱金属背板与 89 ㎡ 承重墙的信号底线与极限兜底')).toBe(
+      '穿过打印舱金属背板与-89-㎡-承重墙的信号底线与极限兜底',
+    );
+    expect(slugifyHeading('阶段一: 用百元原型验透温湿度光照传感、休眠电流与热舱温漂')).toBe(
+      '阶段一-用百元原型验透温湿度光照传感休眠电流与热舱温漂',
+    );
+
+    const listBlock = [
+      '- [舱内电池供电为什么必须放弃单节点直连 Wi-Fi](#舱内电池供电为什么必须放弃单节点直连-wi-fi)',
+      '- [穿过打印舱金属背板与 89 ㎡ 承重墙的信号底线与极限兜底](#穿过打印舱金属背板与-89-㎡-承重墙的信号底线与极限兜底)',
+    ].join('\n');
+    const seg = compileActiveBlockSegments(listBlock, 0, 0);
+    const serialized = JSON.stringify(seg.nodes);
+    expect(serialized).toContain('"tag":"a"');
+    expect(serialized).toContain('"href":"#舱内电池供电为什么必须放弃单节点直连-wi-fi"');
+    expect(serialized).toContain('"href":"#穿过打印舱金属背板与-89-㎡-承重墙的信号底线与极限兜底"');
+  });
+});
