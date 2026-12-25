@@ -152,37 +152,78 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
       bindBatch(bindings) {
         ensureOpen();
         if (bindings.length === 0) return 0;
-        const chunks: Uint8Array[] = [];
-        const countBuf = new Uint8Array(4);
-        new DataView(countBuf.buffer).setUint32(0, bindings.length, true);
-        chunks.push(countBuf);
-        let total = 4;
-        const pendingHandles: Array<{ handle: string; hasPath: boolean }> = [];
-        for (const item of bindings) {
-          const hBytes = utf8Encoder.encode(item.handle);
-          const pBytes = utf8Encoder.encode(item.path);
+        let buf = new Uint8Array(Math.max(256, bindings.length * 48));
+        const ensureCap = (need: number) => {
+          if (need <= buf.length) return;
+          let nextCap = buf.length * 2;
+          while (nextCap < need) nextCap *= 2;
+          const next = new Uint8Array(nextCap);
+          next.set(buf);
+          buf = next;
+        };
+        const len = bindings.length;
+        buf[0] = len & 0xff;
+        buf[1] = (len >>> 8) & 0xff;
+        buf[2] = (len >>> 16) & 0xff;
+        buf[3] = (len >>> 24) & 0xff;
+        let pos = 4;
+
+        const pathCache = new Map<string, { bytes: Uint8Array; hasPath: boolean }>();
+        let lastHandle = "";
+        let lastHandleBytes: Uint8Array | null = null;
+        const internCandidates: string[] = [];
+        let lastCandidateHandle = "";
+
+        for (let i = 0; i < len; i++) {
+          const item = bindings[i]!;
+          let hBytes: Uint8Array;
+          if (lastHandleBytes !== null && item.handle === lastHandle) {
+            hBytes = lastHandleBytes;
+          } else {
+            hBytes = utf8Encoder.encode(item.handle);
+            lastHandle = item.handle;
+            lastHandleBytes = hBytes;
+          }
+          let pEntry = pathCache.get(item.path);
+          if (pEntry === undefined) {
+            pEntry = {
+              bytes: utf8Encoder.encode(item.path),
+              hasPath: splitRoaringPath(item.path).length > 0,
+            };
+            pathCache.set(item.path, pEntry);
+          }
+          const pBytes = pEntry.bytes;
           if (hBytes.byteLength > 0xffff || pBytes.byteLength > 0xffff) {
             throw new Error("Taxonomy binding string too long");
           }
-          const hl = new Uint8Array(2);
-          new DataView(hl.buffer).setUint16(0, hBytes.byteLength, true);
-          const pl = new Uint8Array(2);
-          new DataView(pl.buffer).setUint16(0, pBytes.byteLength, true);
-          chunks.push(hl, hBytes, pl, pBytes);
-          total += 4 + hBytes.byteLength + pBytes.byteLength;
-          pendingHandles.push({
-            handle: item.handle,
-            hasPath: splitRoaringPath(item.path).length > 0,
-          });
+          ensureCap(pos + 4 + hBytes.byteLength + pBytes.byteLength);
+          buf[pos] = hBytes.byteLength & 0xff;
+          buf[pos + 1] = (hBytes.byteLength >>> 8) & 0xff;
+          pos += 2;
+          buf.set(hBytes, pos);
+          pos += hBytes.byteLength;
+          buf[pos] = pBytes.byteLength & 0xff;
+          buf[pos + 1] = (pBytes.byteLength >>> 8) & 0xff;
+          pos += 2;
+          buf.set(pBytes, pos);
+          pos += pBytes.byteLength;
+
+          if (item.handle && pEntry.hasPath && item.handle !== lastCandidateHandle) {
+            lastCandidateHandle = item.handle;
+            internCandidates.push(item.handle);
+          }
         }
-        const payload = concatChunks(chunks, total);
-        const ok = withInput(payload, (ptr, len) => exports.idx_bind_batch(handleId, ptr, len));
+        const payload = buf.subarray(0, pos);
+        const ok = withInput(payload, (ptr, byteLen) =>
+          exports.idx_bind_batch(handleId, ptr, byteLen),
+        );
         if (ok !== 1) throw wrapError("idx_bind_batch");
         // Track interning order identically to Rust (first non-empty bind interns handle).
-        for (const p of pendingHandles) {
-          if (p.handle && p.hasPath && !docSet.has(p.handle)) {
-            docSet.add(p.handle);
-            docs.push(p.handle);
+        for (let i = 0; i < internCandidates.length; i++) {
+          const h = internCandidates[i]!;
+          if (!docSet.has(h)) {
+            docSet.add(h);
+            docs.push(h);
           }
         }
         const out = readOut();
@@ -400,13 +441,32 @@ export class RoaringTaxonomyIndex {
     options?: RoaringTaxonomyIndexOptions,
   ): RoaringTaxonomyIndex {
     const index = RoaringTaxonomyIndex.create(options);
-    const snapshot = trie.listPreorder();
-    if (snapshot.length > 0) {
-      index.inner.ensurePaths(snapshot.map((n) => n.path));
+    const paths: string[] = [];
+    const collectPaths = (node: TaxonomyTrie["root"]) => {
+      if (node.children.size === 0) return;
+      if (node.children.size === 1) {
+        for (const child of node.children.values()) {
+          paths.push(child.path);
+          collectPaths(child);
+        }
+        return;
+      }
+      const children = Array.from(node.children.values()).sort((a, b) =>
+        a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
+      );
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i]!;
+        paths.push(child.path);
+        collectPaths(child);
+      }
+    };
+    collectPaths(trie.root);
+    if (paths.length > 0) {
+      index.inner.ensurePaths(paths);
     }
     const bindings: Array<{ handle: string; path: string }> = [];
-    for (const [resourceId, paths] of trie.resourcePaths.entries()) {
-      for (const path of paths) {
+    for (const [resourceId, resPaths] of trie.resourcePaths.entries()) {
+      for (const path of resPaths) {
         bindings.push({ handle: resourceId, path });
       }
     }

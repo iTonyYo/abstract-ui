@@ -347,12 +347,20 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
   }
 
   // Strict multi-user symmetric mode.
-  const keyCache = new Map<string, string>();
-  const fastTagKey = (raw: string): string => {
-    let cached = keyCache.get(raw);
+  const tagMetaCache = new Map<
+    string,
+    { parts: string[]; userTagParts: string[]; key: string }
+  >();
+  const getTagMeta = (raw: string) => {
+    let cached = tagMetaCache.get(raw);
     if (cached !== undefined) return cached;
-    cached = tagPathKey(raw);
-    keyCache.set(raw, cached);
+    const parts = splitTagPath(raw);
+    cached = {
+      parts,
+      userTagParts: parts.length > 0 ? [USER_TAG_TRIE_PREFIX, ...parts] : [],
+      key: parts.length > 0 ? tagPathKey(raw) : '',
+    };
+    tagMetaCache.set(raw, cached);
     return cached;
   };
 
@@ -411,12 +419,14 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
     string,
     Array<{ root: SharedTagMountEntry; rootDepth: number; mountParts: string[] }>
   >();
+  const ownerPartsBySub = new Map<string, string[]>();
 
   for (const [ownerSub, entries] of incomingRawByOwner) {
     const encOwner = encodeURIComponent(ownerSub);
     const ownerParts = [SYS_TRIE_PREFIX, 'shared', encOwner];
     trie.ensurePath(ownerParts);
     trie.setDisplayLabel(ownerParts, ownerLabels.get(ownerSub) ?? `@${ownerSub.slice(0, 6)}`);
+    ownerPartsBySub.set(ownerSub, ownerParts);
 
     const merged = mergeOutermostRoots(entries);
     const compiled = merged.map((root) => {
@@ -447,7 +457,7 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
   for (const doc of input.docs ?? []) {
     const id = doc.id?.trim();
     if (!id) continue;
-    const handle = encodeResourceHandle('doc', id);
+    const handle = `doc:${id}`;
     const isOwned = doc.ownerId === currentUserSub;
     const tagEligible =
       doc.eligibleForTagShare ??
@@ -469,19 +479,19 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
       }
       let boundAnyUserTag = false;
       for (const rawTag of doc.tags ?? []) {
-        const parts = splitTagPath(rawTag);
-        if (parts.length === 0) continue;
-        trie.addResource(handle, [USER_TAG_TRIE_PREFIX, ...parts]);
+        const metaTag = getTagMeta(rawTag);
+        if (metaTag.parts.length === 0) continue;
+        trie.addResource(handle, metaTag.userTagParts);
         boundAnyUserTag = true;
 
         // Iron Law 3: `my-shares` tag mounts mirror only eligible owned docs.
         if (tagEligible && outgoingRoots.length > 0) {
-          const docTagKey = fastTagKey(rawTag);
+          const docTagKey = metaTag.key;
           if (!docTagKey) continue;
           for (const root of outgoingRoots) {
             if (!keyMatchesPrefix(docTagKey, root.pathKey)) continue;
             const meta = outgoingMountPartsByKey.get(root.pathKey)!;
-            const subParts = parts.slice(meta.rootDepth);
+            const subParts = metaTag.parts.slice(meta.rootDepth);
             trie.addResource(handle, [...meta.mountParts, ...subParts]);
           }
         }
@@ -497,22 +507,26 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
 
     // Foreign document: Iron Law 2 (`__sys__/shared`).
     if (!doc.ownerId || doc.trashed) continue;
-    const encOwner = encodeURIComponent(doc.ownerId);
-    const ownerParts = [SYS_TRIE_PREFIX, 'shared', encOwner];
-    trie.ensurePath(ownerParts);
-    trie.setDisplayLabel(ownerParts, ownerLabels.get(doc.ownerId) ?? `@${doc.ownerId.slice(0, 6)}`);
+    let ownerParts = ownerPartsBySub.get(doc.ownerId);
+    if (!ownerParts) {
+      const encOwner = encodeURIComponent(doc.ownerId);
+      ownerParts = [SYS_TRIE_PREFIX, 'shared', encOwner];
+      trie.ensurePath(ownerParts);
+      trie.setDisplayLabel(ownerParts, ownerLabels.get(doc.ownerId) ?? `@${doc.ownerId.slice(0, 6)}`);
+      ownerPartsBySub.set(doc.ownerId, ownerParts);
+    }
 
     const ownerRoots = tagEligible ? mergedIncomingByOwner.get(doc.ownerId) : undefined;
     let boundToTagMount = false;
     if (ownerRoots && ownerRoots.length > 0) {
       for (const rawTag of doc.tags ?? []) {
-        const parts = splitTagPath(rawTag);
-        if (parts.length === 0) continue;
-        const docTagKey = fastTagKey(rawTag);
+        const metaTag = getTagMeta(rawTag);
+        if (metaTag.parts.length === 0) continue;
+        const docTagKey = metaTag.key;
         if (!docTagKey) continue;
         for (const entry of ownerRoots) {
           if (!keyMatchesPrefix(docTagKey, entry.root.pathKey)) continue;
-          const subParts = parts.slice(entry.rootDepth);
+          const subParts = metaTag.parts.slice(entry.rootDepth);
           trie.addResource(handle, [...entry.mountParts, ...subParts]);
           boundToTagMount = true;
         }

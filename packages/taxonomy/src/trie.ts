@@ -82,14 +82,14 @@ export class TaxonomyTrie {
   ensurePath(parts: ReadonlyArray<string>): TaxonomyTrieNode | null {
     if (parts.length === 0) return null;
     let currentNode = this.root;
-    const accumulated: string[] = [];
-    for (const rawPart of parts) {
+    for (let i = 0; i < parts.length; i += 1) {
+      const rawPart = parts[i]!;
       const label = rawPart.trim();
       if (!label) return null;
-      accumulated.push(label);
       let child = currentNode.children.get(label);
       if (!child) {
-        child = createNode(label, accumulated.join("/"), [...accumulated]);
+        const nextPath = currentNode.path ? `${currentNode.path}/${label}` : label;
+        child = createNode(label, nextPath, [...currentNode.parts, label]);
         currentNode.children.set(label, child);
       }
       currentNode = child;
@@ -126,24 +126,33 @@ export class TaxonomyTrie {
    */
   addResource(resourceId: string, parts: ReadonlyArray<string>): boolean {
     if (!resourceId || parts.length === 0) return false;
-    const target = this.ensurePath(parts);
-    if (!target) return false;
-    if (target.directResources.has(resourceId)) return false;
+    let currentNode = this.root;
+    const chain: TaxonomyTrieNode[] = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const rawPart = parts[i]!;
+      const label = rawPart.trim();
+      if (!label) return false;
+      let child = currentNode.children.get(label);
+      if (!child) {
+        const nextPath = currentNode.path ? `${currentNode.path}/${label}` : label;
+        child = createNode(label, nextPath, [...currentNode.parts, label]);
+        currentNode.children.set(label, child);
+      }
+      chain.push(child);
+      currentNode = child;
+    }
+    if (currentNode.directResources.has(resourceId)) return false;
 
-    target.directResources.add(resourceId);
+    currentNode.directResources.add(resourceId);
     let pathsForResource = this.resourcePaths.get(resourceId);
     if (!pathsForResource) {
       pathsForResource = new Set();
       this.resourcePaths.set(resourceId, pathsForResource);
     }
-    pathsForResource.add(target.path);
+    pathsForResource.add(currentNode.path);
     incrementRef(this.root, resourceId);
-    let currentNode = this.root;
-    for (const rawPart of parts) {
-      const child = currentNode.children.get(rawPart.trim());
-      if (!child) return false; // unreachable after ensurePath
-      currentNode = child;
-      incrementRef(currentNode, resourceId);
+    for (let i = 0; i < chain.length; i += 1) {
+      incrementRef(chain[i]!, resourceId);
     }
     return true;
   }
