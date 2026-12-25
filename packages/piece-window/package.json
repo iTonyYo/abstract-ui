@@ -1,0 +1,29 @@
+{
+  "name": "@qipao/piece-window",
+  "version": "0.1.0",
+  "description": "Zero-dependency draggable floating piece window base inspired by qipao.world PieceWindow",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0",
+    "react-dom": ">=19.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./piece-window.css": "./src/piece-window.css"
+  },
+  "files": [
+    "src",
+    "package.json",
+    "!**/*.stories.tsx",
+    "!**/*.stories.ts",
+    "!**/test"
+  ]
+}
