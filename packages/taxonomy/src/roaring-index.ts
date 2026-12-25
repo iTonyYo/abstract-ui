@@ -1,0 +1,504 @@
+/**
+ * Isomorphic unified `RoaringTaxonomyIndex` facade + browser-safe WASM instantiator (Batch 12).
+ *
+ * Zero `node:*` dependencies — safe to import from `@guide/kernel/client`, browsers, Web Workers,
+ * and Bun/Node. Node-only file loading & SHA-256 verification live in `./wasm/loader.ts`.
+ */
+import {
+  buildPersonalDataTrie,
+  type BuildPersonalDataTrieInput,
+} from "./personal-trie.ts";
+import { splitTagPath } from "./paths.ts";
+import {
+  splitRoaringPath,
+  tsTaxonomyBitmapEngine,
+  type RawFacetQuery,
+  type TaxonomyBitmapEngine,
+  type TaxonomyBitmapEngineHandle,
+} from "./roaring-ts.ts";
+import type { TaxonomyTrie } from "./trie.ts";
+
+export const TAXONOMY_WASM_ABI_VERSION = 1;
+export const TAXONOMY_WASM_FORMAT_VERSION = 1;
+const NO_ID = 0xffffffff;
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+export type FacetQuery = RawFacetQuery;
+
+export interface FacetQueryResult {
+  total: number;
+  handles: string[];
+}
+
+export interface RoaringTaxonomyIndexOptions {
+  /** Override backing engine (defaults to pure TS `tsTaxonomyBitmapEngine`). */
+  engine?: TaxonomyBitmapEngine;
+}
+
+/** Browser-safe WASM export surface matching `crates/taxonomy-wasm/src/lib.rs` ABI v1. */
+interface TaxonomyWasmExports {
+  memory: WebAssembly.Memory;
+  abi_version: () => number;
+  format_version: () => number;
+  alloc: (len: number) => number;
+  dealloc: (ptr: number, len: number) => void;
+  out_ptr: () => number;
+  out_len: () => number;
+  last_error_code: () => number;
+  idx_create: () => number;
+  idx_free: (h: number) => void;
+  idx_export_snapshot: (h: number) => number;
+  idx_import_snapshot: (ptr: number, len: number) => number;
+  idx_ensure_paths: (h: number, ptr: number, len: number) => number;
+  idx_bind_batch: (h: number, ptr: number, len: number) => number;
+  idx_doc_id: (h: number, ptr: number, len: number) => number;
+  idx_unbind: (h: number, docId: number, ptr: number, len: number) => number;
+  idx_count_node: (h: number, ptr: number, len: number) => number;
+  idx_query_node: (h: number, ptr: number, len: number) => number;
+  idx_doc_tags: (h: number, docId: number) => number;
+  idx_query_facet: (h: number, ptr: number, len: number) => number;
+  idx_facet_counts: (h: number, ptr: number, len: number) => number;
+}
+
+function encodeStringList(chunks: Uint8Array[], list: ReadonlyArray<string>): number {
+  const countBuf = new Uint8Array(4);
+  new DataView(countBuf.buffer).setUint32(0, list.length, true);
+  chunks.push(countBuf);
+  let total = 4;
+  for (const raw of list) {
+    const encoded = utf8Encoder.encode(raw);
+    if (encoded.byteLength > 0xffff) throw new Error("Taxonomy query string too long");
+    const lenBuf = new Uint8Array(2);
+    new DataView(lenBuf.buffer).setUint16(0, encoded.byteLength, true);
+    chunks.push(lenBuf, encoded);
+    total += 2 + encoded.byteLength;
+  }
+  return total;
+}
+
+function concatChunks(chunks: ReadonlyArray<Uint8Array>, totalLen: number): Uint8Array {
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.byteLength;
+  }
+  return out;
+}
+
+function encodeFacetQueryHeader(chunks: Uint8Array[], query: RawFacetQuery): number {
+  let total = 0;
+  total += encodeStringList(chunks, query.allOf ?? []);
+  total += encodeStringList(chunks, query.anyOf ?? []);
+  total += encodeStringList(chunks, query.exclude ?? []);
+  return total;
+}
+
+function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitmapEngine {
+  function withInput<T>(bytes: Uint8Array, fn: (ptr: number, len: number) => T): T {
+    if (bytes.byteLength === 0) return fn(0, 0);
+    const ptr = exports.alloc(bytes.byteLength) >>> 0;
+    if (ptr === 0) throw new Error("taxonomy wasm alloc failed");
+    try {
+      new Uint8Array(exports.memory.buffer, ptr, bytes.byteLength).set(bytes);
+      return fn(ptr, bytes.byteLength);
+    } finally {
+      exports.dealloc(ptr, bytes.byteLength);
+    }
+  }
+
+  function readOut(): Uint8Array {
+    const ptr = exports.out_ptr() >>> 0;
+    const len = exports.out_len() >>> 0;
+    if (len === 0) return new Uint8Array(0);
+    return new Uint8Array(exports.memory.buffer.slice(ptr, ptr + len));
+  }
+
+  function wrapError(op: string): Error {
+    return new Error(`taxonomy wasm ${op} failed (code=${exports.last_error_code()})`);
+  }
+
+  function wrapHandle(handleId: number, initialDocs?: string[]): TaxonomyBitmapEngineHandle {
+    let freed = false;
+    const docs: string[] = initialDocs ? initialDocs.slice() : [];
+    const docSet = new Set(docs);
+
+    const ensureOpen = () => {
+      if (freed) throw new Error("RoaringTaxonomyIndex handle already freed");
+    };
+
+    return {
+      backend: "wasm",
+      free() {
+        if (!freed) {
+          freed = true;
+          exports.idx_free(handleId);
+        }
+      },
+      getDocs() {
+        return docs.slice();
+      },
+      ensurePaths(paths) {
+        ensureOpen();
+        if (paths.length === 0) return;
+        const chunks: Uint8Array[] = [];
+        const total = encodeStringList(chunks, paths);
+        const payload = concatChunks(chunks, total);
+        const ok = withInput(payload, (ptr, len) => exports.idx_ensure_paths(handleId, ptr, len));
+        if (ok !== 1) throw wrapError("idx_ensure_paths");
+      },
+      bindBatch(bindings) {
+        ensureOpen();
+        if (bindings.length === 0) return 0;
+        const chunks: Uint8Array[] = [];
+        const countBuf = new Uint8Array(4);
+        new DataView(countBuf.buffer).setUint32(0, bindings.length, true);
+        chunks.push(countBuf);
+        let total = 4;
+        const pendingHandles: Array<{ handle: string; hasPath: boolean }> = [];
+        for (const item of bindings) {
+          const hBytes = utf8Encoder.encode(item.handle);
+          const pBytes = utf8Encoder.encode(item.path);
+          if (hBytes.byteLength > 0xffff || pBytes.byteLength > 0xffff) {
+            throw new Error("Taxonomy binding string too long");
+          }
+          const hl = new Uint8Array(2);
+          new DataView(hl.buffer).setUint16(0, hBytes.byteLength, true);
+          const pl = new Uint8Array(2);
+          new DataView(pl.buffer).setUint16(0, pBytes.byteLength, true);
+          chunks.push(hl, hBytes, pl, pBytes);
+          total += 4 + hBytes.byteLength + pBytes.byteLength;
+          pendingHandles.push({
+            handle: item.handle,
+            hasPath: splitRoaringPath(item.path).length > 0,
+          });
+        }
+        const payload = concatChunks(chunks, total);
+        const ok = withInput(payload, (ptr, len) => exports.idx_bind_batch(handleId, ptr, len));
+        if (ok !== 1) throw wrapError("idx_bind_batch");
+        // Track interning order identically to Rust (first non-empty bind interns handle).
+        for (const p of pendingHandles) {
+          if (p.handle && p.hasPath && !docSet.has(p.handle)) {
+            docSet.add(p.handle);
+            docs.push(p.handle);
+          }
+        }
+        const out = readOut();
+        return new DataView(out.buffer, out.byteOffset, out.byteLength).getUint32(0, true);
+      },
+      getDocId(handle) {
+        ensureOpen();
+        const bytes = utf8Encoder.encode(handle);
+        const id = withInput(bytes, (ptr, len) => exports.idx_doc_id(handleId, ptr, len)) >>> 0;
+        return id === NO_ID ? -1 : id;
+      },
+      unbindByDocId(docId, path) {
+        ensureOpen();
+        if (docId < 0) return false;
+        const pBytes = utf8Encoder.encode(path);
+        const ok = withInput(pBytes, (ptr, len) =>
+          exports.idx_unbind(handleId, docId >>> 0, ptr, len),
+        );
+        if (ok !== 1) throw wrapError("idx_unbind");
+        const out = readOut();
+        return out[0] === 1;
+      },
+      countNode(path) {
+        ensureOpen();
+        const pBytes = utf8Encoder.encode(path);
+        return (
+          withInput(pBytes, (ptr, len) => exports.idx_count_node(handleId, ptr, len)) >>> 0
+        );
+      },
+      queryNode(path) {
+        ensureOpen();
+        const pBytes = utf8Encoder.encode(path);
+        const ok = withInput(pBytes, (ptr, len) => exports.idx_query_node(handleId, ptr, len));
+        if (ok !== 1) throw wrapError("idx_query_node");
+        const out = readOut();
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        const count = view.getUint32(0, true);
+        const ids: number[] = [];
+        for (let i = 0; i < count; i++) ids.push(view.getUint32(4 + i * 4, true));
+        return ids;
+      },
+      docTags(docId) {
+        ensureOpen();
+        if (docId < 0) return [];
+        const ok = exports.idx_doc_tags(handleId, docId >>> 0);
+        if (ok !== 1) throw wrapError("idx_doc_tags");
+        const out = readOut();
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        const count = view.getUint32(0, true);
+        const paths: string[] = [];
+        let pos = 4;
+        for (let i = 0; i < count; i++) {
+          const len = view.getUint16(pos, true);
+          pos += 2;
+          paths.push(utf8Decoder.decode(out.subarray(pos, pos + len)));
+          pos += len;
+        }
+        return paths;
+      },
+      queryFacet(query) {
+        ensureOpen();
+        const chunks: Uint8Array[] = [];
+        let total = encodeFacetQueryHeader(chunks, query);
+        const tail = new Uint8Array(8);
+        const tailView = new DataView(tail.buffer);
+        tailView.setUint32(0, Math.max(0, Math.floor(query.offset ?? 0)) >>> 0, true);
+        const lim =
+          query.limit === undefined || query.limit < 0
+            ? NO_ID
+            : Math.floor(query.limit) >>> 0;
+        tailView.setUint32(4, lim, true);
+        chunks.push(tail);
+        total += 8;
+
+        const payload = concatChunks(chunks, total);
+        const ok = withInput(payload, (ptr, len) => exports.idx_query_facet(handleId, ptr, len));
+        if (ok !== 1) throw wrapError("idx_query_facet");
+        const out = readOut();
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        const matchedTotal = view.getUint32(0, true);
+        const retCount = view.getUint32(4, true);
+        const docIds: number[] = [];
+        for (let i = 0; i < retCount; i++) docIds.push(view.getUint32(8 + i * 4, true));
+        return { total: matchedTotal, docIds };
+      },
+      facetCounts(baseQuery, candidates) {
+        ensureOpen();
+        const chunks: Uint8Array[] = [];
+        let total = encodeFacetQueryHeader(chunks, baseQuery);
+        total += encodeStringList(chunks, candidates);
+        const payload = concatChunks(chunks, total);
+        const ok = withInput(payload, (ptr, len) => exports.idx_facet_counts(handleId, ptr, len));
+        if (ok !== 1) throw wrapError("idx_facet_counts");
+        const out = readOut();
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        const count = view.getUint32(0, true);
+        const counts: number[] = [];
+        for (let i = 0; i < count; i++) counts.push(view.getUint32(4 + i * 4, true));
+        return counts;
+      },
+      exportSnapshot() {
+        ensureOpen();
+        const ok = exports.idx_export_snapshot(handleId);
+        if (ok !== 1) throw wrapError("idx_export_snapshot");
+        return readOut();
+      },
+    };
+  }
+
+  function extractSnapshotDocs(bytes: Uint8Array): string[] {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.byteLength < 20) throw new Error("QPTX snapshot truncated");
+    const docCount = view.getUint32(8, true);
+    let pos = 20;
+    const docs: string[] = [];
+    for (let i = 0; i < docCount; i++) {
+      const len = view.getUint32(pos, true);
+      pos += 4;
+      docs.push(utf8Decoder.decode(bytes.subarray(pos, pos + len)));
+      pos += len;
+    }
+    return docs;
+  }
+
+  return {
+    backend: "wasm",
+    create() {
+      const h = exports.idx_create() >>> 0;
+      if (h === 0) throw wrapError("idx_create");
+      return wrapHandle(h);
+    },
+    importSnapshot(bytes) {
+      const h = withInput(bytes, (ptr, len) => exports.idx_import_snapshot(ptr, len)) >>> 0;
+      if (h === 0) throw wrapError("idx_import_snapshot");
+      return wrapHandle(h, extractSnapshotDocs(bytes));
+    },
+  };
+}
+
+/**
+ * Browser-safe synchronous instantiation of the self-built `taxonomy_core.wasm` module from bytes.
+ * Verifies zero host imports, ABI v1, and QPTX format v1.
+ */
+export function instantiateTaxonomyWasmFromBytes(bytes: Uint8Array): TaxonomyBitmapEngine {
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const mod = new WebAssembly.Module(buf);
+  const imports = WebAssembly.Module.imports(mod);
+  if (imports.length !== 0) {
+    throw new Error(`taxonomy wasm must have 0 host imports, got ${imports.length}`);
+  }
+  const instance = new WebAssembly.Instance(mod, {});
+  const exports = instance.exports as unknown as Partial<TaxonomyWasmExports>;
+  for (const name of [
+    "memory",
+    "abi_version",
+    "format_version",
+    "alloc",
+    "dealloc",
+    "out_ptr",
+    "out_len",
+    "last_error_code",
+    "idx_create",
+    "idx_free",
+    "idx_export_snapshot",
+    "idx_import_snapshot",
+    "idx_ensure_paths",
+    "idx_bind_batch",
+    "idx_doc_id",
+    "idx_unbind",
+    "idx_count_node",
+    "idx_query_node",
+    "idx_doc_tags",
+    "idx_query_facet",
+    "idx_facet_counts",
+  ] as const) {
+    if (!(name in exports)) {
+      throw new Error(`taxonomy wasm missing export: ${name}`);
+    }
+  }
+  const abi = exports.abi_version!();
+  if (abi !== TAXONOMY_WASM_ABI_VERSION) {
+    throw new Error(`taxonomy wasm abi_version mismatch: ${abi}`);
+  }
+  const fmt = exports.format_version!();
+  if (fmt !== TAXONOMY_WASM_FORMAT_VERSION) {
+    throw new Error(`taxonomy wasm format_version mismatch: ${fmt}`);
+  }
+  return createWasmEngineFromExports(exports as TaxonomyWasmExports);
+}
+
+// ---------------------------------------------------------------------------
+// Unified Public Facade: RoaringTaxonomyIndex
+// ---------------------------------------------------------------------------
+
+export class RoaringTaxonomyIndex {
+  private readonly inner: TaxonomyBitmapEngineHandle;
+  private docHandles: string[];
+
+  private constructor(inner: TaxonomyBitmapEngineHandle) {
+    this.inner = inner;
+    this.docHandles = inner.getDocs();
+  }
+
+  get backend(): "ts" | "wasm" {
+    return this.inner.backend;
+  }
+
+  static create(options?: RoaringTaxonomyIndexOptions): RoaringTaxonomyIndex {
+    const engine = options?.engine ?? tsTaxonomyBitmapEngine;
+    return new RoaringTaxonomyIndex(engine.create());
+  }
+
+  static fromTrie(
+    trie: TaxonomyTrie,
+    options?: RoaringTaxonomyIndexOptions,
+  ): RoaringTaxonomyIndex {
+    const index = RoaringTaxonomyIndex.create(options);
+    const snapshot = trie.listPreorder();
+    if (snapshot.length > 0) {
+      index.inner.ensurePaths(snapshot.map((n) => n.path));
+    }
+    const bindings: Array<{ handle: string; path: string }> = [];
+    for (const [resourceId, paths] of trie.resourcePaths.entries()) {
+      for (const path of paths) {
+        bindings.push({ handle: resourceId, path });
+      }
+    }
+    if (bindings.length > 0) {
+      index.inner.bindBatch(bindings);
+      index.docHandles = index.inner.getDocs();
+    }
+    return index;
+  }
+
+  static fromPersonalData(
+    input: BuildPersonalDataTrieInput,
+    options?: RoaringTaxonomyIndexOptions,
+  ): RoaringTaxonomyIndex {
+    const trie = buildPersonalDataTrie(input);
+    return RoaringTaxonomyIndex.fromTrie(trie, options);
+  }
+
+  static importSnapshot(
+    bytes: Uint8Array,
+    options?: RoaringTaxonomyIndexOptions,
+  ): RoaringTaxonomyIndex {
+    const engine = options?.engine ?? tsTaxonomyBitmapEngine;
+    return new RoaringTaxonomyIndex(engine.importSnapshot(bytes));
+  }
+
+  /** Free underlying WASM arena slot (safe no-op on TS backend). */
+  dispose(): void {
+    this.inner.free();
+  }
+
+  ensurePath(path: string): void {
+    if (splitTagPath(path).length === 0) return;
+    this.inner.ensurePaths([path]);
+  }
+
+  bindBatch(bindings: ReadonlyArray<{ handle: string; path: string }>): number {
+    const added = this.inner.bindBatch(bindings);
+    this.docHandles = this.inner.getDocs();
+    return added;
+  }
+
+  addResource(handle: string, path: string): boolean {
+    if (!handle || splitRoaringPath(path).length === 0) return false;
+    const added = this.inner.bindBatch([{ handle, path }]);
+    if (added > 0) {
+      this.docHandles = this.inner.getDocs();
+      return true;
+    }
+    return false;
+  }
+
+  removeResource(handle: string, path: string): boolean {
+    const docId = this.inner.getDocId(handle);
+    if (docId < 0) return false;
+    return this.inner.unbindByDocId(docId, path);
+  }
+
+  countNode(path: string): number {
+    return this.inner.countNode(path);
+  }
+
+  queryNode(path: string): string[] {
+    const ids = this.inner.queryNode(path);
+    return ids.map((id) => this.docHandles[id]!);
+  }
+
+  listResourceTags(handle: string): string[] {
+    const docId = this.inner.getDocId(handle);
+    if (docId < 0) return [];
+    return this.inner.docTags(docId);
+  }
+
+  queryFacet(query: FacetQuery): FacetQueryResult {
+    const res = this.inner.queryFacet(query);
+    const handles = res.docIds.map((id) => this.docHandles[id]!);
+    return { total: res.total, handles };
+  }
+
+  computeFacetCounts(
+    baseQuery: FacetQuery,
+    candidatePaths: ReadonlyArray<string>,
+  ): Record<string, number> {
+    const counts = this.inner.facetCounts(baseQuery, candidatePaths);
+    const out: Record<string, number> = {};
+    for (let i = 0; i < candidatePaths.length; i++) {
+      out[candidatePaths[i]!] = counts[i]!;
+    }
+    return out;
+  }
+
+  exportSnapshot(): Uint8Array {
+    return this.inner.exportSnapshot();
+  }
+}

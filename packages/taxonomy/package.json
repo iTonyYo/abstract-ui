@@ -1,0 +1,31 @@
+{
+  "name": "@qipao/taxonomy",
+  "version": "0.1.0",
+  "description": "Hierarchical tag Trie and Roaring Bitmap index with dual TS/WASM backends and browser/node loaders",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "dependencies": {
+    "@qipao/markdown": "workspace:*"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./node": {
+      "types": "./src/node.ts",
+      "default": "./src/node.ts"
+    },
+    "./wasm/taxonomy_core.wasm": "./wasm/taxonomy_core.wasm",
+    "./wasm/taxonomy_core.wasm.sha256": "./wasm/taxonomy_core.wasm.sha256"
+  },
+  "files": [
+    "src",
+    "wasm",
+    "package.json"
+  ]
+}
