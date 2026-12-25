@@ -132,9 +132,21 @@ export function NoteInspector({
   const stats = useMemo(() => computeNoteStats(markdown), [markdown]);
   const outline = useMemo(() => extractNoteOutline(markdown), [markdown]);
 
+  const activeIndex = tab === 'stats' ? 0 : tab === 'outline' ? 1 : 2;
+
   return (
     <div className="qe-inspector" data-qe-inspector="">
-      <div className="qe-inspector-tabs" role="tablist" aria-label="笔记信息视图">
+      <div
+        className="qe-inspector-tabs"
+        role="tablist"
+        aria-label="笔记信息视图"
+        data-active-index={activeIndex}
+      >
+        <span
+          className="qe-inspector-tab-thumb"
+          style={{ transform: `translateX(${activeIndex * 100}%)` }}
+          aria-hidden="true"
+        />
         <button
           type="button"
           role="tab"
@@ -148,7 +160,6 @@ export function NoteInspector({
             <path d="M5 17v-5M9.5 17V7M14.5 17v-7M19 17v-3" />
           </svg>
         </button>
-        <span className="qe-inspector-tab-sep" aria-hidden="true" />
         <button
           type="button"
           role="tab"
@@ -165,7 +176,6 @@ export function NoteInspector({
             <path d="M9 7h10M9 12h10M9 17h10" />
           </svg>
         </button>
-        <span className="qe-inspector-tab-sep" aria-hidden="true" />
         <button
           type="button"
           role="tab"
