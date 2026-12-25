@@ -1,0 +1,4733 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+import {
+  applyLink,
+  applyWikiLink,
+  buildBearAttachmentLine,
+  computeHeadingFoldRanges,
+  insertFootnote,
+  insertHorizontalRule,
+  isRawPhotoUrl,
+  isSafeLiveUrl,
+  parseBearAttachmentLine,
+  parseBearImageLine,
+  parseFootnoteDefLine,
+  parseInlineLiveTokens,
+  parseMarkdownDocument,
+  parseTodoLine,
+  replaceBlockRaw,
+  serializeMarkdownDocument,
+  setHeadingLevel,
+  splitBlock,
+  toggleBold,
+  toggleBulletList,
+  toggleHeading,
+  toggleHighlight,
+  toggleInlineCode,
+  toggleItalic,
+  toggleOrderedList,
+  toggleQuote,
+  toggleStrikethrough,
+  toggleTodoLineInBlock,
+  toggleTodoList,
+  toggleUnderline,
+  tokenizeCodeLine,
+  wrapCodeBlock,
+  type HeadingLevel,
+  type LiveInlineNode,
+  type MarkdownEditState,
+} from '@qipao/markdown';
+import {
+  ActiveLiveBlock,
+  extractClipboardImageFiles,
+  scrollToHeadingSlug,
+} from './ActiveLiveBlock.tsx';
+import { HeadingLevelBadge, HeadingLevelMenu } from './HeadingLevelBadge.tsx';
+import {
+  ImageBlock,
+  rememberImageMeta,
+  resolveCachedImageMeta,
+  seedImageMetaCache,
+  type ImageDimMap,
+} from './ImageBlock.tsx';
+import {
+  buildProgressiveImageUrls,
+  buildSizedSvgPlaceholder,
+  hasPrefetchedImage,
+  markPrefetchedImage,
+  SMART_LAZY_IMAGE_THRESHOLD,
+  startBackgroundImagePrefetch,
+  subscribeImagePrefetched,
+  type ImageMediaMetaMap,
+} from './image-prefetch.ts';
+import { extractMarkdownImages } from './ImageGalleryCarousel.tsx';
+import { AttachmentBlock } from './AttachmentBlock.tsx';
+import { isVideoMediaUrl } from './VideoBlock.tsx';
+import { TableBlockEditor } from './TableBlockEditor.tsx';
+import { WhiteboardBlock, isWhiteboardCodeBlock, type WhiteboardViewMode } from './WhiteboardBlock.tsx';
+import type { ImageExportMetadata } from './whiteboard-export.ts';
+import {
+  DEFAULT_EDITOR_LABELS,
+  type AnnotationAnchorRect,
+  type AnnotationDraft,
+  type AnnotationSelector,
+  type EditorAnnotation,
+  type EditorLabels,
+  type EditorMode,
+  type WikiLinkSuggestion,
+} from './types.ts';
+
+export type MarkdownFormatCommand =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'highlight'
+  | 'code'
+  | 'link'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'quote'
+  | 'list'
+  | 'ol'
+  | 'todo'
+  | 'codeBlock'
+  | 'hr'
+  | 'wikilink'
+  | 'footnote';
+
+export interface MarkdownEditorHandle {
+  insertSnippet: (snippet: string, kind?: 'block' | 'inline', atBlockIndex?: number | null) => void;
+  insertImageFiles: (files: File[]) => Promise<void>;
+  applyFormat: (cmd: MarkdownFormatCommand) => void;
+  focusBlock: (target: 'start' | 'title' | 'end') => void;
+  focusAtPoint?: (clientX: number, clientY: number) => void;
+  commitActive: () => void;
+  undo: () => boolean;
+  redo: () => boolean;
+  getTextarea: () => HTMLTextAreaElement | null;
+}
+
+export interface MarkdownEditorProps {
+  value: string;
+  onChange: (nextValue: string) => void;
+  mode?: EditorMode;
+  readOnly?: boolean;
+  colorScheme?: 'dark' | 'light';
+  className?: string;
+  placeholder?: string;
+  labels?: EditorLabels;
+  wikiSuggestions?: ReadonlyArray<WikiLinkSuggestion>;
+  /** Optional predicate to degrade unresolved out-of-scope [[wikilinks]] to soft plain text. */
+  isWikiLinkResolved?: (target: string) => boolean;
+  onWikiLinkClick?: (
+    target: string,
+    meta?: { inPopup?: boolean; anchor?: Element | null },
+  ) => void;
+  onTagClick?: (tagPath: string) => void;
+  /** Called when user pastes, drops, or picks image/video/attachment files; returns uploaded URL to embed. */
+  onUploadImage?: (
+    file: File,
+  ) => Promise<{ url: string; alt?: string; fileName?: string; mimeType?: string } | null>;
+  /** Optional imperative handle for host toolbars, drag-and-drop cards, and focus control. */
+  editorRef?: React.RefObject<MarkdownEditorHandle | null>;
+  /** Called when the active editor block or source textarea finishes editing / blurs. */
+  onFlush?: () => void;
+  /** Optional external drag-over hook (return true when host handles the drag payload). */
+  onDragOverExternal?: (ev: React.DragEvent<HTMLDivElement>) => boolean;
+  /** Optional external drop hook (return true when host consumed the drop payload). */
+  onDropExternal?: (ev: React.DragEvent<HTMLDivElement>, insertAtBlockIndex: number | null) => boolean;
+  /** Optional external drag-leave hook. */
+  onDragLeaveExternal?: () => void;
+  /** Structured fragment/image/composite annotations associated with the current document. */
+  annotations?: ReadonlyArray<EditorAnnotation>;
+  /** Called when user triggers tagging on selected text, image, or composite multi-block range. */
+  onRequestTagSelection?: (draft: AnnotationDraft, anchorRect: AnnotationAnchorRect) => void;
+  /** Called when user clicks an existing annotation indicator (e.g. image tag badge). */
+  onAnnotationClick?: (annotation: EditorAnnotation, anchorRect: AnnotationAnchorRect) => void;
+  /** Scroll to and briefly flash the given annotation inside this document (change `nonce` to re-trigger). */
+  focusedAnnotation?: { annotation: EditorAnnotation; nonce: number } | null;
+  /** Keep the given draft's text range visibly highlighted (e.g. while tag-selection PieceWindow holds input focus). */
+  activeTagDraft?: AnnotationDraft | null;
+  /** Whether clicking inside inline style tokens reveals raw Markdown syntax markers (default: false). */
+  revealHighlightSyntax?: boolean;
+  /** Optional editor content width override in px (clamped 480..1600) or `'full'` for edge-to-edge measure. */
+  measureWidth?: number | 'full' | null;
+  /** Optional default metadata embedded when exporting whiteboard blocks as images. */
+  exportMetaDefaults?: ImageExportMetadata;
+  /** Optional stable document key for persisting per-user whiteboard view modes (`note` / `editor` / `fullscreen`). */
+  whiteboardDocId?: string;
+  /** Optional per-whiteboard persisted view modes keyed by `${whiteboardDocId}:wb:${ordinal}`. */
+  whiteboardModeMap?: Readonly<Record<string, WhiteboardViewMode>>;
+  /** Called whenever a whiteboard view mode changes so host can sync locally + remotely. */
+  onWhiteboardModeChange?: (wbKey: string, mode: WhiteboardViewMode) => void;
+  /** Called when the user clicks the gallery button on any image (receives its gallery index in reading order). */
+  onOpenGallery?: (info: { src: string; alt: string; blockIndex: number; galleryIndex: number }) => void;
+  /** Optional server-known natural image dimensions (`url -> [width, height]`) for zero-CLS SSR placeholders. */
+  imageDims?: ImageDimMap;
+  /** Optional server-supplied progressive derivative metadata (AVIF -> WebP -> JPG/PNG + lossless original). */
+  imageMediaMeta?: ImageMediaMetaMap;
+}
+
+type InlineFormatCommand = 'bold' | 'italic' | 'underline' | 'strike' | 'highlight';
+type BearHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red';
+
+const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
+  color: BearHighlightColor;
+  emoji: string;
+  label: string;
+  dot: string;
+}> = [
+  { color: 'yellow', emoji: '', label: '黄色高亮', dot: '#facc15' },
+  { color: 'green', emoji: '🟢', label: '绿色高亮', dot: '#4ade80' },
+  { color: 'blue', emoji: '🔵', label: '蓝色高亮', dot: '#60a5fa' },
+  { color: 'purple', emoji: '🟣', label: '紫色高亮', dot: '#c084fc' },
+  { color: 'red', emoji: '🔴', label: '红色高亮', dot: '#f87171' },
+];
+
+const BEAR_HIGHLIGHT_EMOJI_MAP: Record<BearHighlightColor, string> = {
+  yellow: '',
+  green: '🟢',
+  blue: '🔵',
+  purple: '🟣',
+  red: '🔴',
+};
+
+const BEAR_HIGHLIGHT_DOT_MAP: Record<BearHighlightColor, string> = {
+  yellow: '#facc15',
+  green: '#4ade80',
+  blue: '#60a5fa',
+  purple: '#c084fc',
+  red: '#f87171',
+};
+
+interface DocUndoCursor {
+  activeIndex: number | null;
+  selStart: number;
+  selEnd: number;
+  virtualEmptyIndex: number | null;
+}
+
+interface DocUndoFrame extends DocUndoCursor {
+  value: string;
+  ts: number;
+  kind: 'typing' | 'boundary';
+}
+
+const DOC_UNDO_MAX = 200;
+const DOC_UNDO_COALESCE_MS = 450;
+
+function countExtraBlankLines(sep: string): number {
+  const nlCount = sep.match(/\n/g)?.length ?? 0;
+  return Math.max(0, nlCount - 2);
+}
+
+function resolveUndoRedoShortcut(ev: KeyboardEvent): 'undo' | 'redo' | null {
+  if (ev.altKey) return null;
+  const k = ev.key.toLowerCase();
+  const code = ev.code;
+  if ((ev.metaKey || ev.ctrlKey) && (k === 'z' || code === 'KeyZ')) {
+    return ev.shiftKey ? 'redo' : 'undo';
+  }
+  if (!ev.metaKey && ev.ctrlKey && !ev.shiftKey && (k === 'y' || code === 'KeyY')) {
+    return 'redo';
+  }
+  return null;
+}
+
+function applyFormatCommandToState(
+  state: MarkdownEditState,
+  cmd: MarkdownFormatCommand,
+): MarkdownEditState {
+  switch (cmd) {
+    case 'bold':
+      return toggleBold(state);
+    case 'italic':
+      return toggleItalic(state);
+    case 'underline':
+      return toggleUnderline(state);
+    case 'strike':
+      return toggleStrikethrough(state);
+    case 'highlight':
+      return toggleHighlight(state);
+    case 'code':
+      return toggleInlineCode(state);
+    case 'link':
+      return applyLink(state);
+    case 'h1':
+      return toggleHeading(state, 1);
+    case 'h2':
+      return toggleHeading(state, 2);
+    case 'h3':
+      return toggleHeading(state, 3);
+    case 'quote':
+      return toggleQuote(state);
+    case 'list':
+      return toggleBulletList(state);
+    case 'ol':
+      return toggleOrderedList(state);
+    case 'todo':
+      return toggleTodoList(state);
+    case 'codeBlock':
+      return wrapCodeBlock(state);
+    case 'hr':
+      return insertHorizontalRule(state);
+    case 'wikilink':
+      return applyWikiLink(state);
+    case 'footnote':
+      return insertFootnote(state, '1');
+  }
+}
+
+function applyInlineFormatCommand(
+  state: MarkdownEditState,
+  cmd: InlineFormatCommand,
+): MarkdownEditState {
+  switch (cmd) {
+    case 'bold':
+      return toggleBold(state);
+    case 'italic':
+      return toggleItalic(state);
+    case 'underline':
+      return toggleUnderline(state);
+    case 'strike':
+      return toggleStrikethrough(state);
+    case 'highlight':
+      return toggleHighlight(state);
+  }
+}
+
+function resolveInlineShortcut(ev: KeyboardEvent | React.KeyboardEvent): InlineFormatCommand | null {
+  if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return null;
+  const k = ev.key.toLowerCase();
+  const code = ev.code;
+  if ((k === 'm' || code === 'KeyM') && ev.shiftKey) return 'highlight';
+  if ((k === 'u' || code === 'KeyU') && ev.shiftKey) return 'strike';
+  if ((k === 'u' || code === 'KeyU') && !ev.shiftKey) return 'underline';
+  if ((k === 'b' || code === 'KeyB') && !ev.shiftKey) return 'bold';
+  if ((k === 'i' || code === 'KeyI') && !ev.shiftKey) return 'italic';
+  return null;
+}
+
+function InlineSmartImage({
+  src,
+  alt,
+  width,
+  imageDims,
+  deferOffscreen,
+  rs,
+  re,
+  onClick,
+}: {
+  src: string;
+  alt: string;
+  width?: number;
+  imageDims?: ImageDimMap;
+  deferOffscreen: boolean;
+  rs: number;
+  re: number;
+  onClick?: (ev: React.MouseEvent<HTMLImageElement>) => void;
+}) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [activatedSrc, setActivatedSrc] = useState<string | null>(() =>
+    !deferOffscreen || hasPrefetchedImage(src) ? src : null,
+  );
+  const shouldLoadSrc = !deferOffscreen || activatedSrc === src || hasPrefetchedImage(src);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!deferOffscreen || shouldLoadSrc) return;
+    const unsub = subscribeImagePrefetched(src, () => setActivatedSrc(src));
+    const el = imgRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setActivatedSrc(src);
+      return unsub;
+    }
+    const rect = el.getBoundingClientRect();
+    const vh = window.innerHeight || 900;
+    if (rect.bottom >= -900 && rect.top <= vh + 900) {
+      setActivatedSrc(src);
+      return unsub;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setActivatedSrc(src);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '900px 0px', threshold: 0.01 },
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      unsub();
+    };
+  }, [deferOffscreen, shouldLoadSrc, src]);
+
+  const inlineMeta = resolveCachedImageMeta(src, imageDims);
+  const inlineStyle: React.CSSProperties | undefined =
+    width || inlineMeta
+      ? {
+          ...(width
+            ? { width: `${width}px`, maxWidth: '100%' }
+            : inlineMeta
+              ? { width: `${inlineMeta.w}px`, maxWidth: '100%' }
+              : {}),
+          ...(inlineMeta ? { aspectRatio: `${inlineMeta.w} / ${inlineMeta.h}`, height: 'auto' } : {}),
+        }
+      : undefined;
+
+  return (
+    <img
+      ref={imgRef}
+      src={shouldLoadSrc ? src : buildSizedSvgPlaceholder(inlineMeta?.w, inlineMeta?.h)}
+      data-deferred-src={shouldLoadSrc ? undefined : src}
+      alt={alt}
+      width={inlineMeta?.w}
+      height={inlineMeta?.h}
+      className="qe-inline-image"
+      data-rs={rs}
+      data-re={re}
+      style={inlineStyle}
+      loading="lazy"
+      decoding={deferOffscreen ? 'async' : 'sync'}
+      onLoad={(ev) => {
+        if (!shouldLoadSrc) return;
+        const el = ev.currentTarget;
+        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+          rememberImageMeta(src, el.naturalWidth, el.naturalHeight);
+          markPrefetchedImage(src);
+        }
+      }}
+      onClick={onClick}
+    />
+  );
+}
+
+function renderSafeInlineNodes(
+  raw: string,
+  nodes: LiveInlineNode[],
+  handlers: {
+    onWikiLinkClick?: (
+      target: string,
+      meta?: { inPopup?: boolean; anchor?: Element | null },
+    ) => void;
+    isWikiLinkResolved?: (target: string) => boolean;
+    onTagClick?: (tagPath: string) => void;
+    onFootnoteJump?: (id: string) => void;
+    onInlineImageClick?: (src: string, alt: string) => void;
+    imageDims?: ImageDimMap;
+    deferOffscreen?: boolean;
+  },
+  keyPrefix = 'n',
+  baseOffset = 0,
+): React.ReactNode[] {
+  return nodes.map((node, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (node.type) {
+      case 'text':
+      case 'unclosed':
+        return (
+          <span key={key} data-rs={baseOffset + node.start} data-re={baseOffset + node.end}>
+            {raw.slice(node.start, node.end)}
+          </span>
+        );
+      case 'escape':
+        return (
+          <span key={key} data-rs={baseOffset + node.charStart} data-re={baseOffset + node.charEnd}>
+            {raw.slice(node.charStart, node.charEnd)}
+          </span>
+        );
+      case 'comment':
+        return null;
+      case 'hashtag':
+        return (
+          <span
+            key={key}
+            className="qe-hashtag"
+            data-rs={baseOffset + node.start}
+            data-re={baseOffset + node.end}
+            role="button"
+            tabIndex={0}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              handlers.onTagClick?.(node.path);
+            }}
+          >
+            {raw.slice(node.start, node.end)}
+          </span>
+        );
+      case 'code':
+        return (
+          <code key={key} data-rs={baseOffset + node.innerStart} data-re={baseOffset + node.innerEnd}>
+            {raw.slice(node.innerStart, node.innerEnd)}
+          </code>
+        );
+      case 'strong':
+        return (
+          <strong key={key}>
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </strong>
+        );
+      case 'em':
+        return (
+          <em key={key}>
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </em>
+        );
+      case 'u':
+        return (
+          <u key={key}>
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </u>
+        );
+      case 'del':
+        return (
+          <del key={key}>
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </del>
+        );
+      case 'mark':
+        return (
+          <mark
+            key={key}
+            data-highlight-color={node.color}
+          >
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </mark>
+        );
+      case 'link': {
+        if (node.href.startsWith('#')) {
+          return (
+            <a
+              key={key}
+              href={node.href}
+              className="qe-anchor-link"
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                scrollToHeadingSlug(ev.currentTarget, node.href);
+              }}
+            >
+              {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+            </a>
+          );
+        }
+        if (node.href.startsWith('/?doc=') && handlers.onWikiLinkClick) {
+          const docId = node.href.slice('/?doc='.length).split('&')[0]?.trim();
+          if (docId) {
+            return (
+              <a
+                key={key}
+                href={node.href}
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  handlers.onWikiLinkClick?.(`id:${decodeURIComponent(docId)}`, {
+                    inPopup: ev.metaKey || ev.ctrlKey,
+                    anchor: ev.currentTarget,
+                  });
+                }}
+              >
+                {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+              </a>
+            );
+          }
+        }
+        return (
+          <a
+            key={key}
+            href={node.href}
+            rel="noopener noreferrer nofollow"
+            target="_blank"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </a>
+        );
+      }
+      case 'wikilink': {
+        const resolved = handlers.isWikiLinkResolved
+          ? handlers.isWikiLinkResolved(node.target)
+          : true;
+        if (!resolved) {
+          return (
+            <span
+              key={key}
+              className="qe-wikilink-unresolved"
+              data-rs={baseOffset + node.start}
+              data-re={baseOffset + node.end}
+            >
+              {node.alias}
+            </span>
+          );
+        }
+        return (
+          <span
+            key={key}
+            className="qe-wikilink"
+            data-rs={baseOffset + node.start}
+            data-re={baseOffset + node.end}
+            role="link"
+            tabIndex={0}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              handlers.onWikiLinkClick?.(node.target, {
+                inPopup: ev.metaKey || ev.ctrlKey,
+                anchor: ev.currentTarget,
+              });
+            }}
+          >
+            {node.alias}
+          </span>
+        );
+      }
+      case 'footnoteRef':
+        return (
+          <button
+            key={key}
+            type="button"
+            className="qe-footnote-ref"
+            data-rs={baseOffset + node.start}
+            data-re={baseOffset + node.end}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              handlers.onFootnoteJump?.(node.id);
+            }}
+          >
+            [{node.id}]
+          </button>
+        );
+      case 'imageRef':
+        if (isSafeLiveUrl(node.src)) {
+          return (
+            <InlineSmartImage
+              key={key}
+              src={node.src}
+              alt={node.alt}
+              width={node.width}
+              imageDims={handlers.imageDims}
+              deferOffscreen={Boolean(handlers.deferOffscreen)}
+              rs={baseOffset + node.start}
+              re={baseOffset + node.end}
+              onClick={
+                handlers.onInlineImageClick
+                  ? (ev) => {
+                      ev.stopPropagation();
+                      handlers.onInlineImageClick?.(node.src, node.alt);
+                    }
+                  : undefined
+              }
+            />
+          );
+        }
+        return (
+          <span key={key} data-rs={baseOffset + node.start} data-re={baseOffset + node.end}>
+            {node.alt || node.src}
+          </span>
+        );
+    }
+  });
+}
+
+function CodeBlockView({
+  raw,
+  labels,
+  onClick,
+}: {
+  raw: string;
+  labels: EditorLabels;
+  onClick: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const lines = raw.split('\n');
+  const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/.exec(lines[0] ?? '');
+  const isFenced = Boolean(fenceMatch);
+  const lang = fenceMatch?.[2] ?? '';
+  const bodyLines = isFenced
+    ? lines.slice(
+        1,
+        lines.length > 1 && /^\s{0,3}(?:`{3,}|~{3,})\s*$/.test(lines[lines.length - 1]!)
+          ? lines.length - 1
+          : lines.length,
+      )
+    : lines.map((l) => l.replace(/^(?: {4}|\t)/, ''));
+  const codeText = bodyLines.join('\n');
+
+  const handleCopy = (ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    void navigator.clipboard?.writeText(codeText);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  return (
+    <div className="qe-code-wrap" onClick={onClick}>
+      <div className="qe-code-header">
+        <span>{lang || 'text'}</span>
+        <button type="button" className="qe-code-copy" onClick={handleCopy}>
+          {copied ? labels.copiedCode : labels.copyCode}
+        </button>
+      </div>
+      <pre className="qe-code-pre">
+        <code>
+          {bodyLines.map((line, li) => (
+            <div key={li}>
+              {tokenizeCodeLine(line, lang).map((tok, ti) =>
+                tok.kind === 'plain' ? (
+                  <span key={ti}>{tok.text}</span>
+                ) : (
+                  <span key={ti} className={`qe-tok-${tok.kind}`}>
+                    {tok.text}
+                  </span>
+                ),
+              )}
+              {line.length === 0 ? '\u00A0' : null}
+            </div>
+          ))}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+const INLINE_NODE_TO_CMD: Partial<Record<LiveInlineNode['type'], InlineFormatCommand>> = {
+  strong: 'bold',
+  em: 'italic',
+  u: 'underline',
+  del: 'strike',
+  mark: 'highlight',
+};
+
+const INLINE_CMD_MARKER: Record<InlineFormatCommand, string> = {
+  bold: '**',
+  italic: '*',
+  underline: '~',
+  strike: '~~',
+  highlight: '==',
+};
+
+export function MarkdownEditor({
+  value,
+  onChange,
+  mode = 'live',
+  readOnly = false,
+  colorScheme,
+  className,
+  placeholder,
+  labels = DEFAULT_EDITOR_LABELS,
+  wikiSuggestions = [],
+  isWikiLinkResolved,
+  onWikiLinkClick,
+  onTagClick,
+  onUploadImage,
+  editorRef: hostEditorRef,
+  onFlush,
+  onDragOverExternal,
+  onDropExternal,
+  onDragLeaveExternal,
+  annotations,
+  onRequestTagSelection,
+  onAnnotationClick,
+  focusedAnnotation,
+  activeTagDraft = null,
+  revealHighlightSyntax = false,
+  measureWidth = null,
+  exportMetaDefaults,
+  whiteboardDocId,
+  whiteboardModeMap,
+  onWhiteboardModeChange,
+  onOpenGallery,
+  imageDims,
+  imageMediaMeta,
+}: MarkdownEditorProps) {
+  useIsomorphicLayoutEffect(() => {
+    if (imageDims) seedImageMetaCache(imageDims);
+  }, [imageDims]);
+  const measureStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (measureWidth === 'full') {
+      return { '--qe-measure': '100%' } as React.CSSProperties;
+    }
+    if (typeof measureWidth === 'number' && Number.isFinite(measureWidth)) {
+      const clamped = Math.max(480, Math.min(1600, Math.round(measureWidth)));
+      return { '--qe-measure': `${clamped}px` } as React.CSSProperties;
+    }
+    return undefined;
+  }, [measureWidth]);
+  const effectivePlaceholder = placeholder ?? labels.placeholder;
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const doc = useMemo(() => parseMarkdownDocument(value), [value]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [dragOverImage, setDragOverImage] = useState(false);
+  const dragDepthRef = useRef(0);
+  const clearDragImage = useCallback(() => {
+    dragDepthRef.current = 0;
+    setDragOverImage(false);
+    onDragLeaveExternal?.();
+  }, [onDragLeaveExternal]);
+  const isFileDragEvent = (ev: React.DragEvent<HTMLDivElement>) =>
+    Array.from(ev.dataTransfer?.types ?? []).includes('Files');
+  const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const latestValueRef = useRef(value);
+  useIsomorphicLayoutEffect(() => {
+    latestValueRef.current = value;
+  }, [value]);
+  const [activeBlock, setActiveBlock] = useState<{ index: number; raw: string } | null>(null);
+  const [virtualEmptyIndex, setVirtualEmptyIndex] = useState<number | null>(null);
+  const [virtualEmptySlot, setVirtualEmptySlot] = useState<number | null>(null);
+  const [activeSel, setActiveSel] = useState<{
+    start: number;
+    end: number;
+    affinity?: 'upstream' | 'downstream';
+  }>({
+    start: 0,
+    end: 0,
+  });
+  const [syncRev, setSyncRev] = useState(0);
+  const undoStackRef = useRef<{ stack: DocUndoFrame[]; cursor: number }>({
+    stack: [
+      {
+        value,
+        activeIndex: null,
+        selStart: 0,
+        selEnd: 0,
+        virtualEmptyIndex: null,
+        ts: 0,
+        kind: 'boundary',
+      },
+    ],
+    cursor: 0,
+  });
+  const [foldedHeadings, setFoldedHeadings] = useState<Set<number>>(() => new Set());
+  const [headingMenu, setHeadingMenu] = useState<{
+    index: number;
+    anchor: HTMLButtonElement;
+  } | null>(null);
+  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
+  const [selectionFab, setSelectionFab] = useState<{
+    top: number;
+    left: number;
+    below: boolean;
+    rect: AnnotationAnchorRect;
+    text: string;
+    draft: AnnotationDraft | null;
+    activeFormats: Record<InlineFormatCommand, boolean>;
+    activeHighlightColor: BearHighlightColor | null;
+  } | null>(null);
+  const [highlightPaletteOpen, setHighlightPaletteOpen] = useState(false);
+  const [selectionCopied, setSelectionCopied] = useState(false);
+  const pendingRestoreSelRef = useRef<{
+    anchorBlock: number;
+    anchorOffset: number;
+    focusBlock: number;
+    focusOffset: number;
+  } | null>(null);
+  const activeDragRef = useRef<{
+    blockIndex: number;
+    anchorOffset: number;
+    crossed: boolean;
+  } | null>(null);
+  const isPointerDraggingRef = useRef(false);
+  const [flashBlockIndices, setFlashBlockIndices] = useState<Set<number>>(() => new Set());
+  const lastFlashNonceRef = useRef<number | null>(null);
+
+  // Block-aware active index alignment across remote CRDT updates (zero ref reads during render).
+  const activeIndex = useMemo(() => {
+    if (virtualEmptyIndex !== null) return null;
+    if (activeBlock === null) return null;
+    if (doc.blocks.length === 0) return activeBlock.index === 0 ? 0 : null;
+    if (doc.blocks[activeBlock.index]?.raw === activeBlock.raw) return activeBlock.index;
+    for (let delta = 1; delta < doc.blocks.length; delta += 1) {
+      const back = activeBlock.index - delta;
+      if (back >= 0 && doc.blocks[back]?.raw === activeBlock.raw) return back;
+      const fwd = activeBlock.index + delta;
+      if (fwd < doc.blocks.length && doc.blocks[fwd]?.raw === activeBlock.raw) return fwd;
+    }
+    return Math.min(activeBlock.index, doc.blocks.length - 1);
+  }, [doc.blocks, activeBlock, virtualEmptyIndex]);
+
+  const setActiveIndexAt = useCallback(
+    (index: number | null, raw = '') => {
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveBlock(index === null ? null : { index, raw });
+    },
+    [],
+  );
+
+  const foldRanges = useMemo(() => computeHeadingFoldRanges(doc.blocks), [doc.blocks]);
+  const foldRangeByHeading = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const r of foldRanges) m.set(r.headingIndex, r.endIndex);
+    return m;
+  }, [foldRanges]);
+
+  const hiddenIndices = useMemo(() => {
+    const hidden = new Set<number>();
+    for (const hi of foldedHeadings) {
+      const end = foldRangeByHeading.get(hi);
+      if (end === undefined) continue;
+      for (let idx = hi + 1; idx <= end; idx += 1) hidden.add(idx);
+    }
+    return hidden;
+  }, [foldedHeadings, foldRangeByHeading]);
+
+  const allImageWidths = useMemo(() => {
+    const widths: number[] = [];
+    for (const b of doc.blocks) {
+      if (b.kind === 'image') {
+        const w = parseBearImageLine(b.raw)?.width;
+        if (w) widths.push(w);
+      }
+    }
+    return widths;
+  }, [doc.blocks]);
+
+  const emitLocalChange = useCallback(
+    (
+      nextValue: string,
+      kind: 'typing' | 'boundary',
+      afterCursor: DocUndoCursor,
+      beforeCursor?: Partial<DocUndoCursor>,
+    ) => {
+      if (readOnly) return;
+      const prevValue = latestValueRef.current;
+      const now = Date.now();
+      const hist = undoStackRef.current;
+      if (nextValue !== prevValue) {
+        const cur = hist.stack[hist.cursor];
+        // If remote CRDT edits changed the doc since our last snapshot, anchor a fresh baseline first.
+        if (!cur || cur.value !== prevValue) {
+          hist.stack = hist.stack.slice(0, hist.cursor + 1);
+          hist.stack.push({
+            value: prevValue,
+            activeIndex: beforeCursor?.activeIndex ?? null,
+            selStart: beforeCursor?.selStart ?? 0,
+            selEnd: beforeCursor?.selEnd ?? 0,
+            virtualEmptyIndex: beforeCursor?.virtualEmptyIndex ?? null,
+            ts: now,
+            kind: 'boundary',
+          });
+          hist.cursor = hist.stack.length - 1;
+        } else if (beforeCursor && cur.activeIndex === null && beforeCursor.activeIndex !== undefined) {
+          hist.stack[hist.cursor] = {
+            ...cur,
+            activeIndex: beforeCursor.activeIndex,
+            selStart: beforeCursor.selStart ?? cur.selStart,
+            selEnd: beforeCursor.selEnd ?? cur.selEnd,
+            virtualEmptyIndex: beforeCursor.virtualEmptyIndex ?? cur.virtualEmptyIndex,
+          };
+        }
+
+        if (hist.cursor < hist.stack.length - 1) {
+          hist.stack = hist.stack.slice(0, hist.cursor + 1);
+        }
+        const top = hist.stack[hist.cursor]!;
+        const canCoalesce =
+          kind === 'typing' &&
+          top.kind === 'typing' &&
+          hist.cursor > 0 &&
+          now - top.ts <= DOC_UNDO_COALESCE_MS &&
+          top.activeIndex === afterCursor.activeIndex &&
+          top.virtualEmptyIndex === afterCursor.virtualEmptyIndex &&
+          afterCursor.selStart === afterCursor.selEnd &&
+          top.selStart === top.selEnd &&
+          ((nextValue.length > top.value.length &&
+            afterCursor.selStart === top.selStart + (nextValue.length - top.value.length)) ||
+            (nextValue.length < top.value.length &&
+              afterCursor.selStart === top.selStart - (top.value.length - nextValue.length)));
+
+        const frame: DocUndoFrame = {
+          value: nextValue,
+          activeIndex: afterCursor.activeIndex,
+          selStart: afterCursor.selStart,
+          selEnd: afterCursor.selEnd,
+          virtualEmptyIndex: afterCursor.virtualEmptyIndex,
+          ts: now,
+          kind,
+        };
+        if (canCoalesce) {
+          hist.stack[hist.cursor] = frame;
+        } else {
+          hist.stack.push(frame);
+          if (hist.stack.length > DOC_UNDO_MAX) {
+            hist.stack = hist.stack.slice(hist.stack.length - DOC_UNDO_MAX);
+          }
+          hist.cursor = hist.stack.length - 1;
+        }
+      }
+      latestValueRef.current = nextValue;
+      onChange(nextValue);
+    },
+    [onChange, readOnly],
+  );
+
+  const restoreHistoryFrame = useCallback(
+    (frame: DocUndoFrame) => {
+      latestValueRef.current = frame.value;
+      onChange(frame.value);
+      if (mode === 'source') {
+        window.requestAnimationFrame(() => {
+          const ta = sourceTextareaRef.current;
+          if (!ta) return;
+          ta.focus({ preventScroll: true });
+          const s = Math.max(0, Math.min(frame.selStart, frame.value.length));
+          const e = Math.max(s, Math.min(frame.selEnd, frame.value.length));
+          ta.setSelectionRange(s, e);
+        });
+        return;
+      }
+      const nextDoc = parseMarkdownDocument(frame.value);
+      setVirtualEmptyIndex(frame.virtualEmptyIndex);
+      setVirtualEmptySlot(null);
+      if (frame.virtualEmptyIndex !== null) {
+        setActiveSel({ start: 0, end: 0 });
+        setActiveBlock({ index: frame.virtualEmptyIndex, raw: '' });
+      } else if (frame.activeIndex !== null && nextDoc.blocks[frame.activeIndex]) {
+        const targetRaw = nextDoc.blocks[frame.activeIndex]!.raw;
+        const s = Math.max(0, Math.min(frame.selStart, targetRaw.length));
+        const e = Math.max(s, Math.min(frame.selEnd, targetRaw.length));
+        setActiveSel({ start: s, end: e });
+        setActiveBlock({ index: frame.activeIndex, raw: targetRaw });
+      } else if (frame.activeIndex === 0 && nextDoc.blocks.length === 0) {
+        setActiveSel({ start: 0, end: 0 });
+        setActiveBlock({ index: 0, raw: '' });
+      } else {
+        setActiveBlock(null);
+      }
+      setSyncRev((r) => r + 1);
+    },
+    [mode, onChange],
+  );
+
+  const handleUndo = useCallback((): boolean => {
+    if (readOnly) return false;
+    const hist = undoStackRef.current;
+    if (hist.cursor <= 0) return false;
+    hist.cursor -= 1;
+    const frame = hist.stack[hist.cursor]!;
+    restoreHistoryFrame(frame);
+    return true;
+  }, [readOnly, restoreHistoryFrame]);
+
+  const handleRedo = useCallback((): boolean => {
+    if (readOnly) return false;
+    const hist = undoStackRef.current;
+    if (hist.cursor >= hist.stack.length - 1) return false;
+    hist.cursor += 1;
+    const frame = hist.stack[hist.cursor]!;
+    restoreHistoryFrame(frame);
+    return true;
+  }, [readOnly, restoreHistoryFrame]);
+
+  const commitVirtualBlock = useCallback(
+    (insertAt: number, nextRaw: string, selStart: number, selEnd: number, undoKind: 'typing' | 'boundary' = 'boundary') => {
+      if (nextRaw.length === 0) return;
+      const clampedAt = Math.max(0, Math.min(insertAt, doc.blocks.length));
+      const isTail = clampedAt === doc.blocks.length;
+      const extraCount =
+        clampedAt === 0
+          ? 0
+          : isTail
+            ? countExtraBlankLines(doc.tail)
+            : countExtraBlankLines(doc.blocks[clampedAt]!.before);
+      const replacingSlot =
+        extraCount > 0 && virtualEmptySlot !== null
+          ? Math.max(0, Math.min(virtualEmptySlot, extraCount - 1))
+          : null;
+      const afterExtras = replacingSlot === null ? 0 : extraCount - 1 - replacingSlot;
+      const newBefore =
+        clampedAt === 0
+          ? ''
+          : replacingSlot !== null
+            ? `\n\n${'\n'.repeat(replacingSlot)}`
+            : isTail
+              ? doc.tail.length >= 2
+                ? doc.tail
+                : '\n\n'
+              : doc.blocks[clampedAt]!.before.length >= 2
+                ? doc.blocks[clampedAt]!.before
+                : '\n\n';
+      const newBlock = {
+        kind: 'paragraph' as const,
+        raw: nextRaw,
+        before: newBefore,
+      };
+      const nextBlocks = [
+        ...doc.blocks.slice(0, clampedAt),
+        newBlock,
+        ...doc.blocks.slice(clampedAt).map((b, i) =>
+          i === 0 ? { ...b, before: `\n\n${'\n'.repeat(afterExtras)}` } : b,
+        ),
+      ];
+      const nextTail = isTail
+        ? afterExtras > 0
+          ? `\n\n${'\n'.repeat(afterExtras)}`
+          : ''
+        : doc.tail;
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveSel({ start: selStart, end: selEnd });
+      setActiveBlock({ index: clampedAt, raw: nextRaw });
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: nextTail }),
+        undoKind,
+        { activeIndex: clampedAt, selStart, selEnd, virtualEmptyIndex: null },
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+      );
+    },
+    [doc, emitLocalChange, virtualEmptySlot],
+  );
+
+  const renderVirtualEmptyRow = (insertAt: number) => (
+    <div
+      key={`b-${insertAt}`}
+      className="qe-block-row"
+      data-kind="paragraph"
+      data-md-virtual-empty=""
+    >
+      <ActiveLiveBlock
+        raw=""
+        initialSelStart={0}
+        initialSelEnd={0}
+        syncRev={syncRev}
+        revealHighlightSyntax={revealHighlightSyntax}
+        labels={labels}
+        placeholder={doc.blocks.length === 0 ? labels.placeholder : ''}
+        onChange={(nextRaw, s, e, undoKind) => commitVirtualBlock(insertAt, nextRaw, s, e, undoKind)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onSplitBlock={(left, right) => {
+          if (left.length > 0) {
+            commitVirtualBlock(insertAt, left, left.length, left.length, 'boundary');
+            if (right.length === 0) {
+              setVirtualEmptyIndex(insertAt + 1);
+              setVirtualEmptySlot(null);
+              setActiveSel({ start: 0, end: 0 });
+              setActiveBlock({ index: insertAt + 1, raw: '' });
+            }
+            return;
+          }
+          // Pressing Enter on a blank line appends another lossless blank line right here.
+          if (insertAt === doc.blocks.length) {
+            const nextTail = doc.tail.length >= 2 ? `${doc.tail}\n` : '\n\n\n';
+            setVirtualEmptyIndex(insertAt);
+            setVirtualEmptySlot((s) => (s === null ? null : s + 1));
+            setActiveSel({ start: 0, end: 0 });
+            setActiveBlock({ index: insertAt, raw: '' });
+            setSyncRev((r) => r + 1);
+            emitLocalChange(
+              serializeMarkdownDocument({ blocks: doc.blocks, tail: nextTail }),
+              'boundary',
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+            );
+          } else {
+            const nextBlocks = doc.blocks.map((b, i) =>
+              i === insertAt ? { ...b, before: `${b.before.length >= 2 ? b.before : '\n\n'}\n` } : b,
+            );
+            setVirtualEmptyIndex(insertAt);
+            setVirtualEmptySlot((s) => (s === null ? null : s + 1));
+            setActiveSel({ start: 0, end: 0 });
+            setActiveBlock({ index: insertAt, raw: '' });
+            setSyncRev((r) => r + 1);
+            emitLocalChange(
+              serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+              'boundary',
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+            );
+          }
+        }}
+        onMergeWithPrev={
+          insertAt > 0
+            ? () => {
+                // Step back one blank line at a time before jumping into the previous block.
+                if (insertAt === doc.blocks.length && countExtraBlankLines(doc.tail) > 0) {
+                  const nextTail = doc.tail.slice(0, -1);
+                  const extraAfter = countExtraBlankLines(nextTail);
+                  setVirtualEmptySlot((s) =>
+                    s === null ? null : extraAfter > 0 ? Math.max(0, s - 1) : null,
+                  );
+                  setSyncRev((r) => r + 1);
+                  emitLocalChange(
+                    serializeMarkdownDocument({ blocks: doc.blocks, tail: nextTail }),
+                    'boundary',
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                  );
+                  return;
+                }
+                if (insertAt < doc.blocks.length && countExtraBlankLines(doc.blocks[insertAt]!.before) > 0) {
+                  const nextBefore = doc.blocks[insertAt]!.before.slice(0, -1);
+                  const extraAfter = countExtraBlankLines(nextBefore);
+                  const nextBlocks = doc.blocks.map((b, i) =>
+                    i === insertAt ? { ...b, before: nextBefore } : b,
+                  );
+                  setVirtualEmptySlot((s) =>
+                    s === null ? null : extraAfter > 0 ? Math.max(0, s - 1) : null,
+                  );
+                  setSyncRev((r) => r + 1);
+                  emitLocalChange(
+                    serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                    'boundary',
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                  );
+                  return;
+                }
+                const prevIdx = Math.min(insertAt - 1, doc.blocks.length - 1);
+                const prevRaw = doc.blocks[prevIdx]?.raw ?? '';
+                if (insertAt === doc.blocks.length && doc.tail.length > 0) {
+                  emitLocalChange(
+                    serializeMarkdownDocument({ blocks: doc.blocks, tail: '' }),
+                    'boundary',
+                    { activeIndex: prevIdx, selStart: prevRaw.length, selEnd: prevRaw.length, virtualEmptyIndex: null },
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                  );
+                }
+                setActiveSel({ start: prevRaw.length, end: prevRaw.length });
+                setActiveIndexAt(prevIdx, prevRaw);
+              }
+            : undefined
+        }
+        onNavigateBlock={(dir) => {
+          if (dir === -1 && insertAt > 0) {
+            const prevIdx = Math.min(insertAt - 1, doc.blocks.length - 1);
+            setActiveSel({ start: 0, end: 0 });
+            setActiveIndexAt(prevIdx, doc.blocks[prevIdx]?.raw ?? '');
+          } else if (dir === 1 && insertAt < doc.blocks.length) {
+            setActiveSel({ start: 0, end: 0 });
+            setActiveIndexAt(insertAt, doc.blocks[insertAt]?.raw ?? '');
+          }
+        }}
+        onExit={() => setActiveIndexAt(null)}
+        onWikiQuery={setWikiQuery}
+      />
+    </div>
+  );
+
+  const commitBlock = useCallback(
+    (
+      index: number,
+      nextRaw: string,
+      undoKind: 'typing' | 'boundary' = 'boundary',
+      afterSel?: { start: number; end: number },
+      beforeSel?: { start: number; end: number },
+    ) => {
+      if (readOnly) return;
+      const nextDoc = replaceBlockRaw(doc, index, nextRaw);
+      const s = afterSel?.start ?? activeSel.start;
+      const e = afterSel?.end ?? activeSel.end;
+      emitLocalChange(
+        serializeMarkdownDocument(nextDoc),
+        undoKind,
+        { activeIndex: afterSel ? index : null, selStart: s, selEnd: e, virtualEmptyIndex: null },
+        beforeSel ? { activeIndex: index, selStart: beforeSel.start, selEnd: beforeSel.end, virtualEmptyIndex: null } : undefined,
+      );
+    },
+    [activeSel.end, activeSel.start, doc, emitLocalChange, readOnly],
+  );
+
+  // Immediately dismiss mutable edit state if permissions downgrade live (e.g. editor -> viewer).
+  const [prevReadOnly, setPrevReadOnly] = useState(readOnly);
+  if (prevReadOnly !== readOnly) {
+    setPrevReadOnly(readOnly);
+    if (readOnly) {
+      setHeadingMenu(null);
+      setActiveBlock(null);
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+    }
+  }
+
+  const handleFootnoteJump = useCallback((id: string) => {
+    const el = document.querySelector(`[data-md-footnote-def="${CSS.escape(id)}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
+  const toggleFold = (headingIdx: number) => {
+    setFoldedHeadings((prev) => {
+      const next = new Set(prev);
+      if (next.has(headingIdx)) next.delete(headingIdx);
+      else next.add(headingIdx);
+      return next;
+    });
+  };
+
+  const filteredWiki = useMemo(() => {
+    if (wikiQuery === null || wikiSuggestions.length === 0) return [];
+    const q = wikiQuery.trim().toLowerCase();
+    return wikiSuggestions
+      .filter((s) => !q || s.title.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [wikiQuery, wikiSuggestions]);
+
+  const handleInsertImageFiles = useCallback(
+    async (
+      files: File[],
+      placement?: { blockIndex: number; splitStart?: number; splitEnd?: number },
+    ) => {
+      if (readOnly || !onUploadImage || files.length === 0) return;
+      setUploadingCount((c) => c + files.length);
+      const imageLines: string[] = [];
+      try {
+        for (const file of files) {
+          try {
+            const uploaded = await onUploadImage(file);
+            if (uploaded?.url) {
+              const displayFileName = uploaded.fileName || file.name || '附件';
+              const mime = (uploaded.mimeType || file.type || '').toLowerCase();
+              const isInlineVisual =
+                (mime === 'image/png' ||
+                  mime === 'image/jpeg' ||
+                  mime === 'image/gif' ||
+                  mime === 'image/webp' ||
+                  /\.(?:png|jpe?g|gif|webp)$/i.test(uploaded.url)) &&
+                !isRawPhotoUrl(uploaded.url);
+              const isVideo = mime.startsWith('video/') || isVideoMediaUrl(uploaded.url);
+              if (isInlineVisual || isVideo) {
+                const safeAlt = (uploaded.alt ?? displayFileName.replace(/\.[^.]+$/, '') ?? '')
+                  .replace(/[[\]\r\n]/g, '')
+                  .slice(0, 80);
+                imageLines.push(`![${safeAlt}](${uploaded.url})`);
+              } else {
+                const isPdf = mime === 'application/pdf' || /\.pdf(?:[?#]|$)/i.test(uploaded.url);
+                imageLines.push(buildBearAttachmentLine(displayFileName, uploaded.url, isPdf ? { preview: true } : undefined));
+              }
+            }
+          } catch {
+            // Host handler surfaces error feedback
+          } finally {
+            setUploadingCount((c) => Math.max(0, c - 1));
+          }
+        }
+      } catch {
+        setUploadingCount(0);
+      }
+      if (imageLines.length === 0) return;
+
+      const curValue = latestValueRef.current;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        const start = ta?.selectionStart ?? curValue.length;
+        const end = ta?.selectionEnd ?? curValue.length;
+        const snippet = `\n\n${imageLines.join('\n\n')}\n\n`;
+        const nextVal = (curValue.slice(0, start) + snippet + curValue.slice(end)).replace(/\n{3,}/g, '\n\n');
+        emitLocalChange(nextVal, 'boundary', { activeIndex: null, selStart: start + snippet.length, selEnd: start + snippet.length, virtualEmptyIndex: null });
+        return;
+      }
+
+      const curDoc = parseMarkdownDocument(curValue);
+      const imgBlocks = imageLines.map((line) => ({
+        kind: 'image' as const,
+        raw: line,
+        before: '\n\n',
+      }));
+      if (
+        placement &&
+        placement.blockIndex >= 0 &&
+        placement.blockIndex < curDoc.blocks.length
+      ) {
+        const target = curDoc.blocks[placement.blockIndex]!;
+        const s = placement.splitStart ?? target.raw.length;
+        const e = placement.splitEnd ?? s;
+        const left = target.raw.slice(0, s);
+        const right = target.raw.slice(e);
+        const beforeBlocks = curDoc.blocks.slice(0, placement.blockIndex);
+        const afterBlocks = curDoc.blocks.slice(placement.blockIndex + 1);
+        const middle = [
+          ...(left.length > 0 ? [{ ...target, raw: left }] : []),
+          ...imgBlocks.map((b, i) => ({
+            ...b,
+            before: beforeBlocks.length === 0 && left.length === 0 && i === 0 ? '' : '\n\n',
+          })),
+          ...(right.length > 0
+            ? [{ kind: 'paragraph' as const, raw: right, before: '\n\n' }]
+            : []),
+        ];
+        const nextBlocks = [...beforeBlocks, ...middle, ...afterBlocks];
+        setVirtualEmptyIndex(null);
+        setActiveIndexAt(null);
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      const nextBlocks = [
+        ...curDoc.blocks,
+        ...imgBlocks.map((b, i) => ({
+          ...b,
+          before: curDoc.blocks.length === 0 && i === 0 ? '' : '\n\n',
+        })),
+      ];
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveIndexAt(null);
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: '' }),
+        'boundary',
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+      );
+    },
+    [emitLocalChange, mode, onUploadImage, readOnly, setActiveIndexAt],
+  );
+
+  const galleryImages = useMemo(() => extractMarkdownImages(value), [value]);
+  const smartLazyImages = galleryImages.length >= SMART_LAZY_IMAGE_THRESHOLD;
+  const prefetchUrlKey = useMemo(
+    () => Array.from(new Set(galleryImages.map((g) => g.src))).join('\0'),
+    [galleryImages],
+  );
+  const galleryIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    galleryImages.forEach((item, idx) => map.set(item.key, idx));
+    return map;
+  }, [galleryImages]);
+
+  // Silently warm offscreen images in the background after window.load, closest to viewport first.
+  useEffect(() => {
+    if (!prefetchUrlKey) return;
+    const baseUrls = prefetchUrlKey.split('\0').filter(Boolean);
+    const displayToBase = new Map<string, string>();
+    const targetUrls = baseUrls.map((u) => {
+      const target = buildProgressiveImageUrls(u, imageMediaMeta?.[u], 1600).preferredPrefetchSrc;
+      displayToBase.set(target, u);
+      return target;
+    });
+    return startBackgroundImagePrefetch(targetUrls, {
+      concurrency: 2,
+      onDimensions: (targetUrl, w, h) => {
+        const base = displayToBase.get(targetUrl) ?? targetUrl;
+        rememberImageMeta(base, w, h);
+        markPrefetchedImage(base);
+      },
+      orderUrls: (pending) => {
+        const root = editorRef.current;
+        if (!root) return pending;
+        const centerY = (window.innerHeight || 900) * 0.5;
+        const distMap = new Map<string, number>();
+        const els = root.querySelectorAll<HTMLElement>(
+          '[data-md-image] img, img[data-deferred-src]',
+        );
+        for (const el of els) {
+          const u = el.getAttribute('data-deferred-src') || el.getAttribute('src') || '';
+          if (!u) continue;
+          const base = displayToBase.get(u) ?? u;
+          if (distMap.has(base)) continue;
+          const r = el.getBoundingClientRect();
+          const midY = (r.top + r.bottom) * 0.5;
+          distMap.set(base, Math.abs(midY - centerY));
+        }
+        return [...pending].sort((a, b) => {
+          const ba = displayToBase.get(a) ?? a;
+          const bb = displayToBase.get(b) ?? b;
+          return (distMap.get(ba) ?? Infinity) - (distMap.get(bb) ?? Infinity);
+        });
+      },
+    });
+  }, [imageMediaMeta, prefetchUrlKey]);
+
+  const inlineHandlers = {
+    onWikiLinkClick,
+    isWikiLinkResolved,
+    onTagClick,
+    onFootnoteJump: handleFootnoteJump,
+    imageDims,
+    deferOffscreen: smartLazyImages,
+    onInlineImageClick: onOpenGallery
+      ? (src: string, alt: string) => {
+          const hitIdx = galleryImages.findIndex((item) => item.src === src);
+          onOpenGallery({
+            src,
+            alt,
+            blockIndex: hitIdx >= 0 ? galleryImages[hitIdx]!.blockIndex : 0,
+            galleryIndex: Math.max(0, hitIdx),
+          });
+        }
+      : undefined,
+  };
+
+  const hasActiveTextSelection = () => {
+    if (typeof window === 'undefined') return false;
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+  };
+
+  // Resolve a DOM selection endpoint inside ANY rendered or active block back to `(blockIndex, rawOffset)`.
+  const resolveBlockSelectionPoint = useCallback(
+    (node: Node, offset: number): { index: number; offset: number } | null => {
+      const root = editorRef.current;
+      if (!root) return null;
+      const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+      const row = el?.closest<HTMLElement>('[data-block-index], [data-active-block-index]');
+      if (!row || !root.contains(row)) return null;
+      const idxAttr =
+        row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
+      if (idxAttr === null) return null;
+      const index = Number(idxAttr);
+      const block = doc.blocks[index];
+      if (!Number.isInteger(index) || !block) return null;
+
+      // Prefer exact raw UTF-16 offsets stamped onto rendered inline leaves (`data-rs` / `data-re`).
+      const resolveLeafSpan = (leafEl: HTMLElement | null): { start: number; end: number } | null => {
+        const rs = leafEl?.getAttribute('data-rs');
+        const re = leafEl?.getAttribute('data-re');
+        if (rs !== null && rs !== undefined && re !== null && re !== undefined) {
+          return { start: Number(rs), end: Number(re) };
+        }
+        return null;
+      };
+      const parentEl =
+        node.nodeType === Node.TEXT_NODE
+          ? node.parentElement
+          : (node as HTMLElement);
+      const directSpan = resolveLeafSpan(parentEl?.closest<HTMLElement>('[data-rs][data-re]') ?? null);
+      if (node.nodeType === Node.TEXT_NODE && directSpan) {
+        const textLen = node.textContent?.length ?? 0;
+        const clamped = Math.max(0, Math.min(offset, textLen));
+        return {
+          index,
+          offset: Math.max(0, Math.min(block.raw.length, directSpan.start + clamped)),
+        };
+      }
+
+      const contentEl =
+        row.querySelector<HTMLElement>('.qe-block-rendered') ??
+        row.querySelector<HTMLElement>('.qe-code-pre code') ??
+        row;
+      const leaves = contentEl.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+      if (leaves.length > 0) {
+        const pt = document.createRange();
+        try {
+          pt.setStart(node, offset);
+          pt.collapse(true);
+          let lastRaw = 0;
+          for (const leaf of leaves) {
+            const textNode = leaf.firstChild;
+            if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+            const span = resolveLeafSpan(leaf);
+            if (!span) continue;
+            const cmpStart = pt.comparePoint(textNode, 0);
+            if (cmpStart === 1) {
+              return { index, offset: Math.min(block.raw.length, lastRaw) };
+            }
+            const len = textNode.textContent?.length ?? 0;
+            const cmpEnd = pt.comparePoint(textNode, len);
+            if (cmpEnd === -1) {
+              lastRaw = Math.max(lastRaw, span.end);
+              continue;
+            }
+            return {
+              index,
+              offset: Math.min(block.raw.length, cmpStart === 0 ? span.start : span.end),
+            };
+          }
+          return { index, offset: Math.min(block.raw.length, lastRaw) };
+        } catch {
+          // Fall through to plain offset measurement
+        }
+      }
+
+      let visOffset = 0;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(contentEl);
+        range.setEnd(node, offset);
+        visOffset = range.toString().length;
+      } catch {
+        visOffset = 0;
+      }
+
+      if (block.kind === 'heading') {
+        const prefixLen = /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0;
+        return { index, offset: Math.min(block.raw.length, prefixLen + visOffset) };
+      }
+      if (block.kind === 'quote') {
+        const prefixLen = /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0;
+        return { index, offset: Math.min(block.raw.length, prefixLen + visOffset) };
+      }
+      return { index, offset: Math.max(0, Math.min(block.raw.length, visOffset)) };
+    },
+    [doc.blocks],
+  );
+
+  // Resolve exact visual-line caret offset inside a block (handles left margin -> line start,
+  // right margin -> line end even on multi-line lists/quotes/wrapped paragraphs, and middle click).
+  const resolveBlockOffsetAtClientPoint = useCallback(
+    (
+      row: HTMLElement,
+      block: { kind: string; raw: string },
+      index: number,
+      clientX: number,
+      clientY: number,
+    ): { offset: number; affinity?: 'upstream' | 'downstream' } => {
+      if (typeof document === 'undefined' || (clientX === 0 && clientY === 0)) {
+        return { offset: block.raw.length };
+      }
+      const contentEl = row.matches('.qe-block-rendered')
+        ? row
+        : row.querySelector<HTMLElement>('.qe-block-rendered') ?? row;
+      const minVisibleOffset =
+        block.kind === 'heading'
+          ? /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0
+          : block.kind === 'quote'
+            ? /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0
+            : 0;
+      const clampRaw = (v: number) => Math.max(minVisibleOffset, Math.min(block.raw.length, v));
+
+      const probeCaret = (x: number, y: number): { node: Node; offset: number } | null => {
+        const docAny = document as Document & {
+          caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null;
+          caretRangeFromPoint?: (px: number, py: number) => Range | null;
+        };
+        if (typeof docAny.caretPositionFromPoint === 'function') {
+          const pos = docAny.caretPositionFromPoint(x, y);
+          if (pos?.offsetNode) return { node: pos.offsetNode, offset: pos.offset };
+        }
+        if (typeof docAny.caretRangeFromPoint === 'function') {
+          const r = docAny.caretRangeFromPoint(x, y);
+          if (r?.startContainer) return { node: r.startContainer, offset: r.startOffset };
+        }
+        return null;
+      };
+
+      const leaves = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-rs][data-re]'));
+      interface VisualSeg {
+        rs: number;
+        re: number;
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        dist: number;
+        textNode: Node | null;
+        wrapped: boolean;
+      }
+      const segs: VisualSeg[] = [];
+      for (const leaf of leaves) {
+        const rsAttr = leaf.getAttribute('data-rs');
+        const reAttr = leaf.getAttribute('data-re');
+        if (rsAttr === null || reAttr === null) continue;
+        const rs = Number(rsAttr);
+        const re = Number(reAttr);
+        const textNode = leaf.firstChild;
+        let lineRects: DOMRect[] = [];
+        if (textNode && textNode.nodeType === Node.TEXT_NODE && (textNode.textContent?.length ?? 0) > 0) {
+          try {
+            const tr = document.createRange();
+            tr.selectNodeContents(textNode);
+            lineRects = Array.from(tr.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+          } catch {
+            lineRects = [];
+          }
+        }
+        if (lineRects.length === 0) {
+          const lr = leaf.getBoundingClientRect();
+          if (lr.width > 0 || lr.height > 0) lineRects = [lr];
+        }
+        const isWrapped = lineRects.length > 1;
+        for (const lr of lineRects) {
+          const inBand = clientY >= lr.top - 3 && clientY <= lr.bottom + 3;
+          const dist = inBand ? 0 : Math.min(Math.abs(clientY - lr.top), Math.abs(clientY - lr.bottom));
+          segs.push({
+            rs,
+            re,
+            left: lr.left,
+            right: lr.right,
+            top: lr.top,
+            bottom: lr.bottom,
+            dist,
+            textNode,
+            wrapped: isWrapped,
+          });
+        }
+      }
+
+      if (segs.length > 0) {
+        let minDist = Infinity;
+        for (const s of segs) {
+          if (s.dist < minDist) minDist = s.dist;
+        }
+        const band = segs.filter((s) => Math.abs(s.dist - minDist) <= 2);
+        let leftmost = band[0]!;
+        let rightmost = band[0]!;
+        for (const s of band) {
+          if (s.left < leftmost.left) leftmost = s;
+          if (s.right > rightmost.right) rightmost = s;
+        }
+
+        const resolveWrappedEdge = (seg: VisualSeg, edge: 'start' | 'end'): number => {
+          const tn = seg.textNode;
+          if (!seg.wrapped || !tn || tn.nodeType !== Node.TEXT_NODE) {
+            return edge === 'start' ? seg.rs : seg.re;
+          }
+          const len = tn.textContent?.length ?? 0;
+          if (len === 0) return edge === 'start' ? seg.rs : seg.re;
+          const charOnBand = (ci: number): boolean => {
+            try {
+              const cr = document.createRange();
+              cr.setStart(tn, ci);
+              cr.setEnd(tn, ci + 1);
+              const r = cr.getBoundingClientRect();
+              return r.bottom >= seg.top - 2 && r.top <= seg.bottom + 2 && (r.width > 0 || r.height > 0);
+            } catch {
+              return false;
+            }
+          };
+          if (edge === 'start') {
+            for (let i = 0; i < len; i += 1) {
+              if (charOnBand(i)) return seg.rs + i;
+            }
+            return seg.rs;
+          }
+          for (let i = len - 1; i >= 0; i -= 1) {
+            if (charOnBand(i)) return seg.rs + i + 1;
+          }
+          return seg.re;
+        };
+
+        // Far-left margin click: snap cleanly to the start of THIS visual line.
+        if (clientX <= leftmost.left + 1) {
+          return { offset: clampRaw(resolveWrappedEdge(leftmost, 'start')) };
+        }
+        // Far-right margin click (Bear-style): snap cleanly to the END of THIS visual line.
+        if (clientX >= rightmost.right - 1) {
+          const endOffset = clampRaw(resolveWrappedEdge(rightmost, 'end'));
+          const hasLineBelow = segs.some((s) => s.top >= rightmost.bottom - 2);
+          const isSoftWrapLineEnd =
+            (rightmost.wrapped || hasLineBelow) &&
+            endOffset > 0 &&
+            endOffset < block.raw.length &&
+            block.raw[endOffset] !== '\n';
+          return {
+            offset: endOffset,
+            affinity: isSoftWrapLineEnd ? 'upstream' : undefined,
+          };
+        }
+      }
+
+      const rect = contentEl.getBoundingClientRect();
+      const probeY =
+        rect.height > 0 ? Math.max(rect.top + 1, Math.min(clientY, rect.bottom - 1)) : clientY;
+      let caret = probeCaret(clientX, clientY);
+      if (!caret || caret.node.nodeType !== Node.TEXT_NODE) {
+        if (rect.width > 0) {
+          const clampedX = Math.max(rect.left + 1, Math.min(clientX, rect.right - 1));
+          caret = probeCaret(clampedX, probeY) ?? caret;
+        }
+      }
+      if (caret) {
+        const resolved = resolveBlockSelectionPoint(caret.node, caret.offset);
+        if (resolved && resolved.index === index) {
+          return { offset: clampRaw(resolved.offset) };
+        }
+      }
+      if (rect.width > 0 && clientX <= rect.left + 4) return { offset: minVisibleOffset };
+      return { offset: block.raw.length };
+    },
+    [resolveBlockSelectionPoint],
+  );
+
+  // Support Backspace / Delete / Cut across multi-block rendered selections in one atomic edit.
+  const deleteRenderedSelection = useCallback((): boolean => {
+    if (readOnly || mode !== 'live') return false;
+    const root = editorRef.current;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;
+
+    const startEl =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.endContainer as HTMLElement)
+        : range.endContainer.parentElement;
+    // Single active contentEditable block already handles deletion natively.
+    if (
+      startEl?.closest('[data-md-block-active-input]') &&
+      endEl?.closest('[data-md-block-active-input]') &&
+      startEl.closest('[data-md-block-active-input]') === endEl.closest('[data-md-block-active-input]')
+    ) {
+      return false;
+    }
+
+    const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
+    const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
+    if (!p1 || !p2) return false;
+
+    const [start, end] =
+      p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+        ? [p1, p2]
+        : [p2, p1];
+
+    const left = doc.blocks[start.index]!.raw.slice(0, start.offset);
+    const right = doc.blocks[end.index]!.raw.slice(end.offset);
+    const merged = left + right;
+    const beforeBlocks = doc.blocks.slice(0, start.index);
+    const afterBlocks = doc.blocks.slice(end.index + 1);
+    const nextBlocks =
+      merged.length > 0
+        ? [
+            ...beforeBlocks,
+            { ...doc.blocks[start.index]!, raw: merged },
+            ...afterBlocks,
+          ]
+        : [
+            ...beforeBlocks,
+            ...afterBlocks.map((b, i) => (i === 0 && beforeBlocks.length === 0 ? { ...b, before: '' } : b)),
+          ];
+
+    sel.removeAllRanges();
+    setVirtualEmptyIndex(null);
+    setVirtualEmptySlot(null);
+    let nextCursor: DocUndoCursor = { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null };
+    if (merged.length > 0) {
+      setActiveSel({ start: left.length, end: left.length });
+      setActiveBlock({ index: start.index, raw: merged });
+      nextCursor = { activeIndex: start.index, selStart: left.length, selEnd: left.length, virtualEmptyIndex: null };
+    } else if (nextBlocks.length > 0) {
+      const targetIdx = Math.max(0, Math.min(start.index - 1, nextBlocks.length - 1));
+      const targetRaw = nextBlocks[targetIdx]!.raw;
+      setActiveSel({ start: targetRaw.length, end: targetRaw.length });
+      setActiveBlock({ index: targetIdx, raw: targetRaw });
+      nextCursor = { activeIndex: targetIdx, selStart: targetRaw.length, selEnd: targetRaw.length, virtualEmptyIndex: null };
+    } else {
+      setActiveSel({ start: 0, end: 0 });
+      setActiveBlock({ index: 0, raw: '' });
+      nextCursor = { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null };
+    }
+    emitLocalChange(
+      serializeMarkdownDocument({ blocks: nextBlocks, tail: nextBlocks.length === 0 ? '' : doc.tail }),
+      'boundary',
+      nextCursor,
+    );
+    return true;
+  }, [doc, emitLocalChange, mode, readOnly, resolveBlockSelectionPoint]);
+
+  // Locate a raw `(blockIndex, localRawOffset)` point in the live DOM (rendered or active block).
+  const locateDomPointInBlock = useCallback(
+    (
+      root: HTMLElement,
+      blockIndex: number,
+      localOffset: number,
+      preferStart = false,
+    ): { node: Node; offset: number } | null => {
+      const row = root.querySelector<HTMLElement>(
+        `[data-block-index="${blockIndex}"], [data-active-block-index="${blockIndex}"]`,
+      );
+      if (!row) return null;
+      const leaves = Array.from(row.querySelectorAll<HTMLElement>('[data-rs][data-re]'));
+      let best: { node: Node; offset: number; dist: number } | null = null;
+      let boundaryHit: { node: Node; offset: number } | null = null;
+      for (const leaf of leaves) {
+        const rsAttr = leaf.getAttribute('data-rs');
+        const reAttr = leaf.getAttribute('data-re');
+        if (rsAttr === null || reAttr === null) continue;
+        const rs = Number(rsAttr);
+        const re = Number(reAttr);
+        const textNode = leaf.firstChild;
+        if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+        const len = textNode.textContent?.length ?? 0;
+        if (localOffset >= rs && localOffset <= re) {
+          const hit = {
+            node: textNode,
+            offset: rs === re ? 0 : Math.max(0, Math.min(len, localOffset - rs)),
+          };
+          if (preferStart && localOffset === re && rs < re) {
+            boundaryHit = hit;
+            continue;
+          }
+          return hit;
+        }
+        const dist = Math.min(Math.abs(localOffset - rs), Math.abs(localOffset - re));
+        if (!best || dist < best.dist) {
+          best = { node: textNode, offset: localOffset < rs ? 0 : len, dist };
+        }
+      }
+      return boundaryHit ?? (best ? { node: best.node, offset: best.offset } : null);
+    },
+    [],
+  );
+
+  // Structural prefix length to keep outside inline wrapping (`## `, `> `, `- `, `- [ ] `, `1. `).
+  const getBlockContentStart = (block: { kind: string; raw: string }): number => {
+    if (block.kind === 'heading') return /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0;
+    if (block.kind === 'quote') return /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0;
+    if (block.kind === 'list') {
+      return /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(block.raw)?.[0].length ?? 0;
+    }
+    return 0;
+  };
+
+  const inspectBlockSliceFormats = useCallback(
+    (
+      block: { kind: string; raw: string },
+      rawS: number,
+      rawE: number,
+    ): {
+      hasText: boolean;
+      formats: Record<InlineFormatCommand, boolean>;
+      highlightColor: BearHighlightColor | null;
+      coveringSpans: Partial<Record<InlineFormatCommand, { start: number; end: number }>>;
+    } => {
+      const formats: Record<InlineFormatCommand, boolean> = {
+        bold: true,
+        italic: true,
+        underline: true,
+        strike: true,
+        highlight: true,
+      };
+      let highlightColor: BearHighlightColor | null = null;
+      let mixedHighlightColor = false;
+      const coveringSpans: Partial<Record<InlineFormatCommand, { start: number; end: number }>> = {};
+      const prefixLen = getBlockContentStart(block);
+      const localS = Math.max(0, rawS - prefixLen);
+      const localE = Math.max(0, rawE - prefixLen);
+      if (localE <= localS) {
+        return {
+          hasText: false,
+          formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
+          highlightColor: null,
+          coveringSpans,
+        };
+      }
+      const body = block.raw.slice(prefixLen);
+      const nodes = parseInlineLiveTokens(body);
+      let hasText = false;
+      const mixedNode = new Set<InlineFormatCommand>();
+
+      const visit = (
+        list: LiveInlineNode[],
+        activeNodes: Partial<Record<InlineFormatCommand, { start: number; end: number; openLen: number; closeLen: number; color?: BearHighlightColor }>>,
+      ) => {
+        for (const node of list) {
+          const cmd = INLINE_NODE_TO_CMD[node.type];
+          if (cmd && 'children' in node && 'openLen' in node && 'closeLen' in node) {
+            const hlColor: BearHighlightColor | undefined =
+              node.type === 'mark' ? (node.color ?? 'yellow') : undefined;
+            visit(node.children, {
+              ...activeNodes,
+              [cmd]: {
+                start: node.start,
+                end: node.end,
+                openLen: node.openLen,
+                closeLen: node.closeLen,
+                ...(hlColor ? { color: hlColor } : {}),
+              },
+            });
+            continue;
+          }
+          if (node.type === 'link') {
+            visit(node.children, activeNodes);
+            continue;
+          }
+          if (node.type === 'comment' || node.type === 'imageRef') continue;
+          const spanStart = node.type === 'escape' ? node.charStart : node.type === 'code' ? node.innerStart : node.start;
+          const spanEnd = node.type === 'escape' ? node.charEnd : node.type === 'code' ? node.innerEnd : node.end;
+          if (spanEnd <= localS || spanStart >= localE) continue;
+          hasText = true;
+          for (const key of ['bold', 'italic', 'underline', 'strike', 'highlight'] as InlineFormatCommand[]) {
+            const cov = activeNodes[key];
+            if (!cov) {
+              formats[key] = false;
+              continue;
+            }
+            if (key === 'highlight' && cov.color) {
+              if (highlightColor === null) highlightColor = cov.color;
+              else if (highlightColor !== cov.color) mixedHighlightColor = true;
+            }
+            const covContentStart = cov.start + cov.openLen;
+            const covContentEnd = cov.end - cov.closeLen;
+            const fullyCovered = localS <= covContentStart && localE >= covContentEnd;
+            const absSpan = { start: prefixLen + cov.start, end: prefixLen + cov.end };
+            const existing = coveringSpans[key];
+            if (!fullyCovered) {
+              mixedNode.add(key);
+            } else if (!existing) {
+              coveringSpans[key] = absSpan;
+            } else if (existing.start !== absSpan.start || existing.end !== absSpan.end) {
+              mixedNode.add(key);
+            }
+          }
+        }
+      };
+
+      visit(nodes, {});
+      for (const key of mixedNode) delete coveringSpans[key];
+      if (!hasText) {
+        return {
+          hasText: false,
+          formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
+          highlightColor: null,
+          coveringSpans: {},
+        };
+      }
+      return {
+        hasText,
+        formats,
+        highlightColor: formats.highlight && !mixedHighlightColor ? highlightColor : null,
+        coveringSpans,
+      };
+    },
+    [],
+  );
+
+  const detectSelectionHighlightColor = useCallback(
+    (start: { index: number; offset: number }, end: { index: number; offset: number }): BearHighlightColor | null => {
+      let color: BearHighlightColor | null = null;
+      let anyText = false;
+      for (let idx = start.index; idx <= end.index; idx += 1) {
+        const b = doc.blocks[idx];
+        if (!b || b.kind === 'code' || b.kind === 'image' || b.kind === 'hr' || b.kind === 'comment' || b.kind === 'table') {
+          continue;
+        }
+        const prefixLen = getBlockContentStart(b);
+        const rawS = idx === start.index ? Math.max(prefixLen, start.offset) : prefixLen;
+        const rawE = idx === end.index ? Math.min(b.raw.length, end.offset) : b.raw.length;
+        const info = inspectBlockSliceFormats(b, rawS, rawE);
+        if (!info.hasText) continue;
+        anyText = true;
+        if (!info.formats.highlight || !info.highlightColor) return null;
+        if (color === null) color = info.highlightColor;
+        else if (color !== info.highlightColor) return null;
+      }
+      return anyText ? color : null;
+    },
+    [doc.blocks, inspectBlockSliceFormats],
+  );
+
+  const detectSelectionActiveFormats = useCallback(
+    (start: { index: number; offset: number }, end: { index: number; offset: number }): Record<InlineFormatCommand, boolean> => {
+      const result: Record<InlineFormatCommand, boolean> = {
+        bold: true,
+        italic: true,
+        underline: true,
+        strike: true,
+        highlight: true,
+      };
+      let anyText = false;
+      for (let idx = start.index; idx <= end.index; idx += 1) {
+        const b = doc.blocks[idx];
+        if (!b || b.kind === 'code' || b.kind === 'image' || b.kind === 'hr' || b.kind === 'comment' || b.kind === 'table') {
+          continue;
+        }
+        const prefixLen = getBlockContentStart(b);
+        const rawS = idx === start.index ? Math.max(prefixLen, start.offset) : prefixLen;
+        const rawE = idx === end.index ? Math.min(b.raw.length, end.offset) : b.raw.length;
+        const info = inspectBlockSliceFormats(b, rawS, rawE);
+        if (!info.hasText) continue;
+        anyText = true;
+        for (const cmd of ['bold', 'italic', 'underline', 'strike', 'highlight'] as InlineFormatCommand[]) {
+          if (!info.formats[cmd]) result[cmd] = false;
+        }
+      }
+      if (!anyText) {
+        return { bold: false, italic: false, underline: false, strike: false, highlight: false };
+      }
+      return result;
+    },
+    [doc.blocks, inspectBlockSliceFormats],
+  );
+
+  // AST-exact inline wrap/unwrap that strips conflicting inner markers of the same command
+  // so wrapping partially formatted text (e.g. `**气泡文床**是一个...`) never emits broken `****`.
+  const applyAstInlineFormatToBlock = useCallback(
+    (
+      block: { kind: string; raw: string },
+      rawS: number,
+      rawE: number,
+      cmd: InlineFormatCommand,
+      intent: 'wrap' | 'unwrap',
+      highlightColor?: BearHighlightColor,
+    ): { value: string; selectionStart: number; selectionEnd: number } => {
+      const marker = INLINE_CMD_MARKER[cmd];
+      const replaceHighlightColor = cmd === 'highlight' && highlightColor !== undefined && intent === 'wrap';
+      const prefixLen = getBlockContentStart(block);
+      const localS = Math.max(0, Math.min(block.raw.length - prefixLen, rawS - prefixLen));
+      const localE = Math.max(localS, Math.min(block.raw.length - prefixLen, rawE - prefixLen));
+      if (localE <= localS) {
+        return { value: block.raw, selectionStart: rawS, selectionEnd: rawE };
+      }
+      const body = block.raw.slice(prefixLen);
+      const nodes = parseInlineLiveTokens(body);
+      const removals: Array<[number, number]> = [];
+      let openAlreadyActive = false;
+      let closeAlreadyActive = false;
+
+      const collect = (list: LiveInlineNode[]) => {
+        for (const node of list) {
+          const nodeCmd = INLINE_NODE_TO_CMD[node.type];
+          if (nodeCmd && 'children' in node && 'openLen' in node && 'closeLen' in node) {
+            if (nodeCmd === cmd) {
+              const contentStart = node.start + node.openLen;
+              const contentEnd = node.end - node.closeLen;
+              if (intent === 'unwrap' || replaceHighlightColor) {
+                if (node.end > localS && node.start < localE) {
+                  removals.push([node.start, contentStart], [contentEnd, node.end]);
+                }
+              } else if (node.end > localS && node.start < localE) {
+                if (node.start < localS && localS < contentEnd) {
+                  openAlreadyActive = true;
+                }
+                if (contentStart < localE && localE < node.end) {
+                  closeAlreadyActive = true;
+                }
+                if (node.start >= localS && node.start < localE) {
+                  removals.push([node.start, contentStart]);
+                }
+                if (node.end > localS && node.end <= localE) {
+                  removals.push([contentEnd, node.end]);
+                }
+              }
+            }
+            collect(node.children);
+            continue;
+          }
+          if (node.type === 'link') {
+            collect(node.children);
+          }
+        }
+      };
+      collect(nodes);
+
+      // Sort & merge overlapping removal spans cleanly.
+      removals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const merged: Array<[number, number]> = [];
+      for (const span of removals) {
+        if (span[1] <= span[0]) continue;
+        const prev = merged[merged.length - 1];
+        if (prev && span[0] <= prev[1]) {
+          prev[1] = Math.max(prev[1], span[1]);
+        } else {
+          merged.push([span[0], span[1]]);
+        }
+      }
+
+      const mapPos = (pos: number): number => {
+        let shift = 0;
+        for (const [rs, re] of merged) {
+          if (pos <= rs) break;
+          if (pos >= re) shift += re - rs;
+          else {
+            shift += pos - rs;
+            break;
+          }
+        }
+        return pos - shift;
+      };
+
+      let cleanBody = '';
+      let cursor = 0;
+      for (const [rs, re] of merged) {
+        cleanBody += body.slice(cursor, rs);
+        cursor = re;
+      }
+      cleanBody += body.slice(cursor);
+
+      const mappedS = mapPos(localS);
+      const mappedE = mapPos(localE);
+      if (intent === 'unwrap') {
+        const nextVal = block.raw.slice(0, prefixLen) + cleanBody;
+        return {
+          value: nextVal,
+          selectionStart: prefixLen + mappedS,
+          selectionEnd: prefixLen + mappedE,
+        };
+      }
+
+      const openPrefix = openAlreadyActive
+        ? ''
+        : cmd === 'highlight' && highlightColor !== undefined
+          ? `${marker}${BEAR_HIGHLIGHT_EMOJI_MAP[highlightColor]}`
+          : marker;
+      const closeSuffix = closeAlreadyActive ? '' : marker;
+      const nextBody =
+        cleanBody.slice(0, mappedS) +
+        openPrefix +
+        cleanBody.slice(mappedS, mappedE) +
+        closeSuffix +
+        cleanBody.slice(mappedE);
+      return {
+        value: block.raw.slice(0, prefixLen) + nextBody,
+        selectionStart: prefixLen + mappedS + openPrefix.length,
+        selectionEnd: prefixLen + mappedE + openPrefix.length,
+      };
+    },
+    [],
+  );
+
+  // Support Bear 2 formatting (`⇧⌘M` highlight, 5-color Bear 2.3+ palette, `⌘B`, `⌘I`, `⌘U`, `⇧⌘U`)
+  // across single, active, multi-block, and mixed rendered+active selections while preserving selection & toolbar.
+  const applyInlineFormatToRenderedSelection = useCallback(
+    (cmd: InlineFormatCommand, highlightColor?: BearHighlightColor | null): boolean => {
+      if (readOnly || mode !== 'live') return false;
+      const root = editorRef.current;
+      const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+      if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;
+
+      const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
+      const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
+      if (!p1 || !p2) return false;
+
+      const [start, end] =
+        p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+          ? [p1, p2]
+          : [p2, p1];
+
+      const isSingleActive =
+        start.index === end.index &&
+        activeIndex === start.index &&
+        Boolean(
+          (range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement
+          )?.closest('[data-md-block-active-input]'),
+        );
+
+      if (isSingleActive && doc.blocks[start.index]) {
+        const curBlock = doc.blocks[start.index]!;
+        const prefixLen = getBlockContentStart(curBlock);
+        const s = Math.max(prefixLen, start.offset);
+        const e = Math.min(curBlock.raw.length, end.offset);
+        if (e <= s) return false;
+        const info = inspectBlockSliceFormats(curBlock, s, e);
+        const isExplicitHighlight = cmd === 'highlight' && highlightColor !== undefined;
+        const intent: 'wrap' | 'unwrap' = isExplicitHighlight
+          ? highlightColor === null || (info.formats.highlight && info.highlightColor === highlightColor)
+            ? 'unwrap'
+            : 'wrap'
+          : info.formats[cmd]
+            ? 'unwrap'
+            : 'wrap';
+        const next = applyAstInlineFormatToBlock(
+          curBlock,
+          s,
+          e,
+          cmd,
+          intent,
+          isExplicitHighlight && highlightColor !== null ? highlightColor : undefined,
+        );
+        pendingRestoreSelRef.current = {
+          anchorBlock: start.index,
+          anchorOffset: next.selectionStart,
+          focusBlock: start.index,
+          focusOffset: next.selectionEnd,
+        };
+        setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
+        setActiveIndexAt(start.index, next.value);
+        setSyncRev((r) => r + 1);
+        emitLocalChange(
+          serializeMarkdownDocument(replaceBlockRaw(doc, start.index, next.value)),
+          'boundary',
+          { activeIndex: start.index, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null },
+        );
+        return true;
+      }
+
+      const isExplicitHighlight = cmd === 'highlight' && highlightColor !== undefined;
+      const shouldUnwrapAll = isExplicitHighlight
+        ? highlightColor === null ||
+          detectSelectionHighlightColor(start, end) === highlightColor
+        : detectSelectionActiveFormats(start, end)[cmd];
+      let nextStartOff = start.offset;
+      let nextEndOff = end.offset;
+      let changedAny = false;
+      const nextBlocks = doc.blocks.map((block, idx) => {
+        if (idx < start.index || idx > end.index) return block;
+        if (
+          block.kind === 'code' ||
+          block.kind === 'image' ||
+          block.kind === 'hr' ||
+          block.kind === 'comment' ||
+          block.kind === 'table'
+        ) {
+          return block;
+        }
+        const prefixLen = getBlockContentStart(block);
+        const s = idx === start.index ? Math.max(prefixLen, start.offset) : prefixLen;
+        const e = idx === end.index ? Math.min(block.raw.length, end.offset) : block.raw.length;
+        if (e <= s) return block;
+        const info = inspectBlockSliceFormats(block, s, e);
+        if (
+          !shouldUnwrapAll &&
+          !isExplicitHighlight &&
+          info.hasText &&
+          info.formats[cmd]
+        ) {
+          if (idx === start.index) nextStartOff = s;
+          if (idx === end.index) nextEndOff = e;
+          return block;
+        }
+        const next = applyAstInlineFormatToBlock(
+          block,
+          s,
+          e,
+          cmd,
+          shouldUnwrapAll ? 'unwrap' : 'wrap',
+          isExplicitHighlight && highlightColor !== null ? highlightColor : undefined,
+        );
+        if (next.value !== block.raw) changedAny = true;
+        if (idx === start.index) nextStartOff = next.selectionStart;
+        if (idx === end.index) nextEndOff = next.selectionEnd;
+        return { ...block, raw: next.value };
+      });
+
+      if (!changedAny) return false;
+      pendingRestoreSelRef.current = {
+        anchorBlock: start.index,
+        anchorOffset: nextStartOff,
+        focusBlock: end.index,
+        focusOffset: nextEndOff,
+      };
+      setActiveIndexAt(null);
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+        'boundary',
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+      );
+      return true;
+    },
+    [
+      activeIndex,
+      applyAstInlineFormatToBlock,
+      detectSelectionActiveFormats,
+      detectSelectionHighlightColor,
+      doc,
+      emitLocalChange,
+      inspectBlockSliceFormats,
+      mode,
+      readOnly,
+      resolveBlockSelectionPoint,
+      setActiveIndexAt,
+    ],
+  );
+
+  const blockOffsets = useMemo(() => {
+    const offsets: number[] = [];
+    let cursor = 0;
+    for (const b of doc.blocks) {
+      cursor += b.before.length;
+      offsets.push(cursor);
+      cursor += b.raw.length;
+    }
+    return offsets;
+  }, [doc.blocks]);
+
+  // Build a structured, AI/RAG-ready AnnotationDraft from the current DOM selection (text, image, or composite).
+  const buildSelectionAnnotationDraft = useCallback((requireNonZeroRect = true): {
+    draft: AnnotationDraft;
+    rect: AnnotationAnchorRect;
+  } | null => {
+    if (typeof window === 'undefined' || readOnly || mode !== 'live') return null;
+    const root = editorRef.current;
+    const sel = window.getSelection();
+    if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+
+    const fullMd = latestValueRef.current;
+    const rawRect = range.getBoundingClientRect();
+    const isZeroRect = rawRect.width === 0 && rawRect.height === 0;
+    if (requireNonZeroRect && isZeroRect) return null;
+    const fallbackEl =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
+    const effRect = isZeroRect && fallbackEl ? fallbackEl.getBoundingClientRect() : rawRect;
+    const rect: AnnotationAnchorRect = {
+      top: effRect.top,
+      left: effRect.left,
+      width: effRect.width,
+      height: effRect.height,
+    };
+
+    const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
+    const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
+    if (!p1 || !p2) return null;
+    const [start, end] =
+      p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+        ? [p1, p2]
+        : [p2, p1];
+
+    const startOffset = (blockOffsets[start.index] ?? 0) + start.offset;
+    const endOffset = (blockOffsets[end.index] ?? 0) + end.offset;
+    const isMultiBlock = start.index !== end.index;
+
+    const selectors: AnnotationSelector[] = [];
+    if (endOffset > startOffset) {
+      const exact = fullMd.slice(startOffset, endOffset);
+      const prefix = fullMd.slice(Math.max(0, startOffset - 32), startOffset);
+      const suffix = fullMd.slice(endOffset, Math.min(fullMd.length, endOffset + 32));
+      selectors.push({
+        kind: isMultiBlock ? 'composite' : 'text',
+        startOffset,
+        endOffset,
+        exact,
+        prefix,
+        suffix,
+        blockKind: doc.blocks[start.index]?.kind,
+      });
+    }
+
+    let hasImage = false;
+    for (let idx = start.index; idx <= end.index; idx += 1) {
+      const b = doc.blocks[idx];
+      if (b?.kind === 'image') {
+        const img = parseBearImageLine(b.raw);
+        if (img) {
+          hasImage = true;
+          selectors.push({
+            kind: 'image',
+            startOffset: blockOffsets[idx] ?? 0,
+            endOffset: (blockOffsets[idx] ?? 0) + b.raw.length,
+            resourceRef: img.src,
+            exact: b.raw,
+            blockKind: 'image',
+          });
+        }
+      }
+    }
+
+    const excerpt = (sel.toString().trim() || fullMd.slice(startOffset, endOffset).trim()).slice(0, 240);
+    if (!excerpt && !hasImage) return null;
+    const kind = isMultiBlock || hasImage ? (hasImage && start.index === end.index ? 'image' : 'composite') : 'text';
+    return {
+      draft: {
+        kind,
+        excerpt: excerpt || '图片',
+        selectors,
+      },
+      rect,
+    };
+  }, [blockOffsets, doc.blocks, mode, readOnly, resolveBlockSelectionPoint]);
+
+  // Restore DOM selection cleanly after toolbar formatting or cross-block drag handoff.
+  useLayoutEffect(() => {
+    const pending = pendingRestoreSelRef.current;
+    if (!pending) return;
+    const root = editorRef.current;
+    if (!root || typeof window === 'undefined') return;
+    const isForward =
+      pending.anchorBlock < pending.focusBlock ||
+      (pending.anchorBlock === pending.focusBlock && pending.anchorOffset <= pending.focusOffset);
+    const ap = locateDomPointInBlock(root, pending.anchorBlock, pending.anchorOffset, isForward);
+    const fp = locateDomPointInBlock(root, pending.focusBlock, pending.focusOffset, !isForward);
+    pendingRestoreSelRef.current = null;
+    if (!ap || !fp) return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    try {
+      if (typeof sel.setBaseAndExtent === 'function') {
+        sel.setBaseAndExtent(ap.node, ap.offset, fp.node, fp.offset);
+      } else {
+        const sp = isForward ? ap : fp;
+        const ep = isForward ? fp : ap;
+        const r = document.createRange();
+        r.setStart(sp.node, sp.offset);
+        r.setEnd(ep.node, ep.offset);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      document.dispatchEvent(new Event('selectionchange'));
+    } catch {
+      // ignore invalid range during rapid edits
+    }
+  }, [value, doc.blocks, activeIndex, locateDomPointInBlock]);
+
+  const [prevMode, setPrevMode] = useState(mode);
+  if (prevMode !== mode) {
+    setPrevMode(mode);
+    if (mode !== 'live') setSelectionFab(null);
+  }
+
+  // Show a zero-flicker frosted icon toolbar above settled non-collapsed selections (format + copy + tag).
+  // Suppresses mid-drag popup and seamlessly promotes active-block drags across block boundaries (Bear-style).
+  useEffect(() => {
+    if (mode !== 'live') return;
+    let raf = 0;
+    const findBlockHitAtY = (
+      root: HTMLElement,
+      clientY: number,
+    ): { row: HTMLElement; index: number; block: (typeof doc.blocks)[number] } | null => {
+      const rows = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]'),
+      );
+      let best: { row: HTMLElement; index: number; dist: number } | null = null;
+      for (const row of rows) {
+        const rr = row.getBoundingClientRect();
+        if (rr.width === 0 && rr.height === 0) continue;
+        const idxAttr =
+          row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
+        const idx = idxAttr !== null ? Number(idxAttr) : -1;
+        if (!Number.isInteger(idx) || !doc.blocks[idx]) continue;
+        const dist =
+          clientY >= rr.top && clientY <= rr.bottom
+            ? 0
+            : Math.min(Math.abs(clientY - rr.top), Math.abs(clientY - rr.bottom));
+        if (!best || dist < best.dist) {
+          best = { row, index: idx, dist };
+        }
+      }
+      if (!best) return null;
+      const block = doc.blocks[best.index];
+      if (!block) return null;
+      return { row: best.row, index: best.index, block };
+    };
+    const computeFab = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        if (isPointerDraggingRef.current) return;
+        const root = editorRef.current;
+        const sel = window.getSelection();
+        if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+          setSelectionFab(null);
+          return;
+        }
+        const range = sel.getRangeAt(0);
+        if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) {
+          setSelectionFab(null);
+          return;
+        }
+        const selectedText = sel.toString();
+        const rawRects =
+          typeof range.getClientRects === 'function'
+            ? Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 0)
+            : [];
+        const lineRects = rawRects.filter((r) => r.height <= 64);
+        const rects = lineRects.length > 0 ? lineRects : rawRects;
+        const fallbackRect = range.getBoundingClientRect();
+        let anchorRect = rects[0] ?? fallbackRect;
+        let lastRect = rects[rects.length - 1] ?? fallbackRect;
+        if (rects.length > 1) {
+          for (const r of rects) {
+            if (r.top < anchorRect.top - 2) anchorRect = r;
+            if (r.bottom > lastRect.bottom + 2) lastRect = r;
+          }
+        }
+        if (anchorRect.width === 0 && anchorRect.height === 0) {
+          setSelectionFab(null);
+          return;
+        }
+        const below = anchorRect.top < 64;
+        const top = below ? lastRect.bottom + 10 : anchorRect.top - 10;
+        const halfW = readOnly ? 24 : 138;
+        const left = Math.max(
+          halfW,
+          Math.min(window.innerWidth - halfW, anchorRect.left + anchorRect.width / 2),
+        );
+        const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
+        const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
+        const activeFormats =
+          p1 && p2
+            ? detectSelectionActiveFormats(
+                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p1 : p2,
+                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p2 : p1,
+              )
+            : { bold: false, italic: false, underline: false, strike: false, highlight: false };
+        const activeHighlightColor =
+          p1 && p2 && activeFormats.highlight
+            ? detectSelectionHighlightColor(
+                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p1 : p2,
+                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p2 : p1,
+              )
+            : null;
+        const built = !readOnly && onRequestTagSelection ? buildSelectionAnnotationDraft(true) : null;
+        setSelectionFab((prev) => {
+          if (!prev || prev.text !== selectedText) {
+            setSelectionCopied(false);
+            setHighlightPaletteOpen(false);
+          }
+          return {
+            top,
+            left,
+            below,
+            rect: built?.rect ?? {
+              top: anchorRect.top,
+              left: anchorRect.left,
+              width: anchorRect.width,
+              height: anchorRect.height,
+            },
+            text: selectedText,
+            draft: built?.draft ?? null,
+            activeFormats,
+            activeHighlightColor,
+          };
+        });
+      });
+    };
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      // Never unmount the floating toolbar before button click handlers execute.
+      if (target?.closest('[data-md-selection-toolbar]')) return;
+      isPointerDraggingRef.current = true;
+      setSelectionFab(null);
+      activeDragRef.current = null;
+      if (ev.button === 0 && !ev.shiftKey && !readOnly) {
+        const root = editorRef.current;
+        const activeRow = target?.closest<HTMLElement>('[data-active-block-index]');
+        if (root && activeRow && root.contains(activeRow)) {
+          const idx = Number(activeRow.getAttribute('data-active-block-index'));
+          const block = doc.blocks[idx];
+          if (Number.isInteger(idx) && block && block.kind !== 'table' && block.kind !== 'image') {
+            const { offset } = resolveBlockOffsetAtClientPoint(
+              activeRow,
+              block,
+              idx,
+              ev.clientX,
+              ev.clientY,
+            );
+            activeDragRef.current = {
+              blockIndex: idx,
+              anchorOffset: offset,
+              crossed: false,
+            };
+          }
+        }
+      }
+    };
+    const onPointerMove = (ev: PointerEvent) => {
+      const drag = activeDragRef.current;
+      if (!drag) return;
+      if ((ev.buttons & 1) === 0) {
+        activeDragRef.current = null;
+        return;
+      }
+      const root = editorRef.current;
+      if (!root) return;
+      const hit = findBlockHitAtY(root, ev.clientY);
+      if (!hit) return;
+      if (!drag.crossed) {
+        if (hit.index === drag.blockIndex) return;
+        const activeRow = root.querySelector<HTMLElement>(
+          `[data-active-block-index="${drag.blockIndex}"]`,
+        );
+        if (activeRow) {
+          const ar = activeRow.getBoundingClientRect();
+          if (ev.clientY >= ar.top - 2 && ev.clientY <= ar.bottom + 2) return;
+        }
+        const focusOff = resolveBlockOffsetAtClientPoint(
+          hit.row,
+          hit.block,
+          hit.index,
+          ev.clientX,
+          ev.clientY,
+        ).offset;
+        drag.crossed = true;
+        pendingRestoreSelRef.current = {
+          anchorBlock: drag.blockIndex,
+          anchorOffset: drag.anchorOffset,
+          focusBlock: hit.index,
+          focusOffset: focusOff,
+        };
+        setActiveIndexAt(null);
+        return;
+      }
+      // After unmounting ActiveLiveBlock, smoothly extend selection across flat rendered blocks.
+      const focusOff = resolveBlockOffsetAtClientPoint(
+        hit.row,
+        hit.block,
+        hit.index,
+        ev.clientX,
+        ev.clientY,
+      ).offset;
+      const isForward =
+        drag.blockIndex < hit.index ||
+        (drag.blockIndex === hit.index && drag.anchorOffset <= focusOff);
+      const ap = locateDomPointInBlock(root, drag.blockIndex, drag.anchorOffset, isForward);
+      const fp = locateDomPointInBlock(root, hit.index, focusOff, !isForward);
+      const sel = window.getSelection();
+      if (!ap || !fp || !sel) return;
+      try {
+        if (typeof sel.setBaseAndExtent === 'function') {
+          sel.setBaseAndExtent(ap.node, ap.offset, fp.node, fp.offset);
+        } else {
+          const sp = isForward ? ap : fp;
+          const ep = isForward ? fp : ap;
+          const r = document.createRange();
+          r.setStart(sp.node, sp.offset);
+          r.setEnd(ep.node, ep.offset);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      } catch {
+        // ignore transient DOM ranges
+      }
+    };
+    const onPointerUp = () => {
+      activeDragRef.current = null;
+      if (!isPointerDraggingRef.current) return;
+      isPointerDraggingRef.current = false;
+      computeFab();
+    };
+    const onScroll = () => computeFab();
+    document.addEventListener('selectionchange', computeFab);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerUp, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+    const curSel = window.getSelection();
+    if (!isPointerDraggingRef.current && curSel && !curSel.isCollapsed) {
+      computeFab();
+    }
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('selectionchange', computeFab);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerUp, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [
+    buildSelectionAnnotationDraft,
+    detectSelectionActiveFormats,
+    detectSelectionHighlightColor,
+    doc.blocks,
+    locateDomPointInBlock,
+    mode,
+    onRequestTagSelection,
+    readOnly,
+    resolveBlockOffsetAtClientPoint,
+    resolveBlockSelectionPoint,
+    setActiveIndexAt,
+  ]);
+
+  const locateAnnotationTargets = useCallback(
+    (root: HTMLElement, list: ReadonlyArray<EditorAnnotation>): { ranges: Range[]; blockIndices: number[] } => {
+      const ranges: Range[] = [];
+      const blockIndexSet = new Set<number>();
+      const locatePoint = (absOffset: number): { node: Node; offset: number; blockIndex: number } | null => {
+        const rows = root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]');
+        for (const row of rows) {
+          const idxAttr =
+            row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
+          if (idxAttr === null) continue;
+          const idx = Number(idxAttr);
+          const blockStart = blockOffsets[idx];
+          const block = doc.blocks[idx];
+          if (blockStart === undefined || !block) continue;
+          const blockEnd = blockStart + block.raw.length;
+          if (absOffset < blockStart || absOffset > blockEnd) continue;
+          const local = absOffset - blockStart;
+          const leaves = row.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+          for (const leaf of leaves) {
+            const rs = Number(leaf.getAttribute('data-rs'));
+            const re = Number(leaf.getAttribute('data-re'));
+            const textNode = leaf.firstChild;
+            if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+            if (local >= rs && local <= re) {
+              return {
+                node: textNode,
+                offset: Math.max(0, Math.min(textNode.textContent?.length ?? 0, local - rs)),
+                blockIndex: idx,
+              };
+            }
+          }
+        }
+        return null;
+      };
+      const fullMd = latestValueRef.current;
+      for (const ann of list) {
+        for (const sel of ann.selectors) {
+          if (sel.kind === 'image') {
+            for (let i = 0; i < doc.blocks.length; i += 1) {
+              const b = doc.blocks[i]!;
+              if (b.kind === 'image') {
+                const img = parseBearImageLine(b.raw);
+                if ((sel.resourceRef && img?.src === sel.resourceRef) || (sel.exact && b.raw === sel.exact)) {
+                  blockIndexSet.add(i);
+                }
+              } else if (sel.resourceRef && b.raw.includes(sel.resourceRef)) {
+                const hasRef = parseInlineLiveTokens(b.raw).some(
+                  (n) => n.type === 'imageRef' && n.src === sel.resourceRef,
+                );
+                if (hasRef) blockIndexSet.add(i);
+              }
+            }
+            continue;
+          }
+          let s = sel.startOffset;
+          let e = sel.endOffset;
+          if (typeof sel.exact === 'string' && sel.exact.length > 0) {
+            if (typeof s !== 'number' || typeof e !== 'number' || fullMd.slice(s, e) !== sel.exact) {
+              const idx = fullMd.indexOf(sel.exact);
+              if (idx >= 0) {
+                s = idx;
+                e = idx + sel.exact.length;
+              }
+            }
+          }
+          if (typeof s !== 'number' || typeof e !== 'number' || e <= s) continue;
+          const sp = locatePoint(s);
+          const ep = locatePoint(e);
+          if (sp) blockIndexSet.add(sp.blockIndex);
+          if (ep) blockIndexSet.add(ep.blockIndex);
+          if (!sp || !ep) continue;
+          try {
+            const r = document.createRange();
+            r.setStart(sp.node, sp.offset);
+            r.setEnd(ep.node, ep.offset);
+            if (!r.collapsed) ranges.push(r);
+          } catch {
+            // skip invalid range
+          }
+        }
+      }
+      return { ranges, blockIndices: Array.from(blockIndexSet).sort((a, b) => a - b) };
+    },
+    [blockOffsets, doc.blocks],
+  );
+
+  // Non-invasive visual underlines for annotated text spans via CSS Custom Highlight API (zero DOM mutation).
+  useEffect(() => {
+    const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
+    const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
+    if (!cssApi?.highlights || !HighlightCtor || mode !== 'live') return;
+    const root = editorRef.current;
+    if (!root || !annotations || annotations.length === 0) {
+      cssApi.highlights.delete('qe-annotated');
+      return;
+    }
+    const { ranges } = locateAnnotationTargets(root, annotations);
+    if (ranges.length > 0) cssApi.highlights.set('qe-annotated', new HighlightCtor(...ranges));
+    else cssApi.highlights.delete('qe-annotated');
+    return () => {
+      cssApi.highlights?.delete('qe-annotated');
+    };
+  }, [annotations, locateAnnotationTargets, mode]);
+
+  // Preserve visual selection highlight while an external tagging PieceWindow steals input focus.
+  useEffect(() => {
+    const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
+    const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
+    if (!cssApi?.highlights || !HighlightCtor) return;
+    const root = editorRef.current;
+    if (!root || !activeTagDraft || mode !== 'live') {
+      cssApi.highlights.delete('qe-pending-selection');
+      return;
+    }
+    const { ranges } = locateAnnotationTargets(root, [
+      {
+        id: '_pending',
+        docId: '',
+        tags: [],
+        kind: activeTagDraft.kind,
+        excerpt: activeTagDraft.excerpt,
+        selectors: activeTagDraft.selectors,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]);
+    if (ranges.length > 0) {
+      cssApi.highlights.set('qe-pending-selection', new HighlightCtor(...ranges));
+    } else {
+      cssApi.highlights.delete('qe-pending-selection');
+    }
+    return () => {
+      cssApi.highlights?.delete('qe-pending-selection');
+    };
+  }, [activeTagDraft, locateAnnotationTargets, mode]);
+
+  // Jump-to-annotation: scroll the matched block into view and flash 3 gentle pulses.
+  useEffect(() => {
+    if (!focusedAnnotation || mode !== 'live') return;
+    if (lastFlashNonceRef.current === focusedAnnotation.nonce) return;
+    lastFlashNonceRef.current = focusedAnnotation.nonce;
+    setActiveIndexAt(null);
+    let clearTimer: number | null = null;
+    const raf = window.requestAnimationFrame(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      const { ranges, blockIndices } = locateAnnotationTargets(root, [focusedAnnotation.annotation]);
+      const firstIdx = blockIndices[0];
+      if (firstIdx !== undefined) {
+        const targetRow = root.querySelector<HTMLElement>(`[data-block-index="${firstIdx}"]`);
+        if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+          targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setFlashBlockIndices(new Set(blockIndices));
+      }
+      const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
+      const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
+      if (cssApi?.highlights && HighlightCtor && ranges.length > 0) {
+        cssApi.highlights.set('qe-annotated-flash', new HighlightCtor(...ranges));
+      }
+      clearTimer = window.setTimeout(() => {
+        setFlashBlockIndices(new Set());
+        cssApi?.highlights?.delete('qe-annotated-flash');
+      }, 2150);
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+    };
+  }, [focusedAnnotation, locateAnnotationTargets, mode, setActiveIndexAt]);
+
+  useEffect(() => {
+    if (readOnly) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing) return;
+      const target = ev.target as HTMLElement | null;
+      const isExternalField =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' || target!.tagName === 'TEXTAREA' || target!.tagName === 'SELECT') &&
+        !editorRef.current?.contains(target);
+      if (isExternalField) return;
+
+      const histCmd = resolveUndoRedoShortcut(ev);
+      if (histCmd) {
+        const isSourceTa = mode === 'source' && target === sourceTextareaRef.current;
+        if (mode === 'live' || isSourceTa) {
+          ev.preventDefault();
+          if (histCmd === 'undo') handleUndo();
+          else handleRedo();
+        }
+        return;
+      }
+
+      if (mode !== 'live') return;
+      if (
+        onRequestTagSelection &&
+        (ev.metaKey || ev.ctrlKey) &&
+        ev.shiftKey &&
+        !ev.altKey &&
+        (ev.key.toLowerCase() === 't' || ev.code === 'KeyT')
+      ) {
+        const built = buildSelectionAnnotationDraft(false);
+        if (built) {
+          ev.preventDefault();
+          setSelectionFab(null);
+          onRequestTagSelection(built.draft, built.rect);
+        }
+        return;
+      }
+      if (ev.key === 'Backspace' || ev.key === 'Delete') {
+        if (deleteRenderedSelection()) {
+          ev.preventDefault();
+        }
+        return;
+      }
+      const cmd = resolveInlineShortcut(ev);
+      if (cmd && applyInlineFormatToRenderedSelection(cmd)) {
+        ev.preventDefault();
+      }
+    };
+    const onCut = (ev: ClipboardEvent) => {
+      if (mode !== 'live') return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const text = sel.toString();
+      if (deleteRenderedSelection()) {
+        ev.preventDefault();
+        ev.clipboardData?.setData('text/plain', text);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('cut', onCut, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('cut', onCut, true);
+    };
+  }, [applyInlineFormatToRenderedSelection, buildSelectionAnnotationDraft, deleteRenderedSelection, handleRedo, handleUndo, mode, onRequestTagSelection, readOnly]);
+
+  const insertSnippet = useCallback(
+    (snippet: string, kind: 'block' | 'inline' = 'block', atBlockIndex?: number | null) => {
+      if (readOnly || !snippet) return;
+      const curValue = latestValueRef.current;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        const start = ta?.selectionStart ?? curValue.length;
+        const end = ta?.selectionEnd ?? curValue.length;
+        const prefix =
+          kind === 'block' && start > 0 && !curValue.slice(0, start).endsWith('\n') ? '\n\n' : '';
+        const suffix =
+          kind === 'block' && end < curValue.length && !curValue.slice(end).startsWith('\n') ? '\n\n' : '';
+        const insertion = `${prefix}${snippet}${suffix}`;
+        const nextVal = curValue.slice(0, start) + insertion + curValue.slice(end);
+        const caret = start + insertion.length;
+        emitLocalChange(nextVal, 'boundary', { activeIndex: null, selStart: caret, selEnd: caret, virtualEmptyIndex: null });
+        window.requestAnimationFrame(() => ta?.setSelectionRange(caret, caret));
+        return;
+      }
+
+      const curDoc = parseMarkdownDocument(curValue);
+      if (kind === 'inline' && activeIndex !== null && curDoc.blocks[activeIndex]) {
+        const target = curDoc.blocks[activeIndex]!;
+        const s = Math.max(0, Math.min(activeSel.start, target.raw.length));
+        const e = Math.max(s, Math.min(activeSel.end, target.raw.length));
+        const nextRaw = target.raw.slice(0, s) + snippet + target.raw.slice(e);
+        const caret = s + snippet.length;
+        setActiveSel({ start: caret, end: caret });
+        setActiveIndexAt(activeIndex, nextRaw);
+        emitLocalChange(
+          serializeMarkdownDocument(replaceBlockRaw(curDoc, activeIndex, nextRaw)),
+          'boundary',
+          { activeIndex, selStart: caret, selEnd: caret, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      const targetIdx =
+        atBlockIndex !== undefined && atBlockIndex !== null
+          ? Math.max(0, Math.min(atBlockIndex, curDoc.blocks.length))
+          : activeIndex !== null
+            ? Math.min(activeIndex + 1, curDoc.blocks.length)
+            : curDoc.blocks.length;
+      const newBlock = {
+        kind: 'paragraph' as const,
+        raw: snippet,
+        before: targetIdx === 0 ? '' : '\n\n',
+      };
+      const beforeBlocks = curDoc.blocks.slice(0, targetIdx);
+      const afterBlocks = curDoc.blocks.slice(targetIdx).map((b, i) =>
+        i === 0 ? { ...b, before: '\n\n' } : b,
+      );
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveIndexAt(null);
+      emitLocalChange(
+        serializeMarkdownDocument({
+          blocks: [...beforeBlocks, newBlock, ...afterBlocks],
+          tail: curDoc.tail,
+        }),
+        'boundary',
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+      );
+    },
+    [activeIndex, activeSel.end, activeSel.start, emitLocalChange, mode, readOnly, setActiveIndexAt],
+  );
+
+  const applyHostFormat = useCallback(
+    (cmd: MarkdownFormatCommand) => {
+      if (readOnly) return;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        if (!ta) return;
+        const next = applyFormatCommandToState(
+          {
+            value: ta.value,
+            selectionStart: ta.selectionStart,
+            selectionEnd: ta.selectionEnd,
+          },
+          cmd,
+        );
+        emitLocalChange(next.value, 'boundary', { activeIndex: null, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null });
+        window.requestAnimationFrame(() => {
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(next.selectionStart, next.selectionEnd);
+        });
+        return;
+      }
+
+      const curDoc = parseMarkdownDocument(latestValueRef.current);
+      if (activeIndex !== null && curDoc.blocks[activeIndex]) {
+        const target = curDoc.blocks[activeIndex]!;
+        const next = applyFormatCommandToState(
+          {
+            value: target.raw,
+            selectionStart: Math.min(activeSel.start, target.raw.length),
+            selectionEnd: Math.min(activeSel.end, target.raw.length),
+          },
+          cmd,
+        );
+        setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
+        setActiveIndexAt(activeIndex, next.value);
+        emitLocalChange(
+          serializeMarkdownDocument(replaceBlockRaw(curDoc, activeIndex, next.value)),
+          'boundary',
+          { activeIndex, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      if (
+        (cmd === 'bold' ||
+          cmd === 'italic' ||
+          cmd === 'underline' ||
+          cmd === 'strike' ||
+          cmd === 'highlight') &&
+        applyInlineFormatToRenderedSelection(cmd)
+      ) {
+        return;
+      }
+
+      const seed = applyFormatCommandToState({ value: '', selectionStart: 0, selectionEnd: 0 }, cmd);
+      if (!seed.value) return;
+      if (virtualEmptyIndex !== null) {
+        const insertAt = Math.max(0, Math.min(virtualEmptyIndex, curDoc.blocks.length));
+        const isTail = insertAt === curDoc.blocks.length;
+        const extraCount =
+          insertAt === 0
+            ? 0
+            : isTail
+              ? countExtraBlankLines(curDoc.tail)
+              : countExtraBlankLines(curDoc.blocks[insertAt]!.before);
+        const replacingSlot =
+          extraCount > 0 && virtualEmptySlot !== null
+            ? Math.max(0, Math.min(virtualEmptySlot, extraCount - 1))
+            : null;
+        const afterExtras = replacingSlot === null ? 0 : extraCount - 1 - replacingSlot;
+        const newBlock = {
+          kind: 'paragraph' as const,
+          raw: seed.value,
+          before:
+            insertAt === 0
+              ? ''
+              : replacingSlot !== null
+                ? `\n\n${'\n'.repeat(replacingSlot)}`
+                : '\n\n',
+        };
+        const nextBlocks = [
+          ...curDoc.blocks.slice(0, insertAt),
+          newBlock,
+          ...curDoc.blocks.slice(insertAt).map((b, i) =>
+            i === 0 ? { ...b, before: `\n\n${'\n'.repeat(afterExtras)}` } : b,
+          ),
+        ];
+        const nextTail = isTail
+          ? afterExtras > 0
+            ? `\n\n${'\n'.repeat(afterExtras)}`
+            : ''
+          : curDoc.tail;
+        setVirtualEmptyIndex(null);
+        setVirtualEmptySlot(null);
+        setActiveSel({ start: seed.selectionStart, end: seed.selectionEnd });
+        setActiveBlock({ index: insertAt, raw: seed.value });
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: nextTail }),
+          'boundary',
+          { activeIndex: insertAt, selStart: seed.selectionStart, selEnd: seed.selectionEnd, virtualEmptyIndex: null },
+        );
+        return;
+      }
+      const nextIdx = curDoc.blocks.length;
+      const nextBlocks = [
+        ...curDoc.blocks,
+        {
+          kind: 'paragraph' as const,
+          raw: seed.value,
+          before: nextIdx === 0 ? '' : '\n\n',
+        },
+      ];
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveSel({ start: seed.selectionStart, end: seed.selectionEnd });
+      setActiveBlock({ index: nextIdx, raw: seed.value });
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: '' }),
+        'boundary',
+        { activeIndex: nextIdx, selStart: seed.selectionStart, selEnd: seed.selectionEnd, virtualEmptyIndex: null },
+      );
+    },
+    [
+      activeIndex,
+      activeSel.end,
+      activeSel.start,
+      applyInlineFormatToRenderedSelection,
+      emitLocalChange,
+      mode,
+      readOnly,
+      setActiveIndexAt,
+      virtualEmptyIndex,
+      virtualEmptySlot,
+    ],
+  );
+
+  const focusHostBlock = useCallback(
+    (target: 'start' | 'title' | 'end') => {
+      if (readOnly) return;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        if (!ta) return;
+        ta.focus({ preventScroll: true });
+        if (target === 'title') {
+          const nl = ta.value.indexOf('\n');
+          const firstEnd = nl < 0 ? ta.value.length : nl;
+          const prefixLen = /^\s{0,3}#{1,6}[ \t]+/.exec(ta.value)?.[0].length ?? 0;
+          ta.setSelectionRange(prefixLen, firstEnd);
+        } else if (target === 'end') {
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        } else {
+          ta.setSelectionRange(0, 0);
+        }
+        return;
+      }
+      const curDoc = parseMarkdownDocument(latestValueRef.current);
+      if (curDoc.blocks.length === 0) {
+        setVirtualEmptyIndex(null);
+        setActiveSel({ start: 0, end: 0 });
+        setActiveIndexAt(0, '');
+        return;
+      }
+      if (target === 'title') {
+        const first = curDoc.blocks[0]!;
+        const prefixLen = /^\s{0,3}#{1,6}[ \t]+/.exec(first.raw)?.[0].length ?? 0;
+        setVirtualEmptyIndex(null);
+        setActiveSel({ start: prefixLen, end: first.raw.length });
+        setActiveIndexAt(0, first.raw);
+        return;
+      }
+      if (target === 'end') {
+        const lastIdx = curDoc.blocks.length - 1;
+        const last = curDoc.blocks[lastIdx]!;
+        setVirtualEmptyIndex(null);
+        setActiveSel({ start: last.raw.length, end: last.raw.length });
+        setActiveIndexAt(lastIdx, last.raw);
+        return;
+      }
+      setVirtualEmptyIndex(null);
+      setActiveSel({ start: 0, end: 0 });
+      setActiveIndexAt(0, curDoc.blocks[0]!.raw);
+    },
+    [mode, readOnly, setActiveIndexAt],
+  );
+
+  const focusBottomCanvas = useCallback(() => {
+    if (readOnly || hasActiveTextSelection()) return;
+    if (doc.blocks.length === 0) {
+      setActiveSel({ start: 0, end: 0 });
+      setActiveIndexAt(0, '');
+      return;
+    }
+    if (virtualEmptyIndex === doc.blocks.length) {
+      const el = document.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+      el?.focus({ preventScroll: true });
+      return;
+    }
+    setVirtualEmptyIndex(doc.blocks.length);
+    setVirtualEmptySlot(null);
+    setActiveSel({ start: 0, end: 0 });
+    setActiveBlock({ index: doc.blocks.length, raw: '' });
+  }, [doc.blocks.length, readOnly, setActiveIndexAt, virtualEmptyIndex]);
+
+  // Bear-style margin click handler: clicking anywhere in the left/right blank canvas locks the caret
+  // to the start or end of the visually aligned line instead of jumping to the end of the document.
+  const focusAtClientPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      if (readOnly || mode !== 'live' || hasActiveTextSelection()) return;
+      const root = editorRef.current;
+      if (!root || doc.blocks.length === 0) {
+        focusBottomCanvas();
+        return;
+      }
+      const rows = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]'),
+      );
+      if (rows.length === 0) {
+        focusBottomCanvas();
+        return;
+      }
+
+      let bestRow: HTMLElement | null = null;
+      let bestDist = Infinity;
+      let maxBottom = -Infinity;
+      for (const row of rows) {
+        const rr = row.getBoundingClientRect();
+        if (rr.width === 0 && rr.height === 0) continue;
+        if (rr.bottom > maxBottom) maxBottom = rr.bottom;
+        const dist =
+          clientY >= rr.top && clientY <= rr.bottom
+            ? 0
+            : Math.min(Math.abs(clientY - rr.top), Math.abs(clientY - rr.bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestRow = row;
+        }
+      }
+      if (!bestRow || (Number.isFinite(maxBottom) && clientY > maxBottom + 16)) {
+        focusBottomCanvas();
+        return;
+      }
+
+      const idxAttr =
+        bestRow.getAttribute('data-block-index') ?? bestRow.getAttribute('data-active-block-index');
+      const idx = idxAttr !== null ? Number(idxAttr) : -1;
+      const targetBlock = Number.isInteger(idx) ? doc.blocks[idx] : undefined;
+      if (!targetBlock) {
+        focusBottomCanvas();
+        return;
+      }
+      if (targetBlock.kind === 'table' || (targetBlock.kind === 'code' && isWhiteboardCodeBlock(targetBlock.raw))) return;
+      if (targetBlock.kind === 'image' || bestRow.getAttribute('data-kind') === 'image-row') {
+        return;
+      }
+      if (targetBlock.kind === 'hr' || targetBlock.kind === 'comment') {
+        const rr = bestRow.getBoundingClientRect();
+        const off = clientX <= rr.left ? 0 : targetBlock.raw.length;
+        setActiveSel({ start: off, end: off });
+        setActiveIndexAt(idx, targetBlock.raw);
+        return;
+      }
+
+      const { offset, affinity } = resolveBlockOffsetAtClientPoint(
+        bestRow,
+        targetBlock,
+        idx,
+        clientX,
+        clientY,
+      );
+      setActiveSel({ start: offset, end: offset, affinity });
+      if (idx === activeIndex) {
+        setSyncRev((r) => r + 1);
+      } else {
+        setActiveIndexAt(idx, targetBlock.raw);
+      }
+    },
+    [activeIndex, doc.blocks, focusBottomCanvas, mode, readOnly, resolveBlockOffsetAtClientPoint, setActiveIndexAt],
+  );
+
+  useEffect(() => {
+    if (!hostEditorRef) return;
+    hostEditorRef.current = {
+      insertSnippet,
+      insertImageFiles: (files) => handleInsertImageFiles(files),
+      applyFormat: applyHostFormat,
+      focusBlock: focusHostBlock,
+      focusAtPoint: focusAtClientPoint,
+      commitActive: () => {
+        setVirtualEmptyIndex(null);
+        setActiveIndexAt(null);
+        onFlush?.();
+      },
+      undo: handleUndo,
+      redo: handleRedo,
+      getTextarea: () => sourceTextareaRef.current,
+    };
+    return () => {
+      hostEditorRef.current = null;
+    };
+  }, [
+    applyHostFormat,
+    focusAtClientPoint,
+    focusHostBlock,
+    handleInsertImageFiles,
+    handleRedo,
+    handleUndo,
+    hostEditorRef,
+    insertSnippet,
+    onFlush,
+    setActiveIndexAt,
+  ]);
+
+  // Auto-grow source textarea to fit the entire document so switching to Source mode never clips lines.
+  useLayoutEffect(() => {
+    if (mode !== 'source') return;
+    const el = sourceTextareaRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(420, el.scrollHeight)}px`;
+    };
+    syncHeight();
+    window.addEventListener('resize', syncHeight);
+    return () => window.removeEventListener('resize', syncHeight);
+  }, [mode, value, measureWidth]);
+
+  // Safety net: clear drag-over visual on dragend, drop outside, window blur, Esc, or hidden tab.
+  useEffect(() => {
+    if (!dragOverImage) return;
+    const reset = () => {
+      dragDepthRef.current = 0;
+      setDragOverImage(false);
+      onDragLeaveExternal?.();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') reset();
+    };
+    const onVis = () => {
+      if (document.visibilityState !== 'visible') reset();
+    };
+    window.addEventListener('dragend', reset, true);
+    window.addEventListener('drop', reset, true);
+    window.addEventListener('blur', reset);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('dragend', reset, true);
+      window.removeEventListener('drop', reset, true);
+      window.removeEventListener('blur', reset);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [dragOverImage, onDragLeaveExternal]);
+
+  if (mode === 'source') {
+    return (
+      <div
+        className={`qe-root qe-editor${dragOverImage ? ' is-drag-image' : ''}${className ? ` ${className}` : ''}`}
+        data-color-scheme={colorScheme}
+        data-editor-mode="source"
+        style={measureStyle}
+        onDragEnter={(ev) => {
+          if (onDragOverExternal?.(ev)) return;
+          if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+            ev.preventDefault();
+            dragDepthRef.current += 1;
+            setDragOverImage(true);
+          }
+        }}
+        onDragOver={(ev) => {
+          if (onDragOverExternal?.(ev)) return;
+          if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+            ev.preventDefault();
+            setDragOverImage(true);
+          }
+        }}
+        onDragLeave={(ev) => {
+          if (!isFileDragEvent(ev) && dragDepthRef.current === 0) return;
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          const rel = ev.relatedTarget as Node | null;
+          if (dragDepthRef.current === 0 || !rel || !ev.currentTarget.contains(rel)) {
+            clearDragImage();
+          }
+        }}
+        onDrop={(ev) => {
+          clearDragImage();
+          if (onDropExternal?.(ev, null)) return;
+          const imgs = extractClipboardImageFiles(ev.dataTransfer);
+          if (imgs.length > 0 && onUploadImage && !readOnly) {
+            ev.preventDefault();
+            void handleInsertImageFiles(imgs);
+          }
+        }}
+      >
+        {uploadingCount > 0 && (
+          <div className="qe-upload-banner" role="status">
+            正在上传媒体…
+          </div>
+        )}
+        <textarea
+          ref={sourceTextareaRef}
+          className="qe-source-textarea"
+          value={value}
+          readOnly={readOnly}
+          placeholder={labels.sourcePlaceholder}
+          aria-label="Markdown 源码编辑区"
+          onChange={(ev) =>
+            emitLocalChange(ev.target.value, 'typing', {
+              activeIndex: null,
+              selStart: ev.target.selectionStart,
+              selEnd: ev.target.selectionEnd,
+              virtualEmptyIndex: null,
+            })
+          }
+          onBlur={() => onFlush?.()}
+          onPaste={(ev) => {
+            if (readOnly || !onUploadImage) return;
+            const imgs = extractClipboardImageFiles(ev.clipboardData);
+            if (imgs.length > 0) {
+              ev.preventDefault();
+              void handleInsertImageFiles(imgs);
+            }
+          }}
+          onKeyDown={(ev) => {
+            if (readOnly || ev.nativeEvent.isComposing) return;
+            const cmd = resolveInlineShortcut(ev);
+            if (!cmd) return;
+            ev.preventDefault();
+            const ta = ev.currentTarget;
+            const next = applyInlineFormatCommand(
+              {
+                value: ta.value,
+                selectionStart: ta.selectionStart,
+                selectionEnd: ta.selectionEnd,
+              },
+              cmd,
+            );
+            emitLocalChange(next.value, 'boundary', {
+              activeIndex: null,
+              selStart: next.selectionStart,
+              selEnd: next.selectionEnd,
+              virtualEmptyIndex: null,
+            });
+            window.requestAnimationFrame(() => {
+              ta.setSelectionRange(next.selectionStart, next.selectionEnd);
+            });
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={editorRef}
+      className={`qe-root qe-editor${dragOverImage ? ' is-drag-image' : ''}${className ? ` ${className}` : ''}`}
+      data-color-scheme={colorScheme}
+      data-editor-mode="live"
+      style={measureStyle}
+      onClick={(ev) => {
+        if (ev.target === ev.currentTarget) {
+          focusAtClientPoint(ev.clientX, ev.clientY);
+        }
+      }}
+      onBlur={(ev) => {
+        if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+          onFlush?.();
+        }
+      }}
+      onPaste={(ev) => {
+        if (readOnly || !onUploadImage) return;
+        const imgs = extractClipboardImageFiles(ev.clipboardData);
+        if (imgs.length > 0) {
+          ev.preventDefault();
+          void handleInsertImageFiles(
+            imgs,
+            activeIndex !== null ? { blockIndex: activeIndex } : undefined,
+          );
+        }
+      }}
+      onDragEnter={(ev) => {
+        if (onDragOverExternal?.(ev)) return;
+        if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+          ev.preventDefault();
+          dragDepthRef.current += 1;
+          setDragOverImage(true);
+        }
+      }}
+      onDragOver={(ev) => {
+        if (onDragOverExternal?.(ev)) return;
+        if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+          ev.preventDefault();
+          setDragOverImage(true);
+        }
+      }}
+      onDragLeave={(ev) => {
+        if (!isFileDragEvent(ev) && dragDepthRef.current === 0) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        const rel = ev.relatedTarget as Node | null;
+        if (dragDepthRef.current === 0 || !rel || !ev.currentTarget.contains(rel)) {
+          clearDragImage();
+        }
+      }}
+      onDrop={(ev) => {
+        clearDragImage();
+        const dropTarget = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-block-index]');
+        const dropIdx = dropTarget ? Number(dropTarget.getAttribute('data-block-index')) : null;
+        if (onDropExternal?.(ev, Number.isInteger(dropIdx) ? dropIdx : null)) return;
+        const imgs = extractClipboardImageFiles(ev.dataTransfer);
+        if (imgs.length > 0 && onUploadImage && !readOnly) {
+          ev.preventDefault();
+          void handleInsertImageFiles(
+            imgs,
+            activeIndex !== null ? { blockIndex: activeIndex } : undefined,
+          );
+        }
+      }}
+    >
+      {uploadingCount > 0 && (
+        <div className="qe-upload-banner" role="status">
+          正在上传媒体…
+        </div>
+      )}
+      {doc.blocks.length === 0 && (
+        <div
+          className="qe-block-row"
+          data-kind="paragraph"
+          onClick={() => {
+            if (!readOnly) {
+              setActiveSel({ start: 0, end: 0 });
+              setActiveIndexAt(0, '');
+            }
+          }}
+        >
+          {activeIndex === 0 && !readOnly ? (
+            <ActiveLiveBlock
+              raw=""
+              initialSelStart={0}
+              initialSelEnd={0}
+              syncRev={syncRev}
+              revealHighlightSyntax={revealHighlightSyntax}
+              labels={labels}
+              placeholder={effectivePlaceholder}
+              onChange={(nextRaw, s, e, undoKind) =>
+                emitLocalChange(
+                  nextRaw,
+                  undoKind ?? 'typing',
+                  { activeIndex: 0, selStart: s, selEnd: e, virtualEmptyIndex: null },
+                  { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                )
+              }
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onExit={() => setActiveIndexAt(null)}
+            />
+          ) : (
+            <div className="qe-block-rendered qe-syntax">{effectivePlaceholder}</div>
+          )}
+        </div>
+      )}
+
+      {(() => {
+        const imgOccurrences = new Map<string, number>();
+        return doc.blocks.flatMap((block, index) => {
+        if (hiddenIndices.has(index)) return [];
+        const nodes: React.ReactNode[] = [];
+        if (index > 0) {
+          const extraBefore = countExtraBlankLines(block.before);
+          const activeSlot =
+            virtualEmptyIndex === index && !readOnly && extraBefore > 0 && virtualEmptySlot !== null
+              ? Math.min(virtualEmptySlot, extraBefore - 1)
+              : null;
+          for (let k = 0; k < extraBefore; k += 1) {
+            const slotIndex = k;
+            if (activeSlot === slotIndex) {
+              // Replace the clicked blank line in place so existing content never shifts down.
+              nodes.push(renderVirtualEmptyRow(index));
+              continue;
+            }
+            nodes.push(
+              <div
+                key={`sp-${index}-${slotIndex}`}
+                className="qe-block-row qe-blank-line"
+                data-md-blank-line=""
+                aria-hidden="true"
+                onClick={() => {
+                  if (readOnly || hasActiveTextSelection()) return;
+                  setVirtualEmptyIndex(index);
+                  setVirtualEmptySlot(slotIndex);
+                  setActiveSel({ start: 0, end: 0 });
+                  setActiveBlock({ index, raw: '' });
+                }}
+              />,
+            );
+          }
+          if (virtualEmptyIndex === index && !readOnly && activeSlot === null) {
+            nodes.push(renderVirtualEmptyRow(index));
+          }
+        } else if (virtualEmptyIndex === index && !readOnly) {
+          nodes.push(renderVirtualEmptyRow(index));
+        }
+        let renderKey: string;
+        let standaloneImgOcc = 0;
+        if (block.kind === 'image') {
+          const parsedKey = parseBearImageLine(block.raw)?.src ?? block.raw;
+          standaloneImgOcc = imgOccurrences.get(parsedKey) ?? 0;
+          imgOccurrences.set(parsedKey, standaloneImgOcc + 1);
+          renderKey = `img-${parsedKey}-${standaloneImgOcc}`;
+        } else {
+          renderKey =
+            virtualEmptyIndex !== null && index >= virtualEmptyIndex
+              ? `b-${index + 1}`
+              : `b-${index}`;
+        }
+        const isActive = activeIndex === index && !readOnly;
+        const canFold = block.kind === 'heading' && foldRangeByHeading.has(index);
+        const isFolded = foldedHeadings.has(index);
+        const headingLv =
+          block.kind === 'heading' && block.level && block.level >= 1 && block.level <= 6
+            ? (block.level as HeadingLevel)
+            : null;
+
+        // Interactive table / image blocks render directly without switching to raw text
+        const flashCls = flashBlockIndices.has(index) ? ' is-flash' : '';
+        const flashAttr = flashBlockIndices.has(index) ? 'true' : undefined;
+        if (block.kind === 'table' && !isActive) {
+          nodes.push(
+            <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="table" data-block-index={index} data-md-flash={flashAttr}>
+              <TableBlockEditor
+                raw={block.raw}
+                readOnly={readOnly}
+                labels={labels}
+                onChange={(nextRaw) => commitBlock(index, nextRaw)}
+              />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'image') {
+          const parsedImg = parseBearImageLine(block.raw);
+          const matchedImgAnns = parsedImg && annotations
+            ? annotations.filter((a) =>
+                a.selectors.some((sel) => sel.resourceRef === parsedImg.src || sel.exact === block.raw),
+              )
+            : [];
+          const imageTagCount = new Set(matchedImgAnns.flatMap((a) => a.tags)).size;
+          const buildImgDraft = (): AnnotationDraft => ({
+            kind: 'image',
+            excerpt: parsedImg?.alt || '图片',
+            selectors: [
+              {
+                kind: 'image',
+                startOffset: blockOffsets[index] ?? 0,
+                endOffset: (blockOffsets[index] ?? 0) + block.raw.length,
+                resourceRef: parsedImg?.src,
+                exact: block.raw,
+                blockKind: 'image',
+              },
+            ],
+          });
+          const toRect = (el: HTMLElement): AnnotationAnchorRect => {
+            const r = el.getBoundingClientRect();
+            return { top: r.top, left: r.left, width: r.width, height: r.height };
+          };
+          const galleryKey = parsedImg ? `${parsedImg.src}#${standaloneImgOcc}` : '';
+          const galleryIdx = galleryIndexByKey.get(galleryKey) ?? 0;
+          nodes.push(
+            <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="image" data-block-index={index} data-md-flash={flashAttr}>
+              <ImageBlock
+                raw={block.raw}
+                readOnly={readOnly}
+                snapWidths={allImageWidths}
+                imageDims={imageDims}
+                mediaMeta={parsedImg ? imageMediaMeta?.[parsedImg.src] : undefined}
+                deferOffscreen={smartLazyImages}
+                labels={labels}
+                tagCount={imageTagCount}
+                onOpenGallery={
+                  onOpenGallery && parsedImg && !isVideoMediaUrl(parsedImg.src) && !isRawPhotoUrl(parsedImg.src)
+                    ? () =>
+                        onOpenGallery({
+                          src: parsedImg.src,
+                          alt: parsedImg.alt,
+                          blockIndex: index,
+                          galleryIndex: galleryIdx,
+                        })
+                    : undefined
+                }
+                onTag={
+                  onRequestTagSelection
+                    ? (anchorEl) => {
+                        const existing = matchedImgAnns[0];
+                        if (existing && onAnnotationClick) {
+                          onAnnotationClick(existing, toRect(anchorEl));
+                        } else {
+                          onRequestTagSelection(buildImgDraft(), toRect(anchorEl));
+                        }
+                      }
+                    : undefined
+                }
+                onTagBadgeClick={
+                  onAnnotationClick || onRequestTagSelection
+                    ? (anchorEl) => {
+                        const existing = matchedImgAnns[0];
+                        if (existing && onAnnotationClick) {
+                          onAnnotationClick(existing, toRect(anchorEl));
+                        } else if (onRequestTagSelection) {
+                          onRequestTagSelection(buildImgDraft(), toRect(anchorEl));
+                        }
+                      }
+                    : undefined
+                }
+                onChange={(nextRaw) => commitBlock(index, nextRaw)}
+                onDelete={() => {
+                  const remaining = doc.blocks
+                    .filter((_, i) => i !== index)
+                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                  const nextMarkdown = serializeMarkdownDocument({
+                    blocks: remaining,
+                    tail: remaining.length === 0 ? '' : doc.tail,
+                  });
+                  setVirtualEmptyIndex(null);
+                  setActiveIndexAt(null);
+                  emitLocalChange(
+                    nextMarkdown,
+                    'boundary',
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                  );
+                }}
+              />
+            </div>,
+          );
+          return nodes;
+        }
+
+        const headingGutter =
+          headingLv && (!readOnly || canFold) ? (
+            <span className="qe-heading-gutter">
+              {canFold && (
+                <button
+                  type="button"
+                  className="qe-fold-btn"
+                  aria-expanded={!isFolded}
+                  aria-label={isFolded ? labels.expandSection : labels.foldSection}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    toggleFold(index);
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 12 12"
+                    width="10"
+                    height="10"
+                    aria-hidden="true"
+                    style={{
+                      display: 'block',
+                      transform: isFolded ? 'rotate(-90deg)' : undefined,
+                      transition: 'transform 120ms ease',
+                    }}
+                  >
+                    <path d="M2.6 4.2 6 8.1l3.4-3.9Z" fill="currentColor" />
+                  </svg>
+                </button>
+              )}
+              {!readOnly && (
+                <HeadingLevelBadge
+                  level={headingLv}
+                  menuOpen={headingMenu?.index === index}
+                  labels={labels}
+                  onToggleMenu={(anchor) =>
+                    setHeadingMenu((cur) =>
+                      cur?.index === index ? null : { index, anchor },
+                    )
+                  }
+                />
+              )}
+            </span>
+          ) : null;
+
+        if (isActive) {
+          const activeEl = (
+            <ActiveLiveBlock
+              raw={block.raw}
+              initialSelStart={activeSel.start}
+              initialSelEnd={activeSel.end}
+              syncRev={syncRev}
+              initialCaretAffinity={activeSel.affinity}
+              revealHighlightSyntax={revealHighlightSyntax}
+              labels={labels}
+              onChange={(nextRaw, s, e, undoKind) => {
+                const prevSel = { start: activeSel.start, end: activeSel.end };
+                if (nextRaw.length === 0) {
+                  const remaining = doc.blocks
+                    .filter((_, i) => i !== index)
+                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                  const nextMarkdown = serializeMarkdownDocument({
+                    blocks: remaining,
+                    tail: remaining.length === 0 ? '' : doc.tail,
+                  });
+                  const safeIdx = Math.max(0, Math.min(index, remaining.length));
+                  if (remaining.length === 0) {
+                    setVirtualEmptyIndex(null);
+                    setVirtualEmptySlot(null);
+                    setActiveSel({ start: 0, end: 0 });
+                    setActiveBlock({ index: 0, raw: '' });
+                    setSyncRev((r) => r + 1);
+                    emitLocalChange(
+                      nextMarkdown,
+                      'boundary',
+                      { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                      { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                    );
+                  } else {
+                    setVirtualEmptyIndex(safeIdx);
+                    setVirtualEmptySlot(null);
+                    setActiveSel({ start: 0, end: 0 });
+                    setActiveBlock({ index: safeIdx, raw: '' });
+                    setSyncRev((r) => r + 1);
+                    emitLocalChange(
+                      nextMarkdown,
+                      'boundary',
+                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: safeIdx },
+                      { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                    );
+                  }
+                  return;
+                }
+                const parsedNext = parseMarkdownDocument(nextRaw);
+                if (parsedNext.blocks.length > 1) {
+                  // Never leave split lines behind to duplicate on subsequent IME commits / edits.
+                  const spliced = parsedNext.blocks.map((b, i) =>
+                    i === 0 ? { ...b, before: doc.blocks[index]?.before ?? '' } : b,
+                  );
+                  const beforeBlocks = doc.blocks.slice(0, index);
+                  const afterBlocks = doc.blocks.slice(index + 1).map((b, i) =>
+                    i === 0 && !b.before ? { ...b, before: '\n\n' } : b,
+                  );
+                  const nextBlocks = [...beforeBlocks, ...spliced, ...afterBlocks];
+                  const targetIdx = index + spliced.length - 1;
+                  const targetRaw = spliced[spliced.length - 1]!.raw;
+                  const prefixRemoved = Math.max(0, nextRaw.length - targetRaw.length);
+                  const ns = Math.max(0, Math.min(targetRaw.length, s - prefixRemoved));
+                  const ne = Math.max(ns, Math.min(targetRaw.length, e - prefixRemoved));
+                  setActiveSel({ start: ns, end: ne });
+                  setActiveIndexAt(targetIdx, targetRaw);
+                  setSyncRev((r) => r + 1);
+                  emitLocalChange(
+                    serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                    'boundary',
+                    { activeIndex: targetIdx, selStart: ns, selEnd: ne, virtualEmptyIndex: null },
+                    { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                  );
+                  return;
+                }
+                setActiveSel({ start: s, end: e });
+                setActiveIndexAt(index, nextRaw);
+                commitBlock(index, nextRaw, undoKind ?? 'typing', { start: s, end: e }, prevSel);
+              }}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onSplitBlock={(left, right) => {
+                const nextDoc = splitBlock(doc, index, left, right);
+                const nextVirtual = right.length === 0 ? index + 1 : null;
+                setActiveSel({ start: 0, end: 0 });
+                setVirtualEmptyIndex(nextVirtual);
+                setVirtualEmptySlot(null);
+                setActiveBlock({ index: index + 1, raw: right });
+                emitLocalChange(
+                  serializeMarkdownDocument(nextDoc),
+                  'boundary',
+                  {
+                    activeIndex: nextVirtual === null ? index + 1 : null,
+                    selStart: 0,
+                    selEnd: 0,
+                    virtualEmptyIndex: nextVirtual,
+                  },
+                  {
+                    activeIndex: index,
+                    selStart: activeSel.start,
+                    selEnd: activeSel.end,
+                    virtualEmptyIndex: null,
+                  },
+                );
+              }}
+              onMergeWithPrev={
+                index > 0
+                  ? (tail) => {
+                      const prevRaw = doc.blocks[index - 1]!.raw;
+                      const merged = prevRaw + tail;
+                      const nextBlocks = doc.blocks
+                        .filter((_, i) => i !== index)
+                        .map((b, i) => (i === index - 1 ? { ...b, raw: merged } : b));
+                      setActiveSel({ start: prevRaw.length, end: prevRaw.length });
+                      setActiveIndexAt(index - 1, merged);
+                      emitLocalChange(
+                        serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                        'boundary',
+                        {
+                          activeIndex: index - 1,
+                          selStart: prevRaw.length,
+                          selEnd: prevRaw.length,
+                          virtualEmptyIndex: null,
+                        },
+                        {
+                          activeIndex: index,
+                          selStart: 0,
+                          selEnd: 0,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                    }
+                  : undefined
+              }
+              onNavigateBlock={(dir) => {
+                const target = index + dir;
+                if (target >= 0 && target < doc.blocks.length) {
+                  setActiveSel({ start: 0, end: 0 });
+                  setActiveIndexAt(target, doc.blocks[target]!.raw);
+                }
+              }}
+              onExit={() => setActiveIndexAt(null)}
+              onWikiQuery={setWikiQuery}
+              onPasteImages={
+                onUploadImage
+                  ? (files, split) => {
+                      void handleInsertImageFiles(files, {
+                        blockIndex: index,
+                        splitStart: split.start,
+                        splitEnd: split.end,
+                      });
+                    }
+                  : undefined
+              }
+            />
+          );
+          nodes.push(
+            <div
+              key={renderKey}
+              className="qe-block-row"
+              data-kind={block.kind}
+              data-active-block-index={index}
+            >
+              {headingLv ? (
+                <div className="qe-heading-wrap" data-heading-level={headingLv}>
+                  {headingGutter}
+                  {activeEl}
+                </div>
+              ) : (
+                activeEl
+              )}
+              {filteredWiki.length > 0 && (
+                <div className="qe-wiki-suggest" role="listbox" aria-label="笔记链接建议">
+                  {filteredWiki.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="qe-wiki-suggest-item"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        const open = block.raw.lastIndexOf('[[', activeSel.end);
+                        if (open >= 0) {
+                          const replaced =
+                            block.raw.slice(0, open) +
+                            `[[${item.title}]]` +
+                            block.raw.slice(activeSel.end);
+                          commitBlock(index, replaced);
+                          const pos = open + item.title.length + 4;
+                          setActiveSel({ start: pos, end: pos });
+                        }
+                        setWikiQuery(null);
+                      }}
+                    >
+                      <span>{item.title}</span>
+                      {item.subtitle && (
+                        <span className="qe-wiki-suggest-sub">{item.subtitle}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>,
+          );
+          return nodes;
+        }
+
+        const enterBlock = (ev?: React.MouseEvent<HTMLElement>) => {
+          if (readOnly || hasActiveTextSelection()) return;
+          if (!ev) {
+            setActiveSel({ start: block.raw.length, end: block.raw.length });
+            setActiveIndexAt(index, block.raw);
+            return;
+          }
+          const targetRow =
+            ev.currentTarget.closest<HTMLElement>('[data-block-index]') ?? ev.currentTarget;
+          const { offset, affinity } = resolveBlockOffsetAtClientPoint(
+            targetRow,
+            block,
+            index,
+            ev.clientX,
+            ev.clientY,
+          );
+          setActiveSel({ start: offset, end: offset, affinity });
+          setActiveIndexAt(index, block.raw);
+        };
+
+        // Inactive rendered blocks
+        if (block.kind === 'hr') {
+          nodes.push(
+            <div key={renderKey} className="qe-block-row" data-kind="hr" onClick={(ev) => enterBlock(ev)}>
+              <hr className="qe-hr" />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'code') {
+          if (isWhiteboardCodeBlock(block.raw)) {
+            const wbOrdinal = doc.blocks
+              .slice(0, index)
+              .filter((b) => b.kind === 'code' && isWhiteboardCodeBlock(b.raw)).length;
+            const wbKey = `${whiteboardDocId ?? 'local'}:wb:${wbOrdinal}`;
+            nodes.push(
+              <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
+                <WhiteboardBlock
+                  raw={block.raw}
+                  readOnly={readOnly}
+                  colorScheme={colorScheme}
+                  storageKey={wbKey}
+                  initialViewMode={whiteboardModeMap?.[wbKey]}
+                  onViewModeChange={(mode) => onWhiteboardModeChange?.(wbKey, mode)}
+                  exportMetaDefaults={exportMetaDefaults}
+                  onUploadImage={onUploadImage}
+                  onChange={(nextRaw) => commitBlock(index, nextRaw, 'boundary')}
+                  onDelete={() => {
+                    const remaining = doc.blocks
+                      .filter((_, i) => i !== index)
+                      .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                    emitLocalChange(
+                      serializeMarkdownDocument({
+                        blocks: remaining,
+                        tail: remaining.length === 0 ? '' : doc.tail,
+                      }),
+                      'boundary',
+                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                    );
+                  }}
+                />
+              </div>,
+            );
+            return nodes;
+          }
+          nodes.push(
+            <div key={renderKey} className="qe-block-row" data-kind="code">
+              <CodeBlockView raw={block.raw} labels={labels} onClick={() => enterBlock()} />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'comment') {
+          nodes.push(
+            <div
+              key={renderKey}
+              className="qe-block-row"
+              data-kind="comment"
+              onClick={(ev) => enterBlock(ev)}
+            >
+              <span className="qe-comment-hidden-chip">comment</span>
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'footnote') {
+          const def = parseFootnoteDefLine(block.raw);
+          nodes.push(
+            <div
+              key={renderKey}
+              className="qe-block-row qe-footnote-def"
+              data-kind="footnote"
+              data-md-footnote-def={def?.id ?? ''}
+              onClick={(ev) => enterBlock(ev)}
+            >
+              <strong>[^{def?.id}]</strong>
+              <span>
+                {renderSafeInlineNodes(
+                  def?.body ?? block.raw,
+                  parseInlineLiveTokens(def?.body ?? block.raw),
+                  inlineHandlers,
+                )}
+              </span>
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'heading' && headingLv) {
+          const match = /^(\s{0,3}#{1,6}[ \t]+)(.*)$/.exec(block.raw);
+          const prefixLen = match?.[1]?.length ?? 0;
+          const body = match?.[2] ?? block.raw;
+          nodes.push(
+            <div
+              key={renderKey}
+              className={`qe-block-row${flashCls}`}
+              data-kind="heading"
+              data-block-index={index}
+              data-md-block-rendered=""
+              data-md-flash={flashAttr}
+              onClick={(ev) => enterBlock(ev)}
+            >
+              <div className="qe-heading-wrap" data-heading-level={headingLv}>
+                {headingGutter}
+                <div className={`qe-block-rendered qe-h${headingLv}`}>
+                  {renderSafeInlineNodes(body, parseInlineLiveTokens(body), inlineHandlers, 'h', prefixLen)}
+                </div>
+              </div>
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'quote') {
+          const quoteLines = block.raw.split('\n');
+          let quoteCursor = 0;
+          nodes.push(
+            <div
+              key={renderKey}
+              className={`qe-block-row qe-quote qe-block-rendered${flashCls}`}
+              data-kind="quote"
+              data-block-index={index}
+              data-md-block-rendered=""
+              data-md-flash={flashAttr}
+              onClick={(ev) => enterBlock(ev)}
+            >
+              {quoteLines.flatMap((line, li) => {
+                const lineStart = quoteCursor;
+                quoteCursor += line.length + 1;
+                const prefixLen = /^\s{0,3}>\s?/.exec(line)?.[0].length ?? 0;
+                const body = line.slice(prefixLen);
+                const rendered = renderSafeInlineNodes(
+                  body,
+                  parseInlineLiveTokens(body),
+                  inlineHandlers,
+                  `q${li}`,
+                  lineStart + prefixLen,
+                );
+                return li === 0 ? rendered : [<br key={`qbr-${li}`} />, ...rendered];
+              })}
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'list') {
+          const lines = block.raw.split('\n');
+          const hasTodo = lines.some((l) => Boolean(parseTodoLine(l)));
+          if (hasTodo) {
+            let todoCursor = 0;
+            nodes.push(
+              <div
+                key={renderKey}
+                className={`qe-block-row${flashCls}`}
+                data-kind="list"
+                data-block-index={index}
+                data-md-block-rendered=""
+                data-md-flash={flashAttr}
+              >
+                <ul className="qe-list is-todo">
+                  {lines.map((line, li) => {
+                    const lineStart = todoCursor;
+                    todoCursor += line.length + 1;
+                    const todo = parseTodoLine(line);
+                    if (!todo) {
+                      return (
+                        <li key={li} onClick={(ev) => enterBlock(ev)}>
+                          {renderSafeInlineNodes(line, parseInlineLiveTokens(line), inlineHandlers, `tl${li}`, lineStart)}
+                        </li>
+                      );
+                    }
+                    const body = todo.body.trimStart();
+                    const prefixLen = line.length - body.length;
+                    return (
+                      <li
+                        key={li}
+                        className={`qe-todo-item${todo.checked ? ' is-checked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="qe-todo-checkbox"
+                          checked={todo.checked}
+                          disabled={readOnly}
+                          aria-label={labels.todoAria(todo.checked)}
+                          onChange={() =>
+                            commitBlock(index, toggleTodoLineInBlock(block.raw, li))
+                          }
+                        />
+                        <span
+                          className="qe-todo-text"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            enterBlock(ev);
+                          }}
+                        >
+                          {renderSafeInlineNodes(
+                            body,
+                            parseInlineLiveTokens(body),
+                            inlineHandlers,
+                            `td${li}`,
+                            lineStart + prefixLen,
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>,
+            );
+            return nodes;
+          }
+          const Tag = block.ordered ? 'ol' : 'ul';
+          let listCursor = 0;
+          nodes.push(
+            <div
+              key={renderKey}
+              className={`qe-block-row${flashCls}`}
+              data-kind="list"
+              data-block-index={index}
+              data-md-block-rendered=""
+              data-md-flash={flashAttr}
+              onClick={(ev) => enterBlock(ev)}
+            >
+              <Tag className="qe-list">
+                {lines.map((line, li) => {
+                  const lineStart = listCursor;
+                  listCursor += line.length + 1;
+                  const prefixLen = /^\s*(?:[-*+]|\d+[.)])\s+/.exec(line)?.[0].length ?? 0;
+                  const body = line.slice(prefixLen);
+                  return (
+                    <li key={li}>
+                      {renderSafeInlineNodes(body, parseInlineLiveTokens(body), inlineHandlers, `li${li}`, lineStart + prefixLen)}
+                    </li>
+                  );
+                })}
+              </Tag>
+            </div>,
+          );
+          return nodes;
+        }
+
+        // Paragraph — detect Bear embedded attachment links (`[file.ext](url)<!-- {"embed":"true"} -->`)
+        const parsedAttachment = parseBearAttachmentLine(block.raw);
+        if (parsedAttachment && isSafeLiveUrl(parsedAttachment.href)) {
+          nodes.push(
+            <div
+              key={renderKey}
+              className={`qe-block-row${flashCls}`}
+              data-kind="attachment"
+              data-block-index={index}
+              data-md-flash={flashAttr}
+            >
+              <AttachmentBlock
+                name={parsedAttachment.name}
+                href={parsedAttachment.href}
+                raw={block.raw}
+                defaultPreview={parsedAttachment.preview}
+                readOnly={readOnly}
+                snapWidths={allImageWidths}
+                labels={labels}
+                onChange={(nextRaw) => commitBlock(index, nextRaw)}
+                onDelete={
+                  !readOnly
+                    ? () => {
+                        const doc = parseMarkdownDocument(latestValueRef.current);
+                        if (index < 0 || index >= doc.blocks.length) return;
+                        const nextBlocks = doc.blocks.filter((_, bi) => bi !== index);
+                        emitLocalChange(
+                          serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                          'boundary',
+                          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                        );
+                      }
+                    : undefined
+                }
+              />
+            </div>,
+          );
+          return nodes;
+        }
+
+        // Paragraph — detect pure multi-image Bear rows (`![](a)<!-- {...} -->![](b)<!-- {...} -->`)
+        // and render real interactive ImageBlocks side-by-side instead of leaking raw URLs.
+        const paraTokens = parseInlineLiveTokens(block.raw);
+        const imageRefTokens = paraTokens.filter((n): n is Extract<LiveInlineNode, { type: 'imageRef' }> => n.type === 'imageRef');
+        const isPureImageRow =
+          imageRefTokens.length > 0 &&
+          paraTokens.every((n) => n.type === 'imageRef' || (n.type === 'text' && block.raw.slice(n.start, n.end).trim().length === 0));
+        if (isPureImageRow) {
+          nodes.push(
+            <div
+              key={renderKey}
+              className={`qe-block-row qe-image-row${flashCls}`}
+              data-kind="image-row"
+              data-block-index={index}
+              data-md-flash={flashAttr}
+            >
+              {imageRefTokens.map((imgNode, ri) => {
+                const sliceRaw = block.raw.slice(imgNode.start, imgNode.end);
+                const occ = imgOccurrences.get(imgNode.src) ?? 0;
+                imgOccurrences.set(imgNode.src, occ + 1);
+                const gIdx = galleryIndexByKey.get(`${imgNode.src}#${occ}`) ?? 0;
+                const matchedRowAnns = annotations
+                  ? annotations.filter((a) =>
+                      a.selectors.some((sel) => sel.resourceRef === imgNode.src || sel.exact === sliceRaw),
+                    )
+                  : [];
+                const rowTagCount = new Set(matchedRowAnns.flatMap((a) => a.tags)).size;
+                const rowImgDraft = (): AnnotationDraft => ({
+                  kind: 'image',
+                  excerpt: imgNode.alt || '图片',
+                  selectors: [
+                    {
+                      kind: 'image',
+                      startOffset: (blockOffsets[index] ?? 0) + imgNode.start,
+                      endOffset: (blockOffsets[index] ?? 0) + imgNode.end,
+                      resourceRef: imgNode.src,
+                      exact: sliceRaw,
+                      blockKind: 'image',
+                    },
+                  ],
+                });
+                const toRect = (el: HTMLElement): AnnotationAnchorRect => {
+                  const r = el.getBoundingClientRect();
+                  return { top: r.top, left: r.left, width: r.width, height: r.height };
+                };
+                return (
+                  <div key={`${imgNode.src}-${ri}`} className="qe-image-row-item">
+                    <ImageBlock
+                      raw={sliceRaw}
+                      readOnly={readOnly}
+                      snapWidths={allImageWidths}
+                      imageDims={imageDims}
+                      mediaMeta={imageMediaMeta?.[imgNode.src]}
+                      deferOffscreen={smartLazyImages}
+                      labels={labels}
+                      tagCount={rowTagCount}
+                      onOpenGallery={
+                        onOpenGallery && !isVideoMediaUrl(imgNode.src) && !isRawPhotoUrl(imgNode.src)
+                          ? () =>
+                              onOpenGallery({
+                                src: imgNode.src,
+                                alt: imgNode.alt,
+                                blockIndex: index,
+                                galleryIndex: gIdx,
+                              })
+                          : undefined
+                      }
+                      onTag={
+                        onRequestTagSelection
+                          ? (anchorEl) => {
+                              const existing = matchedRowAnns[0];
+                              if (existing && onAnnotationClick) {
+                                onAnnotationClick(existing, toRect(anchorEl));
+                              } else {
+                                onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
+                              }
+                            }
+                          : undefined
+                      }
+                      onTagBadgeClick={
+                        onAnnotationClick || onRequestTagSelection
+                          ? (anchorEl) => {
+                              const existing = matchedRowAnns[0];
+                              if (existing && onAnnotationClick) {
+                                onAnnotationClick(existing, toRect(anchorEl));
+                              } else if (onRequestTagSelection) {
+                                onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
+                              }
+                            }
+                          : undefined
+                      }
+                      onChange={(nextSlice) => {
+                        const nextRaw =
+                          block.raw.slice(0, imgNode.start) + nextSlice + block.raw.slice(imgNode.end);
+                        commitBlock(index, nextRaw);
+                      }}
+                      onDelete={() => {
+                        const nextRaw = (
+                          block.raw.slice(0, imgNode.start) + block.raw.slice(imgNode.end)
+                        ).trim();
+                        if (!nextRaw) {
+                          const remaining = doc.blocks
+                            .filter((_, i) => i !== index)
+                            .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                          emitLocalChange(
+                            serializeMarkdownDocument({
+                              blocks: remaining,
+                              tail: remaining.length === 0 ? '' : doc.tail,
+                            }),
+                            'boundary',
+                            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                          );
+                        } else {
+                          commitBlock(index, nextRaw);
+                        }
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>,
+          );
+          return nodes;
+        }
+        nodes.push(
+          <div
+            key={renderKey}
+            className={`qe-block-row qe-block-rendered${flashCls}`}
+            data-kind="paragraph"
+            data-block-index={index}
+            data-md-block-rendered=""
+            data-md-flash={flashAttr}
+            onClick={(ev) => enterBlock(ev)}
+          >
+            {renderSafeInlineNodes(block.raw, paraTokens, inlineHandlers, 'p', 0)}
+          </div>,
+        );
+        return nodes;
+      });
+      })()}
+      {(() => {
+        const extraTail = doc.blocks.length > 0 ? countExtraBlankLines(doc.tail) : 0;
+        const activeTailSlot =
+          doc.blocks.length > 0 &&
+          virtualEmptyIndex === doc.blocks.length &&
+          !readOnly &&
+          extraTail > 0 &&
+          virtualEmptySlot !== null
+            ? Math.min(virtualEmptySlot, extraTail - 1)
+            : null;
+        return (
+          <>
+            {Array.from({ length: extraTail }).map((_, k) =>
+              activeTailSlot === k ? (
+                renderVirtualEmptyRow(doc.blocks.length)
+              ) : (
+                <div
+                  key={`tail-sp-${k}`}
+                  className="qe-block-row qe-blank-line"
+                  data-md-blank-line=""
+                  aria-hidden="true"
+                  onClick={() => {
+                    if (readOnly || hasActiveTextSelection()) return;
+                    setVirtualEmptyIndex(doc.blocks.length);
+                    setVirtualEmptySlot(k);
+                    setActiveSel({ start: 0, end: 0 });
+                    setActiveBlock({ index: doc.blocks.length, raw: '' });
+                  }}
+                />
+              ),
+            )}
+            {doc.blocks.length > 0 &&
+              virtualEmptyIndex === doc.blocks.length &&
+              !readOnly &&
+              activeTailSlot === null &&
+              renderVirtualEmptyRow(doc.blocks.length)}
+          </>
+        );
+      })()}
+      {!readOnly && (
+        <div
+          className="qe-bottom-hit-zone"
+          data-md-bottom-hit-zone=""
+          aria-hidden="true"
+          onClick={focusBottomCanvas}
+        />
+      )}
+
+      {selectionFab && (
+        <div
+          role="toolbar"
+          aria-label="选区操作工具栏"
+          className={`qe-selection-toolbar${selectionFab.below ? ' is-below' : ''}`}
+          data-md-selection-toolbar=""
+          style={{ top: `${selectionFab.top}px`, left: `${selectionFab.left}px` }}
+          onMouseDown={(ev) => ev.preventDefault()}
+        >
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                className={`qe-sel-btn${selectionFab.activeFormats.bold ? ' is-active' : ''}`}
+                data-md-sel-action="bold"
+                aria-label="加粗"
+                aria-pressed={selectionFab.activeFormats.bold}
+                title="加粗 (⌘B)"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  applyInlineFormatToRenderedSelection('bold');
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4.5 2.5h4.2a2.6 2.6 0 0 1 0 5.2H4.5z" />
+                  <path d="M4.5 7.7h4.9a2.9 2.9 0 0 1 0 5.8H4.5z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`qe-sel-btn${selectionFab.activeFormats.italic ? ' is-active' : ''}`}
+                data-md-sel-action="italic"
+                aria-label="斜体"
+                aria-pressed={selectionFab.activeFormats.italic}
+                title="斜体 (⌘I)"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  applyInlineFormatToRenderedSelection('italic');
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10.5 2.5h-3M8.5 13.5h-3M9.5 2.5l-3 11" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`qe-sel-btn${selectionFab.activeFormats.underline ? ' is-active' : ''}`}
+                data-md-sel-action="underline"
+                aria-label="下划线"
+                aria-pressed={selectionFab.activeFormats.underline}
+                title="下划线 (⌘U)"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  applyInlineFormatToRenderedSelection('underline');
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4.5 2.5v4.6a3.5 3.5 0 0 0 7 0V2.5M3.5 13.5h9" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`qe-sel-btn${selectionFab.activeFormats.strike ? ' is-active' : ''}`}
+                data-md-sel-action="strike"
+                aria-label="删除线"
+                aria-pressed={selectionFab.activeFormats.strike}
+                title="删除线 (⇧⌘U)"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  applyInlineFormatToRenderedSelection('strike');
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2.5 8h11" />
+                  <path d="M10.8 5c-.3-1.2-1.4-2-2.9-2-1.7 0-2.9.9-2.9 2.2 0 1.4 1.1 2 2.9 2.5" />
+                  <path d="M5.1 11.1c.4 1.2 1.5 1.9 3 1.9 1.7 0 2.9-.9 2.9-2.2 0-.6-.2-1.1-.6-1.5" />
+                </svg>
+              </button>
+              <div className="qe-sel-hl-wrap">
+                <button
+                  type="button"
+                  className={`qe-sel-btn${selectionFab.activeFormats.highlight ? ' is-active' : ''}`}
+                  data-md-sel-action="highlight"
+                  aria-label="马克笔高亮（选择颜色）"
+                  aria-haspopup="menu"
+                  aria-expanded={highlightPaletteOpen}
+                  aria-pressed={selectionFab.activeFormats.highlight}
+                  title="马克笔高亮 (⇧⌘M，点击选 5 色)"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setHighlightPaletteOpen((open) => !open);
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m9.5 2.5 4 4-6.5 6.5-3 .5.5-3L9.5 2.5Z" />
+                    <path
+                      d="M3 13.5h10"
+                      stroke={
+                        selectionFab.activeHighlightColor
+                          ? BEAR_HIGHLIGHT_DOT_MAP[selectionFab.activeHighlightColor]
+                          : 'currentColor'
+                      }
+                      strokeWidth={selectionFab.activeHighlightColor ? 2.2 : 1.6}
+                    />
+                  </svg>
+                </button>
+                {highlightPaletteOpen && (
+                  <div
+                    className={`qe-sel-hl-palette${selectionFab.below ? ' is-below' : ''}`}
+                    role="menu"
+                    aria-label="选择马克笔颜色"
+                    data-md-sel-highlight-palette=""
+                    onMouseDown={(ev) => ev.preventDefault()}
+                  >
+                    {BEAR_HIGHLIGHT_SWATCHES.map((swatch) => {
+                      const active = selectionFab.activeHighlightColor === swatch.color;
+                      return (
+                        <button
+                          key={swatch.color}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          aria-label={swatch.label}
+                          title={active ? `取消${swatch.label}` : swatch.label}
+                          data-md-sel-highlight-color={swatch.color}
+                          className={`qe-sel-hl-dot${active ? ' is-active' : ''}`}
+                          style={{ ['--qe-hl-dot' as string]: swatch.dot }}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            setHighlightPaletteOpen(false);
+                            applyInlineFormatToRenderedSelection('highlight', swatch.color);
+                          }}
+                        />
+                      );
+                    })}
+                    {selectionFab.activeFormats.highlight && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="清除高亮"
+                        title="清除高亮"
+                        data-md-sel-highlight-clear=""
+                        className="qe-sel-hl-clear"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setHighlightPaletteOpen(false);
+                          applyInlineFormatToRenderedSelection('highlight', null);
+                        }}
+                      >
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <span className="qe-sel-divider" aria-hidden="true" />
+            </>
+          )}
+          <button
+            type="button"
+            className={`qe-sel-btn${selectionCopied ? ' is-copied' : ''}`}
+            data-md-sel-action="copy"
+            aria-label={selectionCopied ? '已复制' : '复制'}
+            title={selectionCopied ? '已复制' : '复制 (⌘C)'}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              const text = selectionFab.text;
+              if (!text) return;
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(text).catch(() => {});
+              } else {
+                try {
+                  document.execCommand('copy');
+                } catch {
+                  // ignore
+                }
+              }
+              setSelectionCopied(true);
+              window.setTimeout(() => setSelectionCopied(false), 1200);
+            }}
+          >
+            {selectionCopied ? (
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m3 8.5 3.2 3.2L13 4.8" />
+              </svg>
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6" />
+                <path d="M10.5 5.5V4.2A1.2 1.2 0 0 0 9.3 3H4.2A1.2 1.2 0 0 0 3 4.2v5.1a1.2 1.2 0 0 0 1.2 1.2h1.3" />
+              </svg>
+            )}
+          </button>
+          {!readOnly && onRequestTagSelection && selectionFab.draft && (
+            <button
+              type="button"
+              className="qe-sel-btn is-accent"
+              data-md-selection-tag-fab=""
+              data-md-sel-action="tag"
+              aria-label="给所选内容贴标签"
+              title="贴标签 (⌘⇧T)"
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const current = selectionFab;
+                if (!current.draft) return;
+                setSelectionFab(null);
+                onRequestTagSelection(current.draft, current.rect);
+              }}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 8.5V3a.5.5 0 0 1 .5-.5h5.5L13.5 7.5a1 1 0 0 1 0 1.4l-4.6 4.6a1 1 0 0 1-1.4 0L2.5 8.5Z" />
+                <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+          )}
+        </div>
+      )}
+      {!readOnly && headingMenu && doc.blocks[headingMenu.index] && (
+        <HeadingLevelMenu
+          anchorEl={headingMenu.anchor}
+          currentLevel={
+            (doc.blocks[headingMenu.index]!.level as HeadingLevel) ?? 1
+          }
+          labels={labels}
+          onSelect={(level) => {
+            const target = doc.blocks[headingMenu.index]!;
+            const next = setHeadingLevel(
+              { value: target.raw, selectionStart: 0, selectionEnd: 0 },
+              level,
+            );
+            commitBlock(headingMenu.index, next.value);
+            setHeadingMenu(null);
+          }}
+          onDismiss={() => setHeadingMenu(null)}
+        />
+      )}
+    </div>
+  );
+}

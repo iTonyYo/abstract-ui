@@ -1,0 +1,208 @@
+import { useState } from 'react';
+import { isAudioMediaUrl, isRawPhotoUrl, isSafeLiveUrl } from '@qipao/markdown';
+import { isVideoMediaUrl, VideoBlock } from './VideoBlock.tsx';
+import type { EditorLabels } from './types.ts';
+
+export interface AttachmentBlockProps {
+  name: string;
+  href: string;
+  raw: string;
+  /** Whether Bear flagged this embed with `"preview": "true"` (e.g. PDF preview). */
+  defaultPreview?: boolean;
+  readOnly?: boolean;
+  snapWidths?: ReadonlyArray<number>;
+  labels?: EditorLabels;
+  onChange: (nextRaw: string) => void;
+  onDelete?: () => void;
+  onTag?: (anchorEl: HTMLElement) => void;
+  tagCount?: number;
+  onTagBadgeClick?: (anchorEl: HTMLElement) => void;
+}
+
+function getFileExt(name: string, href: string): string {
+  const cleanHref = (href || '').split(/[?#]/)[0] ?? '';
+  const src = name.includes('.') ? name : cleanHref;
+  const base = src.split('/').pop() ?? src;
+  const idx = base.lastIndexOf('.');
+  if (idx < 0 || idx === base.length - 1) return 'FILE';
+  return base.slice(idx + 1).toUpperCase().slice(0, 8);
+}
+
+function withDownloadParam(href: string): string {
+  if (!href.startsWith('/api/')) return href;
+  return href.includes('?') ? `${href}&download=1` : `${href}?download=1`;
+}
+
+function attachmentTone(ext: string): string {
+  if (ext === 'PDF') return 'is-pdf';
+  if (['ZIP', 'TAR', 'GZ', 'TGZ', '7Z', 'RAR'].includes(ext)) return 'is-archive';
+  if (['XLS', 'XLSX', 'CSV', 'TSV', 'NUMBERS'].includes(ext)) return 'is-sheet';
+  if (['DOC', 'DOCX', 'PAGES', 'RTF', 'MD', 'TXT'].includes(ext)) return 'is-doc';
+  if (['DNG', 'HEIC', 'HEIF', 'RAW', 'CR2', 'NEF', 'ARW'].includes(ext)) return 'is-raw';
+  if (['PEM', 'KEY', 'CRT', 'PUB', 'CONF', 'CONFIG', 'INI', 'TOML', 'YAML', 'YML', 'JSON'].includes(ext)) return 'is-config';
+  if (['MP3', 'M4A', 'WAV', 'FLAC', 'AAC', 'OGG'].includes(ext)) return 'is-audio';
+  return 'is-generic';
+}
+
+/**
+ * Renders Bear-compatible embedded attachments:
+ * - Videos (`.mp4`, `.mov`, `.webm`, `.m4v`) delegate cleanly to `VideoBlock`.
+ * - Audio (`.mp3`, `.m4a`, `.wav`, `.flac`, `.aac`, `.ogg`) renders a compact inline audio card.
+ * - PDFs, archives, Office docs, configs, and camera RAW files (`.dng`, `.heic`) render
+ *   an Apple-style frosted attachment card with forced-download safety and inline PDF preview.
+ */
+export function AttachmentBlock({
+  name,
+  href,
+  raw,
+  defaultPreview = false,
+  readOnly = false,
+  snapWidths = [],
+  labels,
+  onChange,
+  onDelete,
+  onTag,
+  tagCount = 0,
+  onTagBadgeClick,
+}: AttachmentBlockProps) {
+  const safeHref = isSafeLiveUrl(href) ? href : null;
+  const ext = getFileExt(name, href);
+  const isPdf = ext === 'PDF' || /\.pdf(?:[?#]|$)/i.test(href);
+  const [previewOpen, setPreviewOpen] = useState(Boolean(defaultPreview && isPdf));
+
+  if (!safeHref) {
+    return <span className="qe-syntax">{raw}</span>;
+  }
+
+  // Delegate Bear video link embeds `[clip.mp4](url)<!-- {"embed":"true"} -->` to VideoBlock.
+  if (isVideoMediaUrl(safeHref)) {
+    const videoRaw = `![${name.replace(/[[\]\r\n]/g, '')}](${safeHref})`;
+    return (
+      <VideoBlock
+        raw={videoRaw}
+        readOnly={readOnly}
+        snapWidths={snapWidths}
+        labels={labels}
+        onChange={onChange}
+        onDelete={onDelete}
+        onTag={onTag}
+        tagCount={tagCount}
+        onTagBadgeClick={onTagBadgeClick}
+      />
+    );
+  }
+
+  const displayName = name || safeHref.split('/').pop()?.split('?')[0] || '附件';
+  const downloadHref = withDownloadParam(safeHref);
+  const tone = attachmentTone(ext);
+  const isAudio = isAudioMediaUrl(safeHref);
+  const isRaw = isRawPhotoUrl(safeHref);
+  const subtitle = isRaw
+    ? `${ext} 原始照片 · 点击下载`
+    : isPdf
+      ? 'PDF 文档'
+      : isAudio
+        ? '音频附件'
+        : `${ext} 附件`;
+
+  return (
+    <div className={`qe-attachment-card ${tone}`} data-md-attachment="">
+      <div className="qe-attachment-head">
+        <div className="qe-attachment-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+            <path d="M14 2v6h6" />
+          </svg>
+        </div>
+        <div className="qe-attachment-meta">
+          <div className="qe-attachment-name" title={displayName}>
+            {displayName}
+          </div>
+          <div className="qe-attachment-sub">{subtitle}</div>
+        </div>
+        <div className="qe-attachment-actions">
+          {tagCount > 0 && (
+            <button
+              type="button"
+              className="qe-attachment-btn"
+              aria-label={`查看附件标签（${tagCount}）`}
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                (onTagBadgeClick ?? onTag)?.(ev.currentTarget);
+              }}
+            >
+              #{tagCount}
+            </button>
+          )}
+          {isPdf && (
+            <button
+              type="button"
+              className="qe-attachment-btn"
+              data-md-attachment-preview=""
+              aria-expanded={previewOpen}
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setPreviewOpen((v) => !v);
+              }}
+            >
+              {previewOpen ? '收起' : '预览'}
+            </button>
+          )}
+          <a
+            href={downloadHref}
+            download={displayName}
+            rel="noopener noreferrer nofollow"
+            className="qe-attachment-btn is-primary"
+            data-md-attachment-download=""
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            下载
+          </a>
+          {!readOnly && onDelete && (
+            <button
+              type="button"
+              className="qe-attachment-btn is-danger"
+              data-md-attachment-delete=""
+              aria-label="删除附件"
+              title="删除附件"
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onDelete();
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isAudio && (
+        <audio
+          className="qe-attachment-audio"
+          src={safeHref}
+          controls
+          preload="metadata"
+          onClick={(ev) => ev.stopPropagation()}
+        />
+      )}
+
+      {isPdf && previewOpen && (
+        <object
+          className="qe-attachment-pdf"
+          data={safeHref}
+          type="application/pdf"
+          aria-label={displayName}
+        >
+          <div className="qe-attachment-sub">
+            当前浏览器无法内嵌预览此 PDF，请点击右上角「下载」查看。
+          </div>
+        </object>
+      )}
+    </div>
+  );
+}

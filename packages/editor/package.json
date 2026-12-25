@@ -1,0 +1,33 @@
+{
+  "name": "@qipao/editor",
+  "version": "0.1.0",
+  "description": "Zero-business controlled Bear 2 Markdown live editor and hierarchical tag rail built on abstract-ui design tokens",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0",
+    "react-dom": ">=19.0.0"
+  },
+  "dependencies": {
+    "@qipao/collab": "workspace:*",
+    "@qipao/markdown": "workspace:*",
+    "@qipao/taxonomy": "workspace:*"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./editor.css": "./src/editor.css"
+  },
+  "files": [
+    "src",
+    "package.json",
+    "!**/*.stories.tsx",
+    "!**/*.stories.ts"
+  ]
+}

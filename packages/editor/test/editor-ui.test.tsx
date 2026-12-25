@@ -1,0 +1,3264 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { render, fireEvent, act, cleanup } from '@testing-library/react';
+import { buildPersonalDataTrie, EDITOR_SYS_TRIE_PATHS } from '@qipao/taxonomy';
+import {
+  clampScrollAssistSpeed,
+  extractMarkdownImages,
+  ImageBlock,
+  ImageGalleryCarousel,
+  MarkdownEditor,
+  ScrollAssist,
+  ScrollRail,
+  TagTreeRail,
+} from '../src/index.ts';
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('@qipao/editor controlled Bear 2 components', () => {
+  test('renders Bear 2 screenshot syntax, interactive todo toggle, wiki links, tags, and table controls', () => {
+    let latest = '# 我是谁？\n\n*hello* **我怎么知道** 唉...\n\n~下划线~ ~~删除线~~ ==高亮==\n\n> ddsdd fff\n\n- [ ] 待办\n\n[[目标文档|别名]] #project plan#';
+    const onWiki: string[] = [];
+    const onTag: string[] = [];
+    const { container, getByRole, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onWikiLinkClick={(target) => onWiki.push(target)}
+        onTagClick={(path) => onTag.push(path)}
+      />,
+    );
+
+    expect(container.querySelector('[data-md-heading-badge="1"]')).not.toBeNull();
+    expect(container.querySelector('u')?.textContent).toBe('下划线');
+    expect(container.querySelector('del')?.textContent).toBe('删除线');
+    expect(container.querySelector('mark')?.textContent).toBe('高亮');
+    expect(container.querySelector('.qe-quote')).not.toBeNull();
+
+    const checkbox = getByRole('checkbox');
+    fireEvent.click(checkbox);
+    expect(latest).toContain('- [x] 待办');
+
+    rerender(<MarkdownEditor value={latest} onChange={(next) => (latest = next)} onWikiLinkClick={(t) => onWiki.push(t)} onTagClick={(p) => onTag.push(p)} />);
+    const wiki = container.querySelector('.qe-wikilink');
+    expect(wiki?.textContent).toBe('别名');
+    fireEvent.click(wiki!);
+    expect(onWiki).toEqual(['目标文档']);
+
+    const tag = container.querySelector('.qe-hashtag');
+    expect(tag?.textContent).toBe('#project plan#');
+    fireEvent.click(tag!);
+    expect(onTag).toEqual(['project plan']);
+  });
+
+  test('renders TagTreeRail with system branches, immediate expand on click, and right-click subtree/CRUD menu', () => {
+    const trie = buildPersonalDataTrie({
+      docs: [
+        { id: 'd1', tags: ['工作/设计/系统'], pinned: true },
+        { id: 'd2', tags: [], shared: true },
+      ],
+    });
+    const events: string[] = [];
+    const { container, getByText, queryByText } = render(
+      <TagTreeRail
+        trie={trie}
+        selectedTriePath={EDITOR_SYS_TRIE_PATHS.ALL}
+        onSelectTriePath={(p) => events.push(`sel:${p}`)}
+        onRenameTag={(p) => events.push(`ren:${p}`)}
+        onDeleteTag={(p) => events.push(`del:${p}`)}
+      />,
+    );
+
+    fireEvent.click(getByText('与我共享'));
+    expect(events).toContain(`sel:${EDITOR_SYS_TRIE_PATHS.SHARED}`);
+
+    // Inline hover action buttons are removed; actions live in the context menu.
+    expect(container.querySelector('.qe-tree-actions')).toBeNull();
+
+    // Clicking outer parent node immediately expands only its direct child (`设计`), not grandchild (`系统`).
+    fireEvent.click(getByText('工作'));
+    expect(queryByText('设计')).not.toBeNull();
+    expect(queryByText('系统')).toBeNull();
+
+    // Right-clicking opens context menu with recursive expand/collapse + rename + delete.
+    const workRow = container.querySelector<HTMLElement>('.qe-tree-row[data-trie-path="__tag__/工作"]')!;
+    fireEvent.contextMenu(workRow, { clientX: 80, clientY: 120 });
+    fireEvent.click(getByText('展开全部子级'));
+    expect(queryByText('系统')).not.toBeNull();
+
+    fireEvent.contextMenu(workRow, { clientX: 80, clientY: 120 });
+    fireEvent.click(getByText('折叠全部子级'));
+    expect(queryByText('设计')).toBeNull();
+
+    fireEvent.contextMenu(workRow, { clientX: 80, clientY: 120 });
+    fireEvent.click(getByText('重命名标签'));
+    expect(events).toContain('ren:工作');
+
+    fireEvent.contextMenu(workRow, { clientX: 80, clientY: 120 });
+    fireEvent.click(getByText('删除标签'));
+    expect(events).toContain('del:工作');
+  });
+
+  test('renders unified TagTreeRail without section headers, separators, or empty virtual tags', () => {
+    const trie = buildPersonalDataTrie({
+      docs: [{ id: 'd1', tags: ['旅行/西藏'] }],
+    });
+    const { container, queryByText } = render(
+      <TagTreeRail
+        mode="unified"
+        trie={trie}
+        selectedTriePath={EDITOR_SYS_TRIE_PATHS.ALL}
+        onSelectTriePath={() => {}}
+      />,
+    );
+
+    expect(container.querySelector('.qe-tree-section')).toBeNull();
+    expect(container.querySelector('.qe-tree-sep')).toBeNull();
+    expect(queryByText('全部文档')).not.toBeNull();
+    expect(queryByText('旅行')).not.toBeNull();
+    expect(queryByText('与我共享')).toBeNull();
+    expect(queryByText('置顶')).toBeNull();
+    expect(queryByText('未分类')).toBeNull();
+    expect(queryByText('归档')).toBeNull();
+    expect(queryByText('废纸篓')).toBeNull();
+  });
+
+  test('pressing Enter at end of heading immediately opens a new empty body line and commits typed text', () => {
+    let latest = '# hello';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    const headingRow = container.querySelector('.qe-block-row[data-kind="heading"]')!;
+    expect(headingRow.querySelector('.qe-heading-wrap[data-heading-level="1"]')).not.toBeNull();
+    fireEvent.click(headingRow);
+    expect(headingRow.querySelector('.qe-heading-wrap[data-heading-level="1"] [data-md-block-active-input]')).not.toBeNull();
+    const activeHeading = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(activeHeading, { key: 'Enter' });
+
+    // Re-render with updated markdown (`# hello\n\n`)
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    expect(latest).toBe('# hello\n\n');
+    const virtualRow = container.querySelector('[data-md-virtual-empty]');
+    expect(virtualRow).not.toBeNull();
+    expect(virtualRow?.getAttribute('data-kind')).toBe('paragraph');
+    const activeBody = virtualRow?.querySelector<HTMLElement>('[data-md-block-active-input]');
+    expect(activeBody).not.toBeNull();
+    expect(activeBody?.getAttribute('data-block-cls')).toBe('');
+    // Heading must no longer be active
+    expect(container.querySelector('.qe-block-row[data-kind="heading"] [data-md-block-active-input]')).toBeNull();
+
+    // Typing on the new body line writes a normal paragraph below the heading
+    activeBody!.textContent = 'world';
+    fireEvent.input(activeBody!);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('# hello\n\nworld');
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+  });
+
+  test('clicking bottom blank canvas below heading opens a new body line ready for input', () => {
+    let latest = '# hello';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    const hitZone = container.querySelector('[data-md-bottom-hit-zone]');
+    expect(hitZone).not.toBeNull();
+    fireEvent.click(hitZone!);
+    const virtualRow = container.querySelector('[data-md-virtual-empty]');
+    expect(virtualRow).not.toBeNull();
+    const activeBody = virtualRow?.querySelector<HTMLElement>('[data-md-block-active-input]');
+    expect(activeBody).not.toBeNull();
+    expect(activeBody?.getAttribute('data-placeholder')).toBe('');
+
+    activeBody!.textContent = 'tail';
+    fireEvent.input(activeBody!);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('# hello\n\ntail');
+  });
+
+  test('preserves non-collapsed native text selection when mouse drag releases on rendered block', () => {
+    const { container } = render(
+      <MarkdownEditor
+        value={'# hello\n\nselectable paragraph'}
+        onChange={() => {}}
+      />,
+    );
+    const pRow = container.querySelector('.qe-block-row[data-kind="paragraph"]')!;
+    const textNode = pRow.querySelector('span')?.firstChild ?? pRow.firstChild!;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 10);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    fireEvent.click(pRow);
+    // Must stay rendered (not collapse selection by mounting ActiveLiveBlock!)
+    expect(container.querySelector('[data-md-block-active-input]')).toBeNull();
+    expect(sel.toString()).toBe('selectable');
+    sel.removeAllRanges();
+  });
+
+  test('preserves hidden heading prefix `# ` when editing text inside active H1', () => {
+    let latest = '# sfaa';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const headingRow = container.querySelector('.qe-block-row[data-kind="heading"]')!;
+    fireEvent.click(headingRow);
+    const activeHeading = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    // In active H1 with caret at end (raw len 6 >= prefix len 2), `# ` is hidden in DOM textContent.
+    expect(activeHeading.textContent?.replaceAll('\u200B', '')).toBe('sfaa');
+
+    // Append ` dasa` to visible text and trigger input — hidden `# ` MUST remain intact!
+    activeHeading.textContent = 'sfaa dasa';
+    fireEvent.input(activeHeading);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('# sfaa dasa');
+    expect(container.querySelector('.qe-heading-wrap[data-heading-level="1"]')).not.toBeNull();
+  });
+
+  test('deletes multi-block rendered selection in one Backspace press', () => {
+    let latest = '# hello\n\nhi\n\ndf d\n\n?';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const rows = container.querySelectorAll<HTMLElement>('[data-block-index]');
+    expect(rows.length).toBe(4);
+    const startText = rows[1]!.querySelector('span')!.firstChild!;
+    const endText = rows[3]!.querySelector('span')!.firstChild!;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(startText, 0);
+    range.setEnd(endText, 1);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('# hello');
+  });
+
+  test('renders Bear 2.3+ purple highlight without showing emoji when inactive, and preserves markers on edit', () => {
+    let latest = '？==🟣Day1==【帕羊镇】';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const mark = container.querySelector('mark');
+    expect(mark).not.toBeNull();
+    expect(mark?.getAttribute('data-highlight-color')).toBe('purple');
+    expect(mark?.textContent).toBe('Day1');
+    expect(container.textContent).not.toContain('🟣');
+
+    // Click paragraph to activate at end (outside `==🟣Day1==`) and append `!`
+    const pRow = container.querySelector('.qe-block-row[data-kind="paragraph"]')!;
+    fireEvent.click(pRow);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.querySelector('mark')?.getAttribute('data-highlight-color')).toBe('purple');
+    expect(active.textContent?.replaceAll('\u200B', '')).toBe('？Day1【帕羊镇】');
+    active.textContent = '？Day1【帕羊镇】!';
+    fireEvent.input(active);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('？==🟣Day1==【帕羊镇】!');
+  });
+
+  test('applies Shift+Cmd+M marker highlight on rendered selection with accurate raw offsets after hidden syntax', () => {
+    let latest = '？==🟣Day1==【帕羊镇】 →265km/4h/铺装路→ 【昂仁浪措湖】';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const pRow = container.querySelector('.qe-block-row[data-kind="paragraph"]')!;
+    const tailLeaf = Array.from(pRow.querySelectorAll('span[data-rs]')).find((el) =>
+      el.textContent?.includes('铺装路→'),
+    )!;
+    const textNode = tailLeaf.firstChild!;
+    const idxStart = textNode.textContent!.indexOf('铺装路→');
+    const idxEnd = textNode.textContent!.indexOf('【昂仁浪措湖】') + '【昂仁浪措湖】'.length;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(textNode, idxStart);
+    range.setEnd(textNode, idxEnd);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    fireEvent.keyDown(window, { key: 'M', code: 'KeyM', metaKey: true, shiftKey: true });
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('？==🟣Day1==【帕羊镇】 →265km/4h/==铺装路→ 【昂仁浪措湖】==');
+    const marks = container.querySelectorAll('mark');
+    expect(marks.length).toBe(2);
+    expect(marks[0]?.getAttribute('data-highlight-color')).toBe('purple');
+    expect(marks[1]?.textContent).toBe('铺装路→ 【昂仁浪措湖】');
+    sel.removeAllRanges();
+  });
+
+  test('uploads pasted image file and embeds it as a Bear image block', async () => {
+    let latest = '正文';
+    const uploadedNames: string[] = [];
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onUploadImage={async (file) => {
+          uploadedNames.push(file.name);
+          return { url: '/api/uploads/files/test-photo.png', alt: '旅行照片' };
+        }}
+      />,
+    );
+    const root = container.querySelector('.qe-editor')!;
+    const imgFile = new File([new Uint8Array([137, 80, 78, 71])], 'trip.png', {
+      type: 'image/png',
+    });
+    fireEvent.paste(root, {
+      clipboardData: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => imgFile }],
+        files: [imgFile],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(uploadedNames).toEqual(['trip.png']);
+    expect(latest).toBe('正文\n\n![旅行照片](/api/uploads/files/test-photo.png)');
+    expect(container.querySelector('[data-md-image] img')?.getAttribute('src')).toBe(
+      '/api/uploads/files/test-photo.png',
+    );
+  });
+
+  test('hides blockquote > prefix in active edit mode like Bear, preserves raw > on edit, and unwraps on Backspace', () => {
+    let latest = '> ddsdd fff';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const quoteRow = container.querySelector('.qe-block-row.qe-quote')!;
+    expect(quoteRow.textContent).toBe('ddsdd fff');
+    fireEvent.click(quoteRow);
+
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.getAttribute('data-block-cls')).toBe('quote');
+    expect(active.textContent?.replaceAll('\u200B', '')).toBe('ddsdd fff');
+    expect(active.textContent).not.toContain('>');
+
+    // Editing inside active quote preserves raw `> ` prefix
+    active.textContent = 'ddsdd fff!';
+    fireEvent.input(active);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('> ddsdd fff!');
+    expect(active.textContent?.replaceAll('\u200B', '')).toBe('ddsdd fff!');
+
+    // Backspace at visual start unwraps `> ` back to plain paragraph
+    const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(leaf, 0);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(latest).toBe('ddsdd fff!');
+  });
+
+  test('ignores stale local echo props so rapid typing never deletes chars or jumps caret backward', () => {
+    let latest = '> hff';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    fireEvent.click(container.querySelector('.qe-block-row.qe-quote')!);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+
+    // User types `h` then `e` rapidly before host commits `> hffh`
+    active.textContent = 'hffh';
+    fireEvent.input(active);
+    active.textContent = 'hffhe';
+    fireEvent.input(active);
+    expect(latest).toBe('> hffhe');
+
+    // Host commits stale earlier echo `> hffh`
+    rerender(
+      <MarkdownEditor
+        value="> hffh"
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(active.textContent?.replaceAll('\u200B', '')).toBe('hffhe');
+
+    // Next keystroke `l` appends cleanly at the end instead of before `e`
+    active.textContent = 'hffhel';
+    fireEvent.input(active);
+    expect(latest).toBe('> hffhel');
+  });
+
+  test('supports document-level Cmd+Z / Shift+Cmd+Z across Enter, multi-block delete, and rendered selections', () => {
+    let latest = '# Title';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    // Click heading, move caret to end, press Enter, type a new body line
+    fireEvent.click(container.querySelector('.qe-block-row[data-kind="heading"]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const hLeaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(hLeaf, hLeaf.textContent!.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    active.textContent = 'Body line';
+    fireEvent.input(active);
+    sync();
+    expect(latest).toBe('# Title\n\nBody line');
+
+    // Undo body line -> empty line created by Enter, undo again -> `# Title`
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('# Title\n\n');
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('# Title');
+
+    // Redo twice -> `# Title\n\nBody line`
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toBe('# Title\n\n');
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toBe('# Title\n\nBody line');
+
+    // Exit edit mode, select across both blocks, delete with Backspace, then undo restores both blocks
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, {
+      key: 'Escape',
+    });
+    sync();
+    const rows = container.querySelectorAll('.qe-block-row');
+    const startText = rows[0]!.querySelector('span[data-rs]')!.firstChild!;
+    const endText = rows[1]!.querySelector('span[data-rs]')!.firstChild!;
+    const delRange = document.createRange();
+    delRange.setStart(startText, 0);
+    delRange.setEnd(endText, endText.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(delRange);
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    sync();
+    expect(latest).not.toBe('# Title\n\nBody line');
+
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('# Title\n\nBody line');
+  });
+
+  test('stays on the same blank line when backspacing the single character on a new line', () => {
+    let latest = '上一行正文';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    // Click bottom hit zone to create a new blank line and type `》`
+    fireEvent.click(container.querySelector('[data-md-bottom-hit-zone]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    active.textContent = '》';
+    fireEvent.input(active);
+    sync();
+    expect(latest).toBe('上一行正文\n\n》');
+
+    // Backspace deletes `》` and MUST stay on the new blank line (NOT jump up into `上一行正文`)
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(leaf, 1);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    sync();
+
+    expect(latest).toBe('上一行正文');
+    // Previous line MUST stay rendered (inactive), and virtual empty input stays active on its own line
+    expect(container.querySelector('[data-md-block-rendered]')?.textContent).toBe('上一行正文');
+    const virtualEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(virtualEmpty).not.toBeNull();
+    expect(virtualEmpty?.textContent?.replaceAll('\u200B', '')).toBe('');
+
+    // Typing again inserts right onto that same new line
+    virtualEmpty!.textContent = '新';
+    fireEvent.input(virtualEmpty!);
+    sync();
+    expect(latest).toBe('上一行正文\n\n新');
+
+    // Undo restores blank line then `》`
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('上一行正文');
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('上一行正文\n\n》');
+  });
+
+  test('Shift+Enter inside blockquote keeps one quote block with hidden > prefix and never duplicates lines on IME commit', () => {
+    let latest = '> fffdsd 发发发';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    fireEvent.click(container.querySelector('.qe-block-row.qe-quote')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(leaf, leaf.textContent!.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.mouseUp(active);
+
+    // Shift+Enter inserts `\n> ` inside the same quote block
+    fireEvent.keyDown(active, { key: 'Enter', shiftKey: true });
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> ');
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(1);
+
+    // Typing / IME commit on line 2 stays inside the single quote block with zero duplication
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.textContent).not.toContain('>');
+    fireEvent.compositionStart(active);
+    active.textContent = 'fffdsd 发发发\n啊说法是否';
+    fireEvent.compositionEnd(active);
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 啊说法是否');
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(1);
+
+    fireEvent.compositionStart(active);
+    active.textContent = 'fffdsd 发发发\n啊说法是否发沙发上';
+    fireEvent.compositionEnd(active);
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 啊说法是否发沙发上');
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(1);
+  });
+
+  test('pressing Enter repeatedly on an empty trailing line creates lossless blank lines and preserves them when typing', () => {
+    let latest = '> fffdsd 发发发\n> 123assay';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    fireEvent.click(container.querySelector('[data-md-bottom-hit-zone]')!);
+    let vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vEmpty, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vEmpty, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n\n');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
+
+    // Backspace steps up 1 blank line cleanly instead of jumping into the quote
+    fireEvent.keyDown(vEmpty, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // Typing preserves the extra blank line before the new paragraph
+    vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vEmpty.textContent = '新段落';
+    fireEvent.input(vEmpty);
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n新段落');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+  });
+
+  test('deletes image block via hover button and restores it cleanly on Cmd+Z', () => {
+    let latest = '前面\n\n![图](/api/uploads/files/demo.png)\n\n后面';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    const delBtn = container.querySelector<HTMLButtonElement>('[data-md-image-delete]');
+    expect(delBtn).not.toBeNull();
+    fireEvent.click(delBtn!);
+    sync();
+    expect(latest).toBe('前面\n\n后面');
+    expect(container.querySelector('[data-md-image]')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true });
+    sync();
+    expect(latest).toBe('前面\n\n![图](/api/uploads/files/demo.png)\n\n后面');
+    expect(container.querySelector('[data-md-image]')).not.toBeNull();
+  });
+
+  test('supports polymorphic tagging on images and selected text ranges via callbacks and Cmd+Shift+T', () => {
+    const md = '前文 重点内容 后文\n\n![路线图](/api/uploads/files/map.png)';
+    const requested: Array<{ kind: string; excerpt: string; resourceRef?: string; exact?: string }> = [];
+    const { container } = render(
+      <MarkdownEditor
+        value={md}
+        onChange={() => {}}
+        annotations={[
+          {
+            id: 'ann_img_1',
+            docId: 'd1',
+            tags: ['西藏/地图'],
+            kind: 'image',
+            excerpt: '路线图',
+            selectors: [{ kind: 'image', resourceRef: '/api/uploads/files/map.png', blockKind: 'image' }],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]}
+        onRequestTagSelection={(draft) => {
+          requested.push({
+            kind: draft.kind,
+            excerpt: draft.excerpt,
+            resourceRef: draft.selectors[0]?.resourceRef,
+            exact: draft.selectors[0]?.exact,
+          });
+        }}
+      />,
+    );
+
+    // Tagged image shows count chip `#1`
+    expect(container.querySelector('[data-md-image-tag-chip]')?.textContent).toBe('#1');
+    fireEvent.click(container.querySelector('[data-md-image-tag]')!);
+    expect(requested[0]).toMatchObject({
+      kind: 'image',
+      excerpt: '路线图',
+      resourceRef: '/api/uploads/files/map.png',
+    });
+
+    // Cmd+Shift+T on text selection produces text selector with exact excerpt
+    const pLeaf = container.querySelector('.qe-block-row[data-kind="paragraph"] span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(pLeaf, 3);
+    r.setEnd(pLeaf, 7);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.keyDown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true });
+    expect(requested[1]).toMatchObject({
+      kind: 'text',
+      excerpt: '重点内容',
+      exact: '重点内容',
+    });
+  });
+
+  test('places caret at clicked position and line start instead of jumping to end of line', () => {
+    window.getSelection()?.removeAllRanges();
+    const sample = 'ddddddddddasasa我是谁我怎么知道呢？';
+    const { container } = render(
+      <MarkdownEditor value={sample} onChange={() => {}} />,
+    );
+
+    const row = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    const leaf = row.querySelector<HTMLElement>('span[data-rs]')!;
+    const textNode = leaf.firstChild!;
+
+    // Case 1: clicking left of the first character places caret at offset 0.
+    row.getBoundingClientRect = () =>
+      ({ left: 40, top: 20, right: 440, bottom: 44, width: 400, height: 24, x: 40, y: 20, toJSON: () => ({}) });
+    leaf.getBoundingClientRect = () =>
+      ({ left: 40, top: 20, right: 320, bottom: 44, width: 280, height: 24, x: 40, y: 20, toJSON: () => ({}) });
+
+    fireEvent.click(row, { clientX: 12, clientY: 32 });
+    const activeAfterLeftClick = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(activeAfterLeftClick).not.toBeNull();
+    const selAfterLeft = window.getSelection()!;
+    expect(selAfterLeft.anchorOffset).toBe(0);
+
+    // Exit active block via Escape and click in the middle via caretRangeFromPoint.
+    fireEvent.keyDown(activeAfterLeftClick, { key: 'Escape' });
+    expect(container.querySelector('[data-md-block-active-input]')).toBeNull();
+    const row2 = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    const leaf2 = row2.querySelector<HTMLElement>('span[data-rs]')!;
+    const textNode2 = leaf2.firstChild!;
+    row2.getBoundingClientRect = () =>
+      ({ left: 40, top: 20, right: 440, bottom: 44, width: 400, height: 24, x: 40, y: 20, toJSON: () => ({}) });
+    leaf2.getBoundingClientRect = () =>
+      ({ left: 40, top: 20, right: 320, bottom: 44, width: 280, height: 24, x: 40, y: 20, toJSON: () => ({}) });
+
+    const docAny = document as unknown as Record<string, unknown>;
+    const origRange = docAny.caretRangeFromPoint;
+    const origPos = docAny.caretPositionFromPoint;
+    docAny.caretPositionFromPoint = undefined;
+    docAny.caretRangeFromPoint = () => {
+      const r = document.createRange();
+      r.setStart(textNode2, 5);
+      r.collapse(true);
+      return r;
+    };
+    try {
+      fireEvent.click(row2, { clientX: 100, clientY: 32 });
+      const activeAfterMidClick = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      expect(activeAfterMidClick).not.toBeNull();
+      const selAfterMid = window.getSelection()!;
+      expect(selAfterMid.anchorOffset).toBe(5);
+    } finally {
+      docAny.caretRangeFromPoint = origRange;
+      docAny.caretPositionFromPoint = origPos;
+    }
+    expect(textNode).not.toBeNull();
+  });
+
+  test('hides == marker syntax by default when caret is inside highlight, and reveals when revealHighlightSyntax=true', () => {
+    const sample = '→26==5km/4h/铺装路==铺装路';
+    const { container, rerender } = render(
+      <MarkdownEditor value={sample} onChange={() => {}} />,
+    );
+    const row = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    const markSpan = row.querySelector<HTMLElement>('mark span[data-rs]')!;
+    const markText = markSpan.firstChild!;
+    const docAny = document as unknown as Record<string, unknown>;
+    const origRange = docAny.caretRangeFromPoint;
+    const origPos = docAny.caretPositionFromPoint;
+    docAny.caretPositionFromPoint = undefined;
+    docAny.caretRangeFromPoint = () => {
+      const r = document.createRange();
+      r.setStart(markText, 2);
+      r.collapse(true);
+      return r;
+    };
+    try {
+      fireEvent.click(row, { clientX: 80, clientY: 20 });
+    } finally {
+      docAny.caretRangeFromPoint = origRange;
+      docAny.caretPositionFromPoint = origPos;
+    }
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.querySelector('mark')).not.toBeNull();
+    expect(active.textContent?.replaceAll('\u200B', '')).not.toContain('==');
+
+    // Enabling revealHighlightSyntax reveals raw `==` markers immediately on the active block.
+    rerender(<MarkdownEditor value={sample} onChange={() => {}} revealHighlightSyntax />);
+    expect(active.textContent?.replaceAll('\u200B', '')).toContain('==5km/4h/铺装路==');
+  });
+
+  test('hides all inline style syntax markers (**, *, ~, ~~, ==, code, link) by default when clicking inside', () => {
+    const sample = '**加粗** *斜体* ~下划线~ ~~删除线~~ ==高亮== `代码` [链接](https://example.com)';
+    const { container, rerender } = render(
+      <MarkdownEditor value={sample} onChange={() => {}} />,
+    );
+    const row = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    const delSpan = row.querySelector<HTMLElement>('del span[data-rs]')!;
+    const delText = delSpan.firstChild!;
+    const docAny = document as unknown as Record<string, unknown>;
+    const origRange = docAny.caretRangeFromPoint;
+    const origPos = docAny.caretPositionFromPoint;
+    docAny.caretPositionFromPoint = undefined;
+    docAny.caretRangeFromPoint = () => {
+      const r = document.createRange();
+      r.setStart(delText, 1);
+      r.collapse(true);
+      return r;
+    };
+    try {
+      fireEvent.click(row, { clientX: 160, clientY: 20 });
+    } finally {
+      docAny.caretRangeFromPoint = origRange;
+      docAny.caretPositionFromPoint = origPos;
+    }
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const hiddenText = active.textContent?.replaceAll('\u200B', '') ?? '';
+    expect(hiddenText).not.toContain('~~');
+    expect(hiddenText).not.toContain('**');
+    expect(hiddenText).not.toContain('==');
+    expect(hiddenText).not.toContain('`');
+    expect(hiddenText).not.toContain('https://example.com');
+    expect(active.querySelector('del')).not.toBeNull();
+    expect(active.querySelector('strong')).not.toBeNull();
+    expect(active.querySelector('mark')).not.toBeNull();
+
+    // Toggling syntax reveal on reveals the active token's raw markers (`~~`).
+    rerender(<MarkdownEditor value={sample} onChange={() => {}} revealHighlightSyntax />);
+    expect(active.textContent?.replaceAll('\u200B', '')).toContain('~~删除线~~');
+  });
+
+  test('shows icon-only selection toolbar (format + copy + tag) and scrolls/flashes focusedAnnotation', async () => {
+    let latest = '第一段普通文字\n\n这里是目标重点片段内容';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onRequestTagSelection={() => {}}
+      />,
+    );
+
+    // Trigger non-collapsed selection with non-zero rect so floating icon toolbar opens.
+    const targetRow = container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"]')[1]!;
+    const targetText = targetRow.querySelector<HTMLElement>('span[data-rs]')!.firstChild!;
+    const r = document.createRange();
+    r.setStart(targetText, 3);
+    r.setEnd(targetText, 9);
+    r.getBoundingClientRect = () =>
+      ({ left: 120, top: 200, right: 240, bottom: 224, width: 120, height: 24, x: 120, y: 200, toJSON: () => ({}) });
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    const origGetRangeAt = sel.getRangeAt.bind(sel);
+    sel.getRangeAt = () => r;
+    document.dispatchEvent(new Event('selectionchange'));
+    await act(async () => {
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+    });
+    sel.getRangeAt = origGetRangeAt;
+
+    const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]');
+    expect(toolbar).not.toBeNull();
+    expect(toolbar?.textContent?.trim()).toBe(''); // icon-only: zero visible text labels
+    for (const action of ['bold', 'italic', 'underline', 'strike', 'highlight', 'copy', 'tag']) {
+      expect(toolbar?.querySelector(`[data-md-sel-action="${action}"]`)).not.toBeNull();
+    }
+
+    // Clicking bold icon formats selected text cleanly.
+    fireEvent.click(toolbar!.querySelector('[data-md-sel-action="bold"]')!);
+    expect(latest).toContain('**目标重点片段**');
+
+    // focusedAnnotation scrolls the matched block into view and marks it flashing.
+    let scrolled = false;
+    const rowBeforeFocus = container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"]')[1]!;
+    rowBeforeFocus.scrollIntoView = () => {
+      scrolled = true;
+    };
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        focusedAnnotation={{
+          nonce: 101,
+          annotation: {
+            id: 'ann-1',
+            docId: 'd1',
+            tags: ['重点'],
+            kind: 'text',
+            excerpt: '目标重点片段',
+            selectors: [{ kind: 'text', exact: '目标重点片段' }],
+            createdAt: '',
+            updatedAt: '',
+          },
+        }}
+      />,
+    );
+    await act(async () => {
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+    });
+    const rowAfter = container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"]')[1]!;
+    expect(scrolled).toBe(true);
+    expect(rowAfter.getAttribute('data-md-flash')).toBe('true');
+  });
+
+  test('hides TagTreeRail row counts when showCounts={false}', () => {
+    const trie = buildPersonalDataTrie({
+      persistedTagPaths: ['西藏/路线'],
+      docs: [{ id: 'd1', tags: ['西藏/路线'], shared: false, pinned: false, archived: false, trashed: false }],
+    });
+    const { container } = render(
+      <TagTreeRail
+        mode="unified"
+        showCounts={false}
+        trie={trie}
+        selectedTriePath={EDITOR_SYS_TRIE_PATHS.ALL}
+        onSelectTriePath={() => {}}
+      />,
+    );
+    expect(container.querySelectorAll('.qe-tree-count')).toHaveLength(0);
+  });
+
+  test('locks caret to the exact end of the aligned visual line when clicking far-right blank margin (Bear-style)', () => {
+    window.getSelection()?.removeAllRanges();
+    const md = '# 标题\n\n- 第一条较短内容\n- 第二条典型场景：PostgreSQL 与事件驱动\n\n末尾段落';
+    const { container } = render(
+      <MarkdownEditor value={md} onChange={() => {}} />,
+    );
+    const editorRoot = container.querySelector<HTMLElement>('.qe-editor')!;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-block-index]'));
+    expect(rows.length).toBe(3);
+
+    // Mock vertical layout: heading (y 20-52), list (y 70-130 with two visual lines), tail paragraph (y 150-174).
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    rows[0]!.getBoundingClientRect = () => mkRect(200, 20, 680, 52);
+    rows[1]!.getBoundingClientRect = () => mkRect(200, 70, 680, 130);
+    rows[2]!.getBoundingClientRect = () => mkRect(200, 150, 680, 174);
+    const listLeaves = Array.from(rows[1]!.querySelectorAll<HTMLElement>('[data-rs][data-re]'));
+    expect(listLeaves.length).toBe(2);
+    listLeaves[0]!.getBoundingClientRect = () => mkRect(222, 72, 360, 96);
+    listLeaves[1]!.getBoundingClientRect = () => mkRect(222, 102, 540, 126);
+
+    // Click far-right blank margin (clientX=1100) aligned with line 2 of the list (clientY=114).
+    fireEvent.click(editorRoot, { clientX: 1100, clientY: 114 });
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active).not.toBeNull();
+    const sel = window.getSelection()!;
+    // Bullet markers (`- `) stay hidden by default in active edit mode (replaced by visual dot decor).
+    const visibleListText = '第一条较短内容\n第二条典型场景：PostgreSQL 与事件驱动';
+    expect(active.querySelectorAll('.qe-active-list-bullet').length).toBe(2);
+    expect(active.textContent).toBe(visibleListText);
+    // Caret must sit right at the end of line 2 (total visible length).
+    const range = sel.getRangeAt(0);
+    const beforeCaret = document.createRange();
+    beforeCaret.selectNodeContents(active);
+    beforeCaret.setEnd(range.startContainer, range.startOffset);
+    expect(beforeCaret.toString().length).toBe(visibleListText.length);
+
+    // Exit and click far-right blank margin aligned with line 1 (clientY=84): must stop at end of line 1!
+    fireEvent.keyDown(active, { key: 'Escape' });
+    const listRowAgain = container.querySelectorAll<HTMLElement>('[data-block-index]')[1]!;
+    listRowAgain.getBoundingClientRect = () => mkRect(200, 70, 680, 130);
+    const listLeavesAgain = Array.from(listRowAgain.querySelectorAll<HTMLElement>('[data-rs][data-re]'));
+    listLeavesAgain[0]!.getBoundingClientRect = () => mkRect(222, 72, 360, 96);
+    listLeavesAgain[1]!.getBoundingClientRect = () => mkRect(222, 102, 540, 126);
+
+    fireEvent.click(editorRoot, { clientX: 1100, clientY: 84 });
+    const active2 = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const r2 = window.getSelection()!.getRangeAt(0);
+    const before2 = document.createRange();
+    before2.selectNodeContents(active2);
+    before2.setEnd(r2.startContainer, r2.startOffset);
+    expect(before2.toString()).toBe('第一条较短内容');
+  });
+
+  test('hides bullet and todo syntax prefixes by default in active edit mode and reveals when revealHighlightSyntax=true', () => {
+    let latest = '* 实时所见即所得\n* 纯图标工具栏';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    fireEvent.click(container.querySelector('.qe-block-row[data-kind="list"]')!);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.querySelectorAll('.qe-active-list-bullet').length).toBe(2);
+    expect(active.textContent?.replaceAll('\u200B', '')).not.toContain('*');
+
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        revealHighlightSyntax
+      />,
+    );
+    expect(active.querySelectorAll('.qe-active-list-bullet').length).toBe(0);
+    expect(active.textContent).toContain('* 实时所见即所得');
+  });
+
+  test('applies upstream caret affinity when clicking far-right margin of a soft-wrapped visual line', () => {
+    window.getSelection()?.removeAllRanges();
+    const md = '气泡文床是一个简洁的 Markdown 知识空间。你可以在这里记录灵感、规划待办、沉淀资料。';
+    const splitIdx = md.indexOf('感');
+    expect(splitIdx).toBeGreaterThan(0);
+
+    const { container } = render(<MarkdownEditor value={md} onChange={() => {}} />);
+    const editorRoot = container.querySelector<HTMLElement>('.qe-editor')!;
+    const row = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    row.getBoundingClientRect = () => mkRect(200, 40, 680, 96);
+
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = function () {
+      return [mkRect(200, 40, 680, 64), mkRect(200, 68, 520, 92)] as unknown as DOMRectList;
+    };
+    rangeProto.getBoundingClientRect = function () {
+      return this.startOffset < splitIdx
+        ? mkRect(200 + this.startOffset * 10, 40, 210 + this.startOffset * 10, 64)
+        : mkRect(200 + (this.startOffset - splitIdx) * 10, 68, 210 + (this.startOffset - splitIdx) * 10, 92);
+    };
+
+    const sel = window.getSelection()! as Selection & {
+      modify?: (alter: string, direction: string, granularity: string) => void;
+    };
+    const origModify = sel.modify;
+    const modifyCalls: Array<{ args: [string, string, string]; fromOffset: number }> = [];
+    sel.modify = (alter: string, direction: string, granularity: string) => {
+      const r = sel.getRangeAt(0);
+      const fromOffset = r.startOffset;
+      modifyCalls.push({ args: [alter, direction, granularity], fromOffset });
+      if (alter === 'move' && direction === 'forward' && granularity === 'lineboundary') {
+        const nextR = document.createRange();
+        nextR.setStart(r.startContainer, Math.min(splitIdx, fromOffset + 1));
+        nextR.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextR);
+      }
+    };
+
+    try {
+      // Click far-right blank margin aligned with wrapped visual line 1 (ending at `灵`).
+      fireEvent.click(editorRoot, { clientX: 980, clientY: 52 });
+      const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      expect(active).not.toBeNull();
+      expect(modifyCalls.length).toBeGreaterThan(0);
+      expect(modifyCalls[0]).toEqual({
+        args: ['move', 'forward', 'lineboundary'],
+        fromOffset: splitIdx - 1,
+      });
+      const finalRange = sel.getRangeAt(0);
+      const before = document.createRange();
+      before.selectNodeContents(active);
+      before.setEnd(finalRange.startContainer, finalRange.startOffset);
+      expect(before.toString()).toBe(md.slice(0, splitIdx));
+      expect(before.toString().endsWith('灵')).toBe(true);
+
+      // Navigating with ArrowLeft must clear upstream affinity so subsequent paints don't snap back.
+      const beforeArrowCount = modifyCalls.length;
+      fireEvent.keyDown(active, { key: 'ArrowLeft' });
+      expect(modifyCalls.length).toBe(beforeArrowCount);
+    } finally {
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+      sel.modify = origModify;
+    }
+  });
+
+  test('supports horizontal image alignment (left/center/right) and full-width toggle via icon bar', () => {
+    let latest = '![插画](/welcome-hero.jpg)<!-- {"width":420} -->';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    // Images default to horizontal center without requiring extra metadata.
+    expect(container.querySelector('[data-md-image]')?.getAttribute('data-align')).toBe('center');
+    fireEvent.click(container.querySelector('[data-md-image-align="left"]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"width":420,"align":"left"} -->');
+    expect(container.querySelector('[data-md-image]')?.getAttribute('data-align')).toBe('left');
+
+    fireEvent.click(container.querySelector('[data-md-image-align="right"]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"width":420,"align":"right"} -->');
+    expect(container.querySelector('[data-md-image]')?.getAttribute('data-align')).toBe('right');
+
+    fireEvent.click(container.querySelector('[data-md-image-full-width]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"fullWidth":true} -->');
+    expect(container.querySelector('[data-md-image]')?.getAttribute('data-full-width')).toBe('true');
+
+    fireEvent.click(container.querySelector('[data-md-image-align="center"]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)');
+  });
+
+  test('keeps activeTagDraft visually highlighted via CSS Custom Highlight API until closed', () => {
+    const g = globalThis as unknown as {
+      CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } };
+      Highlight?: new (...ranges: Range[]) => unknown;
+    };
+    const origCSS = g.CSS;
+    const origHighlight = g.Highlight;
+    const highlights = new Map<string, unknown>();
+    g.CSS = {
+      highlights: {
+        set: (k, h) => {
+          highlights.set(k, h);
+        },
+        delete: (k) => {
+          highlights.delete(k);
+        },
+      },
+    };
+    g.Highlight = class FakeHighlight {
+      ranges: Range[];
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    };
+    try {
+      const md = '气泡文床支持多端实时协同的 Markdown 知识空间。';
+      const exact = '多端实时协同';
+      const start = md.indexOf(exact);
+      const { rerender } = render(
+        <MarkdownEditor
+          value={md}
+          onChange={() => {}}
+          activeTagDraft={{
+            kind: 'text',
+            excerpt: exact,
+            selectors: [{ kind: 'text', exact, startOffset: start, endOffset: start + exact.length }],
+          }}
+        />,
+      );
+      expect(highlights.has('qe-pending-selection')).toBe(true);
+      rerender(<MarkdownEditor value={md} onChange={() => {}} activeTagDraft={null} />);
+      expect(highlights.has('qe-pending-selection')).toBe(false);
+    } finally {
+      g.CSS = origCSS;
+      g.Highlight = origHighlight;
+    }
+  });
+
+  test('applies custom measureWidth CSS variable for per-note and full-width layouts', () => {
+    const { container, rerender } = render(
+      <MarkdownEditor value="测试宽度" onChange={() => {}} measureWidth={980} />,
+    );
+    const root = container.querySelector<HTMLElement>('.qe-editor')!;
+    expect(root.style.getPropertyValue('--qe-measure')).toBe('980px');
+
+    rerender(<MarkdownEditor value="测试宽度" onChange={() => {}} measureWidth="full" />);
+    expect(root.style.getPropertyValue('--qe-measure')).toBe('100%');
+  });
+
+  test('renders fenced ```whiteboard blocks as interactive whiteboard canvas and deletes cleanly', () => {
+    let latest = '前面\n\n```whiteboard\n{"v":1,"h":300,"strokes":[{"c":"ink","w":2,"t":"pen","p":[10,20,40,60]}]}\n```\n\n后面';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(container.querySelector('[data-md-whiteboard]')).not.toBeNull();
+    expect(container.querySelector('canvas')).not.toBeNull();
+    // Clear button removes strokes cleanly into valid fenced whiteboard markdown.
+    fireEvent.click(container.querySelector('button[aria-label="清空白板"]')!);
+    expect(latest).toContain('```whiteboard\n{"v":1,"h":300,"strokes":[]}\n```');
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    fireEvent.click(container.querySelector('[data-md-whiteboard-delete]')!);
+    expect(latest).toBe('前面\n\n后面');
+  });
+
+  test('formats multi-block selection preserving prefixes, keeps selection & active state, and toggles off cleanly', async () => {
+    let latest = '## 标题\n\n第一段文字\n\n第二段文字';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onRequestTagSelection={() => {}}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+          onRequestTagSelection={() => {}}
+        />,
+      );
+
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = () =>
+      [mkRect(120, 120, 260, 144), mkRect(120, 200, 260, 224)] as unknown as DOMRectList;
+    rangeProto.getBoundingClientRect = () => mkRect(120, 120, 260, 224);
+
+    try {
+      const rows = container.querySelectorAll<HTMLElement>('[data-block-index]');
+      const startText = rows[0]!.querySelector<HTMLElement>('span[data-rs]')!.firstChild!;
+      const endText = rows[2]!.querySelector<HTMLElement>('span[data-rs]')!.firstChild!;
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(startText, 0);
+      r.setEnd(endText, endText.textContent!.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+
+      const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]')!;
+      expect(toolbar).not.toBeNull();
+      // Anchors above the topmost line rect (120 - 10 = 110px), not the bounding box center.
+      expect(toolbar.style.top).toBe('110px');
+      const boldBtn = toolbar.querySelector<HTMLButtonElement>('[data-md-sel-action="bold"]')!;
+      const italicBtn = toolbar.querySelector<HTMLButtonElement>('[data-md-sel-action="italic"]')!;
+      expect(boldBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Pointerdown on the toolbar button must NOT unmount toolbar before click fires.
+      fireEvent.pointerDown(boldBtn);
+      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+      fireEvent.click(boldBtn);
+      sync();
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+
+      expect(latest).toBe('## **标题**\n\n**第一段文字**\n\n**第二段文字**');
+      expect(sel.isCollapsed).toBe(false);
+      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+      // Bold `**` must never falsely trigger italic `*`.
+      expect(italicBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Clicking bold a second time unwraps all selected blocks cleanly.
+      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      sync();
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+      expect(latest).toBe('## 标题\n\n第一段文字\n\n第二段文字');
+      expect(
+        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+      ).toBe('false');
+    } finally {
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+      window.getSelection()?.removeAllRanges();
+    }
+  });
+
+  test('suppresses selection toolbar during drag and promotes active-block drag smoothly across paragraphs', async () => {
+    const md = '第一段简介内容\n\n第二段说明文字';
+    const { container } = render(
+      <MarkdownEditor value={md} onChange={() => {}} onRequestTagSelection={() => {}} />,
+    );
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = () => [mkRect(100, 120, 320, 144)] as unknown as DOMRectList;
+    rangeProto.getBoundingClientRect = () => mkRect(100, 120, 320, 144);
+
+    try {
+      const initialRows = container.querySelectorAll<HTMLElement>('[data-block-index]');
+      initialRows[0]!.getBoundingClientRect = () => mkRect(100, 120, 420, 160);
+      initialRows[1]!.getBoundingClientRect = () => mkRect(100, 176, 420, 216);
+
+      // Click inside paragraph 2 so ActiveLiveBlock mounts (contentEditable boundary).
+      fireEvent.click(initialRows[1]!, { clientX: 410, clientY: 196 });
+      const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      expect(active).not.toBeNull();
+      const activeRow = container.querySelector<HTMLElement>('[data-active-block-index="1"]')!;
+      const p1Row = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+      p1Row.getBoundingClientRect = () => mkRect(100, 120, 420, 160);
+      activeRow.getBoundingClientRect = () => mkRect(100, 176, 420, 216);
+
+      // Start dragging from end of active paragraph 2 up to left margin of paragraph 1.
+      fireEvent.pointerDown(active, { button: 0, buttons: 1, clientX: 410, clientY: 196 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 80, clientY: 140 });
+      document.dispatchEvent(new Event('selectionchange'));
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+
+      // ActiveLiveBlock must have yielded to flat rendered DOM and toolbar must stay hidden mid-drag.
+      expect(container.querySelector('[data-md-block-active-input]')).toBeNull();
+      expect(container.querySelector('[data-md-selection-toolbar]')).toBeNull();
+      const sel = window.getSelection()!;
+      expect(sel.isCollapsed).toBe(false);
+      expect(sel.toString()).toContain('第一段简介内容');
+      expect(sel.toString()).toContain('第二段说明文字');
+
+      // On pointerup, toolbar appears cleanly with format buttons AND the tag button.
+      fireEvent.pointerUp(window, { button: 0, buttons: 0, clientX: 80, clientY: 140 });
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+      const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]');
+      expect(toolbar).not.toBeNull();
+      expect(toolbar?.querySelector('[data-md-selection-tag-fab]')).not.toBeNull();
+    } finally {
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+      window.getSelection()?.removeAllRanges();
+    }
+  });
+
+  test('cleanly bolds partially-bolded multi-paragraph selection without emitting broken **** markers', async () => {
+    let latest =
+      '**气泡文床**是一个简洁、私密、支持多端实时协同的 **Markdown** 知识空间。\n\n这份欢迎笔记本身就可以直接编辑和体验。';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = () => [mkRect(100, 120, 320, 144)] as unknown as DOMRectList;
+    rangeProto.getBoundingClientRect = () => mkRect(100, 120, 320, 144);
+
+    try {
+      const rows = container.querySelectorAll<HTMLElement>('[data-block-index]');
+      // Simulate browser selection starting inside rendered `<strong>气泡文床</strong>` (data-rs="2")
+      const startText = rows[0]!.querySelector<HTMLElement>('strong span[data-rs]')!.firstChild!;
+      const endText = rows[1]!.querySelector<HTMLElement>('span[data-rs]')!.firstChild!;
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(startText, 0);
+      r.setEnd(endText, endText.textContent!.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+
+      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      sync();
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+      expect(latest).not.toContain('****');
+      expect(latest).toBe(
+        '**气泡文床是一个简洁、私密、支持多端实时协同的 Markdown 知识空间。**\n\n**这份欢迎笔记本身就可以直接编辑和体验。**',
+      );
+      expect(
+        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // Second click cleanly unbolds both paragraphs back to plain text.
+      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      sync();
+      await act(async () => {
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+      });
+      expect(latest).toBe(
+        '气泡文床是一个简洁、私密、支持多端实时协同的 Markdown 知识空间。\n\n这份欢迎笔记本身就可以直接编辑和体验。',
+      );
+    } finally {
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+      window.getSelection()?.removeAllRanges();
+    }
+  });
+
+  test('clears is-drag-image cleanly on dragleave, Escape, dragend, and ignores non-file drags', () => {
+    const { container } = render(
+      <MarkdownEditor
+        value={'# 标题\n\n正文段落'}
+        onChange={() => {}}
+        onUploadImage={async () => ({ url: '/api/uploads/files/test.png' })}
+      />,
+    );
+    const editor = container.querySelector<HTMLElement>('.qe-editor')!;
+    const block = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+
+    // Non-file drag must never show drag-image visual
+    fireEvent.dragEnter(editor, { dataTransfer: { types: ['text/plain'] } });
+    expect(editor.classList.contains('is-drag-image')).toBe(false);
+
+    // File drag entering editor & child clears properly when leaving to null relatedTarget
+    fireEvent.dragEnter(editor, { dataTransfer: { types: ['Files'] } });
+    fireEvent.dragEnter(block, { dataTransfer: { types: ['Files'] } });
+    expect(editor.classList.contains('is-drag-image')).toBe(true);
+    fireEvent.dragLeave(block, { dataTransfer: { types: ['Files'] }, relatedTarget: null });
+    expect(editor.classList.contains('is-drag-image')).toBe(false);
+
+    // Escape key safety reset
+    fireEvent.dragOver(editor, { dataTransfer: { types: ['Files'] } });
+    expect(editor.classList.contains('is-drag-image')).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(editor.classList.contains('is-drag-image')).toBe(false);
+
+    // Window dragend safety reset
+    fireEvent.dragOver(editor, { dataTransfer: { types: ['Files'] } });
+    expect(editor.classList.contains('is-drag-image')).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('dragend'));
+    });
+    expect(editor.classList.contains('is-drag-image')).toBe(false);
+
+    // Window blur safety reset
+    fireEvent.dragOver(editor, { dataTransfer: { types: ['Files'] } });
+    expect(editor.classList.contains('is-drag-image')).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(editor.classList.contains('is-drag-image')).toBe(false);
+  });
+
+  test('keeps image DOM node mounted when blocks are inserted above it and uses sync decoding', () => {
+    const initial = '# 欢迎\n\n![封面](/welcome-hero.jpg)\n\n正文';
+    const { container, rerender } = render(
+      <MarkdownEditor value={initial} onChange={() => {}} />,
+    );
+    const imgBefore = container.querySelector<HTMLImageElement>('img[src="/welcome-hero.jpg"]')!;
+    expect(imgBefore).not.toBeNull();
+    expect(imgBefore.getAttribute('decoding')).toBe('sync');
+
+    const withInsertedBlock = '# 欢迎\n\n新增段落\n\n![封面](/welcome-hero.jpg)\n\n正文';
+    rerender(<MarkdownEditor value={withInsertedBlock} onChange={() => {}} />);
+    const imgAfter = container.querySelector<HTMLImageElement>('img[src="/welcome-hero.jpg"]')!;
+    expect(imgAfter).toBe(imgBefore);
+  });
+
+  test('keeps checked todo strikethrough wrapper active when caret enters todo list block', () => {
+    const md = '- [x] 完成登录\n- [ ] 写笔记';
+    const { container } = render(<MarkdownEditor value={md} onChange={() => {}} />);
+    const todoText = container.querySelector<HTMLElement>('.qe-todo-text')!;
+    fireEvent.click(todoText);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(active.getAttribute('data-block-cls')).toBe('todo');
+    const checkedSpan = active.querySelector('.qe-active-todo-checked');
+    expect(checkedSpan).not.toBeNull();
+    expect(checkedSpan?.textContent).toContain('完成登录');
+  });
+
+  test('does not spawn a virtual empty line when clicking beside an image block', () => {
+    const md = '# 欢迎\n\n![封面](/welcome-hero.jpg)\n\n正文';
+    const handleRef = { current: null as import('../src/MarkdownEditor.tsx').MarkdownEditorHandle | null };
+    const { container } = render(
+      <MarkdownEditor value={md} onChange={() => {}} editorRef={handleRef} />,
+    );
+    const imgRow = container.querySelector<HTMLElement>('[data-kind="image"]')!;
+    const origRectDesc = Object.getOwnPropertyDescriptor(imgRow, 'getBoundingClientRect');
+    imgRow.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 300, left: 200, right: 600, width: 400, height: 200, x: 200, y: 100, toJSON: () => {} }) as DOMRect;
+    try {
+      act(() => {
+        handleRef.current?.focusAtPoint?.(40, 180);
+      });
+      expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+      expect(container.querySelector('[data-md-block-active-input]')).toBeNull();
+    } finally {
+      if (origRectDesc) Object.defineProperty(imgRow, 'getBoundingClientRect', origRectDesc);
+      else Reflect.deleteProperty(imgRow, 'getBoundingClientRect');
+    }
+  });
+
+  test('renders multi-image Bear line as side-by-side ImageBlocks instead of raw URLs and opens gallery', () => {
+    const md =
+      '# 西藏\n\n![](/api/uploads/files/EHDAihUaPz93tESbuLvDie3t.jpg)<!-- {"width":382} -->![](/api/uploads/files/mj24EVBXLSsn-HYR5dMkjLjn.jpg)<!-- {"width":352} -->\n\n![雪山](/api/uploads/files/snow.jpg)';
+    const opened: Array<{ src: string; galleryIndex: number }> = [];
+    const { container } = render(
+      <MarkdownEditor
+        value={md}
+        onChange={() => {}}
+        onOpenGallery={(info) => opened.push({ src: info.src, galleryIndex: info.galleryIndex })}
+      />,
+    );
+
+    const row = container.querySelector('.qe-image-row');
+    expect(row).not.toBeNull();
+    expect(container.textContent).not.toContain('/api/uploads/files/EHDAihUaPz93tESbuLvDie3t.jpg');
+    expect(container.querySelectorAll('img')).toHaveLength(3);
+
+    const galleryBtns = container.querySelectorAll<HTMLButtonElement>('[data-md-image-gallery]');
+    expect(galleryBtns).toHaveLength(3);
+    fireEvent.click(galleryBtns[1]!);
+    fireEvent.click(galleryBtns[2]!);
+    expect(opened).toEqual([
+      { src: '/api/uploads/files/mj24EVBXLSsn-HYR5dMkjLjn.jpg', galleryIndex: 1 },
+      { src: '/api/uploads/files/snow.jpg', galleryIndex: 2 },
+    ]);
+
+    const imgs = extractMarkdownImages(md);
+    expect(imgs).toHaveLength(3);
+    let idx = 0;
+    const { container: gContainer, rerender: gRerender } = render(
+      <ImageGalleryCarousel
+        images={imgs}
+        activeIndex={idx}
+        onActiveIndexChange={(next) => {
+          idx = next;
+        }}
+      />,
+    );
+    expect(gContainer.querySelector('[data-gallery-counter]')?.textContent).toBe('1 / 3');
+    fireEvent.click(gContainer.querySelector('[data-gallery-next]')!);
+    expect(idx).toBe(1);
+    gRerender(
+      <ImageGalleryCarousel
+        images={imgs}
+        activeIndex={idx}
+        onActiveIndexChange={(next) => {
+          idx = next;
+        }}
+      />,
+    );
+    expect(gContainer.querySelector('[data-gallery-counter]')?.textContent).toBe('2 / 3');
+    fireEvent.click(gContainer.querySelector('[data-gallery-thumb-index="2"]')!);
+    expect(idx).toBe(2);
+  });
+
+  test('positions gallery filmstrip immediately at opened photo and restores saved scroll offset', () => {
+    const imgs = Array.from({ length: 12 }, (_, i) => ({
+      key: `/img/${i}.jpg#0`,
+      src: `/img/${i}.jpg`,
+      alt: `图 ${i + 1}`,
+      blockIndex: i,
+      occurrence: 0,
+    }));
+    const storageKey = 'test-gallery-scroll-doc1';
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({ scrollLeft: 412, lastIndex: 6 }),
+    );
+    const { container, unmount } = render(
+      <ImageGalleryCarousel
+        images={imgs}
+        activeIndex={6}
+        scrollStorageKey={storageKey}
+        onActiveIndexChange={() => {}}
+      />,
+    );
+    const strip = container.querySelector<HTMLElement>('[data-gallery-filmstrip]')!;
+    Object.defineProperty(strip, 'clientWidth', { value: 300, configurable: true });
+    Object.defineProperty(strip, 'scrollWidth', { value: 1200, configurable: true });
+    const targetThumb = container.querySelector<HTMLElement>('[data-gallery-thumb-index="6"]')!;
+    Object.defineProperty(targetThumb, 'offsetLeft', { value: 480, configurable: true });
+    Object.defineProperty(targetThumb, 'offsetWidth', { value: 56, configurable: true });
+    unmount();
+
+    // Re-open with a DIFFERENT photo (index 9): must snap straight to photo 9 instead of staying at 0/412
+    const origCW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    const origSW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const origOL = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetLeft');
+    const origOW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return this.hasAttribute?.('data-gallery-filmstrip') ? 300 : 0; } });
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get() { return this.hasAttribute?.('data-gallery-filmstrip') ? 1200 : 0; } });
+    Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
+      configurable: true,
+      get() {
+        const attr = this.getAttribute?.('data-gallery-thumb-index');
+        return attr !== null && attr !== undefined ? Number(attr) * 64 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() { return this.hasAttribute?.('data-gallery-thumb-index') ? 56 : 0; },
+    });
+    try {
+      const r1 = render(
+        <ImageGalleryCarousel
+          images={imgs}
+          activeIndex={9}
+          scrollStorageKey={storageKey}
+          onActiveIndexChange={() => {}}
+        />,
+      );
+      const strip1 = r1.container.querySelector<HTMLElement>('[data-gallery-filmstrip]')!;
+      // Center of thumb 9 (offsetLeft=576, w=56) in 300px viewport = 576 - (300-56)/2 = 454
+      expect(strip1.scrollLeft).toBe(454);
+      // User scrolls slightly off-center while still viewing photo 9, then closes gallery
+      strip1.scrollLeft = 420;
+      fireEvent.scroll(strip1);
+      r1.unmount();
+
+      // Re-open with photo 9 -> restores exact saved offset 420
+      const r2 = render(
+        <ImageGalleryCarousel
+          images={imgs}
+          activeIndex={9}
+          scrollStorageKey={storageKey}
+          onActiveIndexChange={() => {}}
+        />,
+      );
+      const strip2 = r2.container.querySelector<HTMLElement>('[data-gallery-filmstrip]')!;
+      expect(strip2.scrollLeft).toBe(420);
+      r2.unmount();
+
+      // Re-open with a DIFFERENT photo (index 2) -> snaps immediately to center photo 2 (128 - 122 = 6)
+      const r3 = render(
+        <ImageGalleryCarousel
+          images={imgs}
+          activeIndex={2}
+          scrollStorageKey={storageKey}
+          onActiveIndexChange={() => {}}
+        />,
+      );
+      const strip3 = r3.container.querySelector<HTMLElement>('[data-gallery-filmstrip]')!;
+      expect(strip3.scrollLeft).toBe(6);
+      r3.unmount();
+    } finally {
+      if (origCW) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origCW);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      if (origSW) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origSW);
+      else delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
+      if (origOL) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', origOL);
+      else delete (HTMLElement.prototype as { offsetLeft?: number }).offsetLeft;
+      if (origOW) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOW);
+      else delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      window.localStorage.removeItem(storageKey);
+    }
+  });
+
+  test('renders video embeds via VideoBlock with hover-only custom controls and excludes them from photo gallery', () => {
+    const md = '# 旅行\n\n![封面](/api/uploads/files/cover.jpg)\n\n![日照金山](/api/uploads/files/sunrise.mp4)<!-- {"width":520} -->';
+    let latest = md;
+    const { container } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    const videoBox = container.querySelector<HTMLElement>('[data-md-video]');
+    expect(videoBox).not.toBeNull();
+    const videoEl = container.querySelector<HTMLVideoElement>('video');
+    expect(videoEl).not.toBeNull();
+    expect(videoEl?.hasAttribute('controls')).toBe(false);
+    expect(container.querySelector('[data-md-video-controls]')).not.toBeNull();
+    // Photo gallery must exclude videos
+    const galleryImgs = extractMarkdownImages(md);
+    expect(galleryImgs).toHaveLength(1);
+    expect(galleryImgs[0]?.src).toBe('/api/uploads/files/cover.jpg');
+
+    // Speed cycle works
+    const rateBtn = container.querySelector<HTMLButtonElement>('.qe-video-rate')!;
+    expect(rateBtn.textContent).toBe('1×');
+    fireEvent.click(rateBtn);
+    expect(rateBtn.textContent).toBe('1.25×');
+
+    // Delete removes video cleanly
+    fireEvent.click(container.querySelector('[data-md-video-delete]')!);
+    expect(latest).not.toContain('sunrise.mp4');
+  });
+
+  test('supports hand-drawn whiteboard shapes, arrows, and safe image embeds roundtrip', async () => {
+    const initial =
+      '```whiteboard\n{"v":1,"h":320,"strokes":[],"shapes":[{"id":7,"k":"rect","x1":20,"y1":30,"x2":140,"y2":110,"c":"#6aa8f8","w":2},{"id":8,"k":"arrow","x1":140,"y1":70,"x2":260,"y2":70,"c":"ink","w":2}],"images":[{"id":9,"src":"/api/uploads/files/pic.png","x":30,"y":120,"w":180,"h":120},{"id":10,"src":"javascript:alert(1)","x":0,"y":0,"w":100,"h":100}]}\n```';
+    let latest = initial;
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onUploadImage={async () => ({ url: '/api/uploads/files/dropped.png', alt: 'dropped' })}
+      />,
+    );
+    expect(container.querySelector('[data-wb-tool="select"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="rect"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="ellipse"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="diamond"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="arrow"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="image"]')).not.toBeNull();
+
+    // Unsafe javascript: image URL must be stripped when clearing/serializing or parsing
+    const { parseWhiteboardBlock } = await import('../src/WhiteboardBlock.tsx');
+    const parsed = parseWhiteboardBlock(initial);
+    expect(parsed.shapes).toHaveLength(2);
+    expect(parsed.images).toHaveLength(1);
+    expect(parsed.images?.[0]?.src).toBe('/api/uploads/files/pic.png');
+
+    // Drawing a sketchy arrow via pointer drag commits a new arrow shape
+    fireEvent.click(container.querySelector('[data-wb-tool="arrow"]')!);
+    const canvas = container.querySelector('canvas')!;
+    const origRectDesc = Object.getOwnPropertyDescriptor(canvas, 'getBoundingClientRect');
+    canvas.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 600, bottom: 320, width: 600, height: 320, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+    try {
+      fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 50, clientY: 60 });
+      fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 200, clientY: 120 });
+      fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 200, clientY: 120 });
+    } finally {
+      if (origRectDesc) Object.defineProperty(canvas, 'getBoundingClientRect', origRectDesc);
+      else Reflect.deleteProperty(canvas, 'getBoundingClientRect');
+    }
+    const updated = parseWhiteboardBlock(latest);
+    expect(updated.shapes).toHaveLength(3);
+    expect(updated.shapes?.[2]).toMatchObject({ k: 'arrow', x1: 50, y1: 60, x2: 200, y2: 120 });
+
+    // Paste image straight into whiteboard uploads & switches to select tool
+    const wb = container.querySelector('[data-md-whiteboard]')!;
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onUploadImage={async () => ({ url: '/api/uploads/files/dropped.png', alt: 'dropped' })}
+      />,
+    );
+    const pngFile = new File([new Uint8Array([1, 2, 3])], 'note.png', { type: 'image/png' });
+    const OrigImage = globalThis.Image;
+    class MockImage {
+      naturalWidth = 320;
+      naturalHeight = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image;
+    try {
+      await act(async () => {
+        fireEvent.paste(wb, {
+          clipboardData: {
+            items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+            files: [pngFile],
+          },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    } finally {
+      globalThis.Image = OrigImage;
+    }
+    const afterPaste = parseWhiteboardBlock(latest);
+    expect(afterPaste.images?.some((im) => im.src === '/api/uploads/files/dropped.png')).toBe(true);
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+        onUploadImage={async () => ({ url: '/api/uploads/files/dropped.png', alt: 'dropped' })}
+      />,
+    );
+
+    // Three view modes: note -> editor -> fullscreen (portaled to document.body) -> Escape exits
+    fireEvent.click(container.querySelector('[data-wb-mode="editor"]')!);
+    expect(document.body.querySelector('[data-wb-editor-overlay]')).not.toBeNull();
+    expect(document.body.querySelector('[data-md-whiteboard]')?.getAttribute('data-view-mode')).toBe('editor');
+    fireEvent.click(document.body.querySelector('[data-wb-fullscreen]')!);
+    expect(document.body.querySelector('[data-wb-fullscreen-overlay]')).not.toBeNull();
+    expect(document.body.querySelector('[data-md-whiteboard]')?.getAttribute('data-fullscreen')).toBe('true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.querySelector('[data-wb-fullscreen-overlay]')).toBeNull();
+    expect(document.body.querySelector('[data-wb-editor-overlay]')).toBeNull();
+
+    // Curved arrow quadratic control point roundtrips cleanly; straight arrows stay compact
+    const { WhiteboardBlock, serializeWhiteboardBlock } = await import('../src/WhiteboardBlock.tsx');
+    const curvedRaw = serializeWhiteboardBlock({
+      v: 1,
+      h: 320,
+      strokes: [],
+      shapes: [
+        { id: 11, k: 'arrow', x1: 20, y1: 40, x2: 200, y2: 120, cx: 110, cy: 10, c: '#6aa8f8', w: 2 },
+        { id: 12, k: 'arrow', x1: 20, y1: 160, x2: 200, y2: 160, c: 'ink', w: 2 },
+      ],
+    });
+    const curvedParsed = parseWhiteboardBlock(curvedRaw);
+    expect(curvedParsed.shapes?.[0]?.cx).toBe(110);
+    expect(curvedParsed.shapes?.[0]?.cy).toBe(10);
+    expect(curvedParsed.shapes?.[1]?.cx).toBeUndefined();
+    expect(curvedParsed.shapes?.[1]?.cy).toBeUndefined();
+
+    // Pasted image auto-selects and shows inline contextual frame micro-bar right beside it
+    expect(container.querySelector('[data-wb-tool="pan"]')).not.toBeNull();
+    const inlineBar = container.querySelector('[data-wb-inline-bar]');
+    expect(inlineBar).not.toBeNull();
+    fireEvent.click(inlineBar!.querySelector('[data-wb-image-frame="polaroid"]')!);
+    const framed = parseWhiteboardBlock(latest);
+    expect(framed.images?.find((im) => im.src === '/api/uploads/files/dropped.png')?.frame).toBe('polaroid');
+
+    // Arrow head variants, line dash styles, image frames, and infinite camera origin roundtrip cleanly
+    const richRaw = serializeWhiteboardBlock({
+      v: 1,
+      h: 320,
+      vx: 420,
+      vy: -180,
+      strokes: [],
+      shapes: [
+        { id: 21, k: 'arrow', x1: 0, y1: 0, x2: 120, y2: 40, c: 'ink', w: 2, head: 'both', dash: 'dashed' },
+        { id: 22, k: 'arrow', x1: 0, y1: 80, x2: 120, y2: 80, c: 'ink', w: 2, head: 'none', dash: 'dotted' },
+      ],
+      images: [
+        { id: 31, src: '/api/uploads/files/pic.png', x: 10, y: 10, w: 120, h: 90, frame: 'sketch', fc: '#f59e0b' },
+      ],
+    });
+    const richParsed = parseWhiteboardBlock(richRaw);
+    expect(richParsed.vx).toBe(420);
+    expect(richParsed.vy).toBe(-180);
+    expect(richParsed.shapes?.[0]?.head).toBe('both');
+    expect(richParsed.shapes?.[0]?.dash).toBe('dashed');
+    expect(richParsed.shapes?.[1]?.head).toBe('none');
+    expect(richParsed.shapes?.[1]?.dash).toBe('dotted');
+    expect(richParsed.images?.[0]?.frame).toBe('sketch');
+    expect(richParsed.images?.[0]?.fc).toBe('#f59e0b');
+
+    // Multi-strand sketch rendering + snap-inspired counter/text/mosaic roundtrip
+    const { resolveSketchStrands } = await import('../src/whiteboard-sketch.ts');
+    expect(resolveSketchStrands(2).length).toBeGreaterThanOrEqual(2);
+    expect(resolveSketchStrands(4).length).toBeGreaterThanOrEqual(3);
+    expect(resolveSketchStrands(7).length).toBeGreaterThanOrEqual(4);
+    expect(container.querySelector('[data-wb-tool="counter"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="text"]')).not.toBeNull();
+    expect(container.querySelector('[data-wb-tool="mosaic"]')).not.toBeNull();
+    const snapRaw = serializeWhiteboardBlock({
+      v: 1,
+      h: 320,
+      strokes: [],
+      counters: [{ id: 41, x: 40, y: 50, n: 1, c: '#f87171', r: 15 }],
+      texts: [{ id: 42, x: 80, y: 50, text: '关键节点', c: 'ink', fs: 18 }],
+      mosaics: [{ id: 43, x: 20, y: 80, w: 90, h: 40, bs: 14 }],
+    });
+    const snapParsed = parseWhiteboardBlock(snapRaw);
+    expect(snapParsed.counters?.[0]?.n).toBe(1);
+    expect(snapParsed.texts?.[0]?.text).toBe('关键节点');
+    expect(snapParsed.texts?.[0]?.fs).toBe(18);
+    expect(snapParsed.mosaics?.[0]?.bs).toBe(14);
+
+    // Regression: hovering counter/text/mosaic in select mode must NOT auto-select or start dragging
+    const { container: snapBox } = render(
+      <WhiteboardBlock raw={snapRaw} onChange={() => {}} />,
+    );
+    fireEvent.click(snapBox.querySelector('[data-wb-tool="select"]')!);
+    const snapCanvas = snapBox.querySelector('canvas')!;
+    fireEvent.pointerMove(snapCanvas, { clientX: 40, clientY: 50 });
+    fireEvent.pointerMove(snapCanvas, { clientX: 90, clientY: 55 });
+    fireEvent.pointerMove(snapCanvas, { clientX: 50, clientY: 95 });
+    expect(snapBox.querySelector('[data-wb-inline-bar]')).toBeNull();
+
+    // Whiteboard export popover offers AVIF, WebP, JPG, PNG and metadata injectors embed real XMP/EXIF/iTXt chunks
+    fireEvent.click(snapBox.querySelector('[data-wb-export-toggle]')!);
+    const exportPopover = snapBox.querySelector('[data-wb-export-popover]');
+    expect(exportPopover).not.toBeNull();
+    for (const fmt of ['avif', 'webp', 'jpg', 'png']) {
+      expect(exportPopover!.querySelector(`[data-wb-export-format="${fmt}"]`)).not.toBeNull();
+    }
+    const {
+      buildExportFilename,
+      injectJpegMetadata,
+      injectPngMetadata,
+      injectWebpMetadata,
+    } = await import('../src/whiteboard-export.ts');
+    const sampleMeta = {
+      title: '架构草图',
+      caption: '白板说明',
+      alt: '无障碍描述',
+      extendedDesc: '扩展描述',
+      copyright: '© Qipao',
+      author: 'WeiZhong',
+      location: '南山',
+      city: '深圳',
+      province: '广东',
+      country: '中国',
+      gps: '22.5431, 114.0579',
+      includeTime: true,
+    };
+    const dec = new TextDecoder();
+    const tinyPng = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10,
+      0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const pngOut = dec.decode(injectPngMetadata(tinyPng, sampleMeta, '2026-12-24T06:00:00.000Z'));
+    expect(pngOut).toContain('XML:com.adobe.xmp');
+    expect(pngOut).toContain('架构草图');
+    expect(pngOut).toContain('photoshop:City="深圳"');
+
+    const tinyJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const jpgOut = dec.decode(injectJpegMetadata(tinyJpg, sampleMeta, new Date('2026-12-24T06:00:00.000Z')));
+    expect(jpgOut).toContain('Exif');
+    expect(jpgOut).toContain('http://ns.adobe.com/xap/1.0/');
+    expect(jpgOut).toContain('Iptc4xmpCore:Location="南山"');
+
+    const tinyWebp = new Uint8Array([
+      82, 73, 70, 70, 16, 0, 0, 0, 87, 69, 66, 80,
+      86, 80, 56, 32, 4, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    const webpOut = injectWebpMetadata(tinyWebp, sampleMeta, '2026-12-24T06:00:00.000Z', 64, 48);
+    const webpStr = dec.decode(webpOut);
+    expect(webpStr.slice(12, 16)).toBe('VP8X');
+    expect(webpOut[20]! & 0x04).toBe(0x04);
+    expect(webpStr).toContain('XMP ');
+    expect(webpStr).toContain('© Qipao');
+    expect(buildExportFilename('avif', { filenamePrefix: 'demo sketch' }, new Date('2026-12-24T06:30:15'))).toBe(
+      'demo-sketch-20261224-063015.avif',
+    );
+  });
+
+  test('renders toggleable Bear-style EditorFormatBar with heading/list/inline menus and media/whiteboard/source/AI slots', async () => {
+    const { EditorFormatBar } = await import('../src/EditorFormatBar.tsx');
+    const cmds: string[] = [];
+    const snippets: string[] = [];
+    let closed = false;
+    let aiClicked = false;
+    const { container, getByRole, queryByRole } = render(
+      <EditorFormatBar
+        open
+        editorMode="live"
+        canEdit
+        canAiPolish
+        onApplyFormat={(cmd) => cmds.push(cmd)}
+        onInsertSnippet={(s) => snippets.push(s)}
+        onInsertMedia={() => cmds.push('media')}
+        onInsertWhiteboard={() => cmds.push('whiteboard')}
+        onToggleSourceMode={() => cmds.push('source')}
+        onTriggerAiPolish={() => { aiClicked = true; }}
+        onClose={() => { closed = true; }}
+      />,
+    );
+    expect(container.querySelector('[data-qe-format-bar]')).not.toBeNull();
+    fireEvent.click(container.querySelector('[aria-label="加粗"]')!);
+    fireEvent.click(container.querySelector('[aria-label="待办清单"]')!);
+    fireEvent.click(container.querySelector('[aria-label="插入表格"]')!);
+    fireEvent.click(container.querySelector('[data-fmt-action="media"]')!);
+    fireEvent.click(container.querySelector('[data-fmt-action="whiteboard"]')!);
+    fireEvent.click(container.querySelector('[data-fmt-action="source"]')!);
+    fireEvent.click(container.querySelector('[data-fmt-action="ai-polish"]')!);
+    expect(cmds).toEqual(['bold', 'todo', 'media', 'whiteboard', 'source']);
+    expect(snippets[0]).toContain('| 列 1 |');
+    expect(aiClicked).toBe(true);
+
+    // Popover menu opens cleanly for heading & more/close
+    fireEvent.click(container.querySelector('[aria-label="标题与引用"]')!);
+    expect(queryByRole('menu')).not.toBeNull();
+    fireEvent.click(getByRole('menuitem', { name: /二级标题/ }));
+    expect(cmds).toContain('h2');
+    fireEvent.click(container.querySelector('[aria-label="更多插入选项"]')!);
+    fireEvent.click(getByRole('menuitem', { name: /收起工具栏/ }));
+    expect(closed).toBe(true);
+  });
+
+  test('persists whiteboard viewMode (note / editor / fullscreen) via storageKey and callbacks', async () => {
+    const { WhiteboardBlock, EMPTY_WHITEBOARD_BLOCK } = await import('../src/WhiteboardBlock.tsx');
+    const seen: string[] = [];
+    const key = 'doc-wb-test:wb:0';
+    window.localStorage.removeItem(`qipao-wb-mode:${key}`);
+    const { unmount } = render(
+      <WhiteboardBlock
+        raw={EMPTY_WHITEBOARD_BLOCK}
+        storageKey={key}
+        onChange={() => {}}
+        onViewModeChange={(m) => seen.push(m)}
+      />,
+    );
+    fireEvent.click(document.body.querySelector('[data-wb-mode="editor"]')!);
+    expect(seen).toEqual(['editor']);
+    expect(window.localStorage.getItem(`qipao-wb-mode:${key}`)).toBe('editor');
+    expect(document.body.querySelector('[data-wb-editor-overlay]')).not.toBeNull();
+    unmount();
+
+    // Remount restores `editor` immediately from localStorage without resetting to `note`
+    const { unmount: unmount2 } = render(
+      <WhiteboardBlock
+        raw={EMPTY_WHITEBOARD_BLOCK}
+        storageKey={key}
+        onChange={() => {}}
+      />,
+    );
+    expect(document.body.querySelector('[data-wb-editor-overlay]')).not.toBeNull();
+    unmount2();
+
+    // Remote initialViewMode overrides local fallback cleanly
+    render(
+      <WhiteboardBlock
+        raw={EMPTY_WHITEBOARD_BLOCK}
+        storageKey={key}
+        initialViewMode="fullscreen"
+        onChange={() => {}}
+      />,
+    );
+    expect(document.body.querySelector('[data-wb-fullscreen-overlay]')).not.toBeNull();
+    window.localStorage.removeItem(`qipao-wb-mode:${key}`);
+  });
+
+  test('reserves exact zero-CLS placeholder box from server-supplied imageDims before load', () => {
+    const src = '/api/uploads/files/ssr-placeholder.jpg';
+    const { container } = render(
+      <MarkdownEditor
+        value={`![羊湖](${src})\n\n下面这段文字不能先跳上去`}
+        onChange={() => {}}
+        measureWidth={760}
+        imageDims={{ [src]: [1600, 1200] }}
+      />,
+    );
+    const box = container.querySelector<HTMLElement>('[data-md-image]')!;
+    const img = box.querySelector<HTMLImageElement>('img.qe-image-el')!;
+    expect(box.style.width).toBe('1600px');
+    expect(box.style.maxWidth).toBe('100%');
+    expect(img.getAttribute('width')).toBe('1600');
+    expect(img.getAttribute('height')).toBe('1200');
+    expect(img.style.width).toBe('100%');
+    expect(img.style.height).toBe('auto');
+    expect(img.style.aspectRatio).toBe('1600 / 1200');
+    expect(img.classList.contains('is-loading')).toBe(true);
+    expect(img.getAttribute('decoding')).toBe('sync');
+  });
+
+  test('computes NoteInspector stats, outline headings, and backlinks cleanly', async () => {
+    const { NoteInspector, computeNoteStats, extractNoteOutline } = await import('../src/NoteInspector.tsx');
+    const md = '# 行程规划\n\n从深圳出发去 Tibet。\n\n## Day 1\n\n欣赏羊卓雍错雪山。';
+    const stats = computeNoteStats(md);
+    expect(stats.paragraphs).toBe(4);
+    expect(stats.words).toBeGreaterThan(10);
+    expect(stats.readingMinutes).toBe(1);
+    const outline = extractNoteOutline(md);
+    expect(outline.map((h) => [h.level, h.text])).toEqual([
+      [1, '行程规划'],
+      [2, 'Day 1'],
+    ]);
+
+    let jumpedBlock = -1;
+    let jumpedDoc = '';
+    const { getByRole, getByText } = render(
+      <NoteInspector
+        markdown={md}
+        createdAt="2026-08-12T02:28:00.000Z"
+        updatedAt="2026-11-12T02:12:00.000Z"
+        backlinks={[{ id: 'd2', title: '西藏反穿成都', excerpt: '参考 [[行程规划]]' }]}
+        onSelectHeading={(i) => { jumpedBlock = i; }}
+        onSelectBacklink={(id) => { jumpedDoc = id; }}
+      />,
+    );
+    expect(getByText('字数')).toBeTruthy();
+    expect(getByText('编辑日期')).toBeTruthy();
+    fireEvent.click(getByRole('tab', { name: '大纲' }));
+    fireEvent.click(getByText('Day 1'));
+    expect(jumpedBlock).toBe(outline[1]!.blockIndex);
+    fireEvent.click(getByRole('tab', { name: '反向链接' }));
+    fireEvent.click(getByText('西藏反穿成都'));
+    expect(jumpedDoc).toBe('d2');
+  });
+
+  test('inserts todo/list/quote/heading prefixes on empty lines and EditorFormatBar carries qe-root + drag grip', async () => {
+    const md = await import('@qipao/markdown');
+    expect(md.toggleTodoList({ value: '', selectionStart: 0, selectionEnd: 0 })).toEqual({
+      value: '- [ ] ',
+      selectionStart: 6,
+      selectionEnd: 6,
+    });
+    expect(md.toggleBulletList({ value: '', selectionStart: 0, selectionEnd: 0 })).toEqual({
+      value: '- ',
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+    expect(md.toggleOrderedList({ value: '', selectionStart: 0, selectionEnd: 0 })).toEqual({
+      value: '1. ',
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+    expect(md.toggleQuote({ value: '', selectionStart: 0, selectionEnd: 0 })).toEqual({
+      value: '> ',
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+    expect(md.toggleHeading({ value: '', selectionStart: 0, selectionEnd: 0 }, 2)).toEqual({
+      value: '## ',
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+
+    const { EditorFormatBar } = await import('../src/EditorFormatBar.tsx');
+    let latest = '# 标题';
+    const editorRef = { current: null as import('../src/MarkdownEditor.tsx').MarkdownEditorHandle | null };
+    const { container, rerender } = render(
+      <>
+        <MarkdownEditor editorRef={editorRef} value={latest} onChange={(v) => { latest = v; }} />
+        <EditorFormatBar
+          open
+          editorMode="live"
+          canEdit
+          colorScheme="dark"
+          onApplyFormat={(cmd) => editorRef.current?.applyFormat(cmd)}
+          onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+        />
+      </>,
+    );
+    const bar = container.querySelector<HTMLElement>('[data-qe-format-bar]');
+    expect(bar?.classList.contains('qe-root')).toBe(true);
+    expect(bar?.querySelector('[data-fmt-drag-handle]')).toBeTruthy();
+
+    fireEvent.click(bar!.querySelector<HTMLButtonElement>('button[aria-label="待办清单"]')!);
+    expect(latest).toContain('- [ ] ');
+    rerender(
+      <>
+        <MarkdownEditor editorRef={editorRef} value={latest} onChange={(v) => { latest = v; }} />
+        <EditorFormatBar
+          open
+          editorMode="live"
+          canEdit
+          colorScheme="dark"
+          onApplyFormat={(cmd) => editorRef.current?.applyFormat(cmd)}
+          onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+        />
+      </>,
+    );
+    expect(container.querySelector('[data-kind="list"]')).toBeTruthy();
+    expect(container.querySelector('[data-md-decor="todoBox"]')).toBeTruthy();
+  });
+
+  test('clicking an existing blank line replaces it in place with zero extra row shift and preserves surrounding blank lines on input', () => {
+    // Single extra blank line between a whiteboard block and a todo item (exact user repro)
+    let latest = '```whiteboard\n{"v":1,"s":[]}\n```\n\n\n- [ ] #西藏\n\n**粗体**';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // Click blank line -> replaces it in place (still 4 rows, NOT 5!)
+    fireEvent.click(container.querySelector('[data-md-blank-line]')!);
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+
+    // Escape restores blank line with zero row shift
+    fireEvent.keyDown(
+      container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!,
+      { key: 'Escape' },
+    );
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(0);
+
+    // Click blank line again & type -> occupies exact slot with no extra newlines
+    fireEvent.click(container.querySelector('[data-md-blank-line]')!);
+    const vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vInput.textContent = '说明';
+    fireEvent.input(vInput);
+    sync();
+    expect(latest).toBe('```whiteboard\n{"v":1,"s":[]}\n```\n\n说明\n\n- [ ] #西藏\n\n**粗体**');
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+
+    // Two extra blank lines: clicking slot 0 preserves slot 1 below it
+    latest = '前文\n\n\n\n后文';
+    sync();
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+    const blanks = container.querySelectorAll('[data-md-blank-line]');
+    expect(blanks.length).toBe(2);
+    fireEvent.click(blanks[0]!);
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    const firstInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    firstInput.textContent = '第一空行';
+    fireEvent.input(firstInput);
+    sync();
+    expect(latest).toBe('前文\n\n第一空行\n\n\n后文');
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(4);
+
+    // Trailing extra blank line also replaces in place without appending an extra row
+    latest = '结尾\n\n\n';
+    sync();
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(2);
+    fireEvent.click(container.querySelector('[data-md-blank-line]')!);
+    expect(container.querySelectorAll('.qe-block-row').length).toBe(2);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+  });
+
+  test('smart lazy loading defers offscreen image src on image-heavy notes and silent prefetch caps concurrency at 2', async () => {
+    const { ImageBlock, startBackgroundImagePrefetch, markPrefetchedImage } = await import('../src/index.ts');
+    const farUrl = '/api/uploads/files/smart-lazy-far-1.jpg';
+    const nearUrl = '/api/uploads/files/smart-lazy-near-1.jpg';
+    const origIO = globalThis.IntersectionObserver;
+    let triggerIntersect: (() => void) | null = null;
+    globalThis.IntersectionObserver = class {
+      cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+        triggerIntersect = () =>
+          cb(
+            [
+              {
+                isIntersecting: true,
+                intersectionRatio: 1,
+                boundingClientRect: { top: 20, bottom: 200 } as DOMRectReadOnly,
+              } as IntersectionObserverEntry,
+            ],
+            this as unknown as IntersectionObserver,
+          );
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() {
+        return [];
+      }
+    } as unknown as typeof IntersectionObserver;
+
+    try {
+      const { container } = render(
+        <div>
+          <ImageBlock
+            raw={`![远图](${farUrl})`}
+            deferOffscreen
+            imageDims={{ [farUrl]: [1600, 900] }}
+            onChange={() => {}}
+          />
+          <ImageBlock
+            raw={`![近图](${nearUrl})`}
+            deferOffscreen
+            imageDims={{ [nearUrl]: [1200, 800] }}
+            onChange={() => {}}
+          />
+        </div>,
+      );
+      const imgs = container.querySelectorAll<HTMLImageElement>('img.qe-image-el');
+      // Place far image outside viewport mock
+      const origRectDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect');
+      Element.prototype.getBoundingClientRect = () =>
+        ({ top: 9000, bottom: 9400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 9000, toJSON: () => {} }) as DOMRect;
+      try {
+        const farRender = render(
+          <ImageBlock
+            raw={`![真远](${farUrl})`}
+            deferOffscreen
+            imageDims={{ [farUrl]: [1600, 900] }}
+            onChange={() => {}}
+          />,
+        );
+        const farImg = farRender.container.querySelector<HTMLImageElement>('img.qe-image-el')!;
+        expect(farImg.getAttribute('data-deferred-src')).toBe(farUrl);
+        expect(farImg.style.aspectRatio).toBe('1600 / 900');
+        expect(farImg.getAttribute('width')).toBe('1600');
+        expect(farImg.getAttribute('height')).toBe('900');
+
+        // Silent prefetch completion immediately promotes deferred img src!
+        act(() => {
+          markPrefetchedImage(farUrl);
+        });
+        expect(farImg.getAttribute('src')).toBe(farUrl);
+        expect(farImg.getAttribute('data-deferred-src')).toBeNull();
+      } finally {
+        if (origRectDesc) Object.defineProperty(Element.prototype, 'getBoundingClientRect', origRectDesc);
+        else Reflect.deleteProperty(Element.prototype, 'getBoundingClientRect');
+      }
+      expect(imgs.length).toBe(2);
+      expect(triggerIntersect).toBeDefined();
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+
+    // Verify background prefetch queue enforces concurrency=2, deduplicates, and honors orderUrls
+    let inFlight = 0;
+    let peak = 0;
+    const loaded: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const cancel = startBackgroundImagePrefetch(
+      ['/p/a.jpg', '/p/b.jpg', '/p/c.jpg', '/p/a.jpg'],
+      {
+        concurrency: 2,
+        skipLoadWait: true,
+        orderUrls: (list) => [...list].reverse(),
+        loadImage: (src) => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          loaded.push(src);
+          return new Promise((resolve) => {
+            resolvers.push(() => {
+              inFlight -= 1;
+              resolve({ w: 800, h: 600 });
+            });
+          });
+        },
+      },
+    );
+    await new Promise((r) => setTimeout(r, 180));
+    expect(loaded.length).toBe(2);
+    expect(loaded).toEqual(['/p/c.jpg', '/p/b.jpg']);
+    expect(peak).toBe(2);
+    resolvers.shift()?.();
+    resolvers.shift()?.();
+    await new Promise((r) => setTimeout(r, 220));
+    expect(loaded).toEqual(['/p/c.jpg', '/p/b.jpg', '/p/a.jpg']);
+    resolvers.shift()?.();
+    cancel();
+  });
+
+  test('image_opt_core.wasm losslessly strips metadata bloat while preserving ICC profiles and pixels', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const wasmBytes = readFileSync(
+      join(import.meta.dir, '..', 'wasm', 'image_opt_core.wasm'),
+    );
+    const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+    const ex = instance.exports as unknown as {
+      memory: WebAssembly.Memory;
+      abi_version(): number;
+      alloc(len: number): number;
+      dealloc(ptr: number, len: number): void;
+      out_ptr(): number;
+      out_len(): number;
+      optimize_lossless(ptr: number, len: number): number;
+    };
+    expect(ex.abi_version()).toBe(1);
+
+    const runOpt = (input: Uint8Array) => {
+      const ptr = ex.alloc(input.byteLength);
+      expect(ptr).toBeGreaterThan(0);
+      new Uint8Array(ex.memory.buffer, ptr, input.byteLength).set(input);
+      const code = ex.optimize_lossless(ptr, input.byteLength);
+      const out =
+        code === 1 ? new Uint8Array(ex.memory.buffer, ex.out_ptr(), ex.out_len()).slice() : null;
+      ex.dealloc(ptr, input.byteLength);
+      return { code, out };
+    };
+
+    // Synthetic PNG: IHDR + iCCP (must keep) + bloated tEXt (must strip) + IDAT + IEND
+    const mkChunk = (type: string, data: Uint8Array) => {
+      const buf = new Uint8Array(12 + data.length);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) buf[4 + i] = type.charCodeAt(i);
+      buf.set(data, 8);
+      return buf;
+    };
+    const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdr = mkChunk('IHDR', new Uint8Array(13));
+    const iccp = mkChunk('iCCP', new Uint8Array([0x50, 0x33, 0x00, 0x00, 0x01]));
+    const bloat = mkChunk('tEXt', new Uint8Array(2048).fill(0x41));
+    const idat = mkChunk('IDAT', new Uint8Array([1, 2, 3, 4]));
+    const iend = mkChunk('IEND', new Uint8Array(0));
+    const pngLen = sig.length + ihdr.length + iccp.length + bloat.length + idat.length + iend.length;
+    const png = new Uint8Array(pngLen);
+    let off = 0;
+    for (const p of [sig, ihdr, iccp, bloat, idat, iend]) {
+      png.set(p, off);
+      off += p.length;
+    }
+    const pngRes = runOpt(png);
+    expect(pngRes.code).toBe(1);
+    expect(pngRes.out!.byteLength).toBe(png.byteLength - bloat.length);
+    const pngText = new TextDecoder('latin1').decode(pngRes.out!);
+    expect(pngText.includes('iCCP')).toBe(true);
+    expect(pngText.includes('tEXt')).toBe(false);
+
+    // Synthetic JPEG: SOI + APP2 ICC_PROFILE\0 (keep) + COM bloat (strip) + SOS scan (keep untouched)
+    const iccSeg = new Uint8Array([0xff, 0xe2, 0x00, 0x10, ...new TextEncoder().encode('ICC_PROFILE\0'), 0x01, 0x01]);
+    const comPayload = new Uint8Array(1024).fill(0x42);
+    const comSeg = new Uint8Array(4 + comPayload.length);
+    comSeg[0] = 0xff;
+    comSeg[1] = 0xfe;
+    new DataView(comSeg.buffer).setUint16(2, comPayload.length + 2, false);
+    comSeg.set(comPayload, 4);
+    const sos = new Uint8Array([0xff, 0xda, 0x00, 0x04, 0xaa, 0xbb, 0xff, 0xd9]);
+    const jpg = new Uint8Array(2 + iccSeg.length + comSeg.length + sos.length);
+    jpg.set([0xff, 0xd8], 0);
+    jpg.set(iccSeg, 2);
+    jpg.set(comSeg, 2 + iccSeg.length);
+    jpg.set(sos, 2 + iccSeg.length + comSeg.length);
+    const jpgRes = runOpt(jpg);
+    expect(jpgRes.code).toBe(1);
+    expect(jpgRes.out!.byteLength).toBe(jpg.byteLength - comSeg.length);
+    expect(new TextDecoder('latin1').decode(jpgRes.out!).includes('ICC_PROFILE')).toBe(true);
+  });
+
+  test('gallery defaults to lossless master without toggle button, downloads untouched original, and ImageBlock locks zero-CLS placeholder', async () => {
+    const { ImageGalleryCarousel, buildProgressiveImageUrls } = await import('../src/index.ts');
+    const { buildSizedSvgPlaceholder } = await import('../src/image-prefetch.ts');
+    const src = '/api/uploads/files/hero-hd.png';
+    const meta = {
+      hasAlpha: true,
+      isAnimated: false,
+      status: 'ready' as const,
+      originalBytes: 9_870_000,
+      losslessBytes: 4_120_000,
+      widths: [800, 1600],
+      formatsByTier: {
+        '800': ['avif', 'webp', 'png'] as Array<'avif' | 'webp' | 'png'>,
+        '1600': ['avif', 'webp', 'png'] as Array<'avif' | 'webp' | 'png'>,
+      },
+    };
+    const prog = buildProgressiveImageUrls(src, meta, 1600);
+    expect(prog.avifSrcSet).toContain('fmt=avif 800w');
+    expect(prog.avifSrcSet).toContain('fmt=avif 1600w');
+    expect(prog.webpSrcSet).toContain('fmt=webp 800w');
+    expect(prog.fallbackSrcSet).toContain('fmt=fallback 1600w');
+    expect(prog.losslessSrc).toBe(`${src}?variant=lossless`);
+    expect(prog.downloadOriginalSrc).toBe(`${src}?variant=original&download=1`);
+
+    const { container } = render(
+      <ImageGalleryCarousel
+        images={[{ key: `${src}#0`, src, alt: '高清图', blockIndex: 0, occurrence: 0 }]}
+        activeIndex={0}
+        imageMediaMeta={{ [src]: meta }}
+        onActiveIndexChange={() => {}}
+      />,
+    );
+    const img = container.querySelector<HTMLImageElement>('.qe-gallery-card img')!;
+    expect(img.getAttribute('src')).toBe(`${src}?variant=lossless`);
+    expect(container.querySelector('[data-gallery-toggle-original]')).toBeNull();
+
+    const dl = container.querySelector<HTMLAnchorElement>('[data-gallery-download-original]')!;
+    expect(dl.getAttribute('href')).toBe(`${src}?variant=original&download=1`);
+
+    const noteImg = render(
+      <ImageBlock
+        raw={`![测试](${src})`}
+        imageDims={{ [src]: [1200, 800] }}
+        mediaMeta={meta}
+        deferOffscreen={true}
+        onChange={() => {}}
+      />,
+    );
+    const box = noteImg.container.querySelector<HTMLElement>('.qe-image-box')!;
+    expect(box.style.aspectRatio).toBe('1200 / 800');
+    expect(noteImg.container.querySelector('picture')?.style.aspectRatio).toBe('1200 / 800');
+    const el = noteImg.container.querySelector<HTMLImageElement>('.qe-image-el')!;
+    expect(el.getAttribute('width')).toBe('1200');
+    expect(el.getAttribute('height')).toBe('800');
+    expect(buildSizedSvgPlaceholder(1200, 800)).toContain("viewBox='0 0 1200 800'");
+    expect(noteImg.container.querySelectorAll('picture source').length).toBe(2);
+
+    // Single-clicking a note image opens the gallery cleanly with zoom-in cursor
+    let galleryOpened = 0;
+    noteImg.rerender(
+      <ImageBlock
+        raw={`![测试](${src})`}
+        imageDims={{ [src]: [1200, 800] }}
+        mediaMeta={meta}
+        deferOffscreen={true}
+        onOpenGallery={() => { galleryOpened += 1; }}
+        onChange={() => {}}
+      />,
+    );
+    const clickEl = noteImg.container.querySelector<HTMLImageElement>('.qe-image-el')!;
+    expect(clickEl.style.cursor).toBe('zoom-in');
+    fireEvent.click(clickEl, { detail: 1 });
+    expect(galleryOpened).toBe(1);
+
+    // Offscreen progressive images must remain deferred with async decoding to prevent compositor flicker on 70+ image notes.
+    const offSrc = '/api/uploads/files/offscreen-demo.jpg';
+    const origIO = globalThis.IntersectionObserver;
+    const origGetRectDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect');
+    globalThis.IntersectionObserver = class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return []; }
+    } as unknown as typeof IntersectionObserver;
+    HTMLElement.prototype.getBoundingClientRect = () =>
+      ({ top: 5000, bottom: 5600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 5000, toJSON() {} }) as DOMRect;
+    try {
+      const off = render(
+        <ImageBlock
+          raw={`![远景](${offSrc})`}
+          imageDims={{ [offSrc]: [1200, 800] }}
+          mediaMeta={meta}
+          deferOffscreen={true}
+          onChange={() => {}}
+        />,
+      );
+      const offEl = off.container.querySelector<HTMLImageElement>('.qe-image-el')!;
+      expect(offEl.getAttribute('data-deferred-src')).toBe(offSrc);
+      expect(offEl.getAttribute('loading')).toBe('lazy');
+      expect(offEl.getAttribute('decoding')).toBe('async');
+      expect(off.container.querySelectorAll('picture source').length).toBe(0);
+      expect(off.container.querySelector<HTMLElement>('.qe-image-box')?.style.aspectRatio).toBe('1200 / 800');
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+      if (origGetRectDesc) Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', origGetRectDesc);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
+    }
+  });
+
+  test('selection toolbar highlighter opens Bear 5-color palette, switches colors cleanly, and clears', async () => {
+    let latest = 'Day18 行程安排';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const sync = () =>
+      rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+    const flush = () =>
+      act(async () => {
+        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
+        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
+      });
+
+    const row = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingClientRectDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = () => [mkRect(80, 120, 160, 140)] as unknown as DOMRectList;
+    rangeProto.getBoundingClientRect = () => mkRect(80, 120, 160, 140);
+
+    try {
+      const textNode = row.querySelector('[data-rs="0"]')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, 5);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+
+      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
+      const palette = container.querySelector('[data-md-sel-highlight-palette]')!;
+      expect(palette).not.toBeNull();
+      expect(palette.querySelectorAll('[data-md-sel-highlight-color]').length).toBe(5);
+
+      fireEvent.click(palette.querySelector('[data-md-sel-highlight-color="purple"]')!);
+      sync();
+      await flush();
+      expect(latest).toBe('==🟣Day18== 行程安排');
+      expect(container.querySelector('mark[data-highlight-color="purple"]')?.textContent).toBe('Day18');
+
+      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
+      const palette2 = container.querySelector('[data-md-sel-highlight-palette]')!;
+      expect(palette2.querySelector('[data-md-sel-highlight-color="purple"]')?.getAttribute('aria-checked')).toBe('true');
+      fireEvent.click(palette2.querySelector('[data-md-sel-highlight-color="green"]')!);
+      sync();
+      await flush();
+      expect(latest).toBe('==🟢Day18== 行程安排');
+      expect(container.querySelector('mark[data-highlight-color="green"]')?.textContent).toBe('Day18');
+
+      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
+      fireEvent.click(container.querySelector('[data-md-sel-highlight-clear]')!);
+      sync();
+      await flush();
+      expect(latest).toBe('Day18 行程安排');
+    } finally {
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingClientRectDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingClientRectDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+    }
+  });
+
+  test('whiteboard auto-switches to select tool after drawing a shape and moves it when dragged from its interior', () => {
+    let latest = '```whiteboard\n{"v":1,"h":320,"strokes":[],"shapes":[]}\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const canvas = container.querySelector<HTMLCanvasElement>('[data-md-whiteboard] canvas')!;
+    const rectBtn = container.querySelector<HTMLButtonElement>('[data-wb-tool="rect"]')!;
+    const selectBtn = container.querySelector<HTMLButtonElement>('[data-wb-tool="select"]')!;
+    expect(canvas).not.toBeNull();
+
+    // Draw a rectangle (20,20) -> (180,140)
+    fireEvent.click(rectBtn);
+    expect(rectBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 20, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 180, clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 180, clientY: 140, pointerId: 1 });
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+
+    // Tool automatically returns to `select` with the new rectangle selected
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(latest).toContain('"k":"rect"');
+    expect(latest).toContain('"x1":20,"y1":20,"x2":180,"y2":140');
+
+    // Drag directly from the hollow interior (100,80) by (+50, +30) -> moves shape cleanly instead of creating a new one
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 100, clientY: 80, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 150, clientY: 110, pointerId: 2 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 150, clientY: 110, pointerId: 2 });
+
+    expect(latest).toContain('"x1":70,"y1":50,"x2":230,"y2":170');
+    // Still only 1 shape (no accidental mini-rectangle created on top!)
+    const matches = latest.match(/"k":"rect"/g) ?? [];
+    expect(matches.length).toBe(1);
+  });
+
+  test('whiteboard freehand strokes can be selected, moved, recolored, and deleted in select mode', () => {
+    let latest =
+      '```whiteboard\n{"v":1,"h":320,"strokes":[{"c":"ink","w":2,"t":"pen","p":[40,60,120,60,160,100]}],"shapes":[]}\n```';
+    const { container } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const canvas = container.querySelector<HTMLCanvasElement>('[data-md-whiteboard] canvas')!;
+    const selectBtn = container.querySelector<HTMLButtonElement>('[data-wb-tool="select"]')!;
+    fireEvent.click(selectBtn);
+
+    // Grab the stroke near (80,60) and drag it by (+30, +40)
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 80, clientY: 60, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 110, clientY: 100, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 110, clientY: 100, pointerId: 1 });
+
+    expect(latest).toContain('"p":[70,100,150,100,190,140]');
+
+    // Backspace deletes the selected stroke cleanly
+    fireEvent.keyDown(canvas, { key: 'Backspace' });
+    expect(latest).toContain('"strokes":[]');
+  });
+
+  test('whiteboard arrow magnetically snaps to shape anchors, follows connected shape moves, and cleans dangling bindings on delete', () => {
+    let latest =
+      '```whiteboard\n{"v":1,"h":320,"strokes":[],"shapes":[{"id":1,"k":"rect","x1":40,"y1":80,"x2":140,"y2":160,"c":"ink","w":2},{"id":2,"k":"rect","x1":260,"y1":60,"x2":360,"y2":100,"c":"ink","w":2}]}\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const canvas = container.querySelector<HTMLCanvasElement>('[data-md-whiteboard] canvas')!;
+    const arrowBtn = container.querySelector<HTMLButtonElement>('[data-wb-tool="arrow"]')!;
+    fireEvent.click(arrowBtn);
+
+    // Draw arrow starting near rect#1 right midpoint (140,120) and ending within 10px of rect#2 bottom midpoint (310,100)
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 146, clientY: 124, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 306, clientY: 107, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 306, clientY: 107, pointerId: 1 });
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+
+    // Exact magnetic snap onto (140,120) -> (310,100) with bindings persisted
+    expect(latest).toContain('"x1":140,"y1":120,"x2":310,"y2":100');
+    expect(latest).toContain('"from":{"k":"s","id":1,"a":"r"}');
+    expect(latest).toContain('"to":{"k":"s","id":2,"a":"b"}');
+
+    // Drag rect#2 by its top edge (310,60) by (+20, +30) -> arrow endpoint follows to (330,130)!
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 310, clientY: 60, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 330, clientY: 90, pointerId: 2 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 330, clientY: 90, pointerId: 2 });
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+    expect(latest).toContain('"x1":140,"y1":120,"x2":330,"y2":130');
+
+    // Deleting rect#2 removes the shape and cleans the arrow's dangling `to` binding
+    fireEvent.keyDown(canvas, { key: 'Backspace' });
+    expect(latest).not.toContain('"to":{"k":"s","id":2,"a":"b"}');
+  });
+
+  test('whiteboard arrow snaps anywhere along shape perimeter (not just 4 midpoints) and opens existing boards in select mode', () => {
+    let latest =
+      '```whiteboard\n{"v":1,"h":320,"strokes":[],"shapes":[{"id":1,"k":"rect","x1":40,"y1":80,"x2":240,"y2":180,"c":"ink","w":2}]}\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const selectBtn = container.querySelector<HTMLButtonElement>('[data-wb-tool="select"]')!;
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const canvas = container.querySelector<HTMLCanvasElement>('[data-md-whiteboard] canvas')!;
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-wb-tool="arrow"]')!);
+
+    // Near arbitrary spot (70,80) on the top edge (far from midpoint 140,80)
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 70, clientY: 94, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 300, clientY: 40, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 300, clientY: 40, pointerId: 1 });
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+
+    expect(latest).toContain('"x1":70,"y1":80,"x2":300,"y2":40');
+    expect(latest).toContain('"from":{"k":"s","id":1,"u":0.15,"v":0}');
+
+    // Move rect#1 by (+40, +20) -> bound point follows to (110, 100)!
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 160, clientY: 180, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 2 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 2 });
+    expect(latest).toContain('"x1":110,"y1":100,"x2":300,"y2":40');
+  });
+
+  test('whiteboard supports marquee multi-select, group move preserving curved arrow, group recolor, and group Backspace delete', () => {
+    let latest =
+      '```whiteboard\n{"v":1,"h":400,"strokes":[],"shapes":[{"id":1,"k":"rect","x1":40,"y1":40,"x2":140,"y2":100,"c":"ink","w":2},{"id":2,"k":"arrow","x1":90,"y1":100,"x2":180,"y2":180,"cx":90,"cy":220,"c":"ink","w":2,"from":{"k":"s","id":1,"a":"b"},"to":{"k":"s","id":3,"a":"b"}},{"id":3,"k":"ellipse","x1":120,"y1":120,"x2":240,"y2":180,"c":"ink","w":2}]}\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />,
+    );
+    const canvas = container.querySelector<HTMLCanvasElement>('[data-md-whiteboard] canvas')!;
+
+    // Drag marquee selection box across all 3 elements (10,10) -> (280,260)
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 280, clientY: 260, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 280, clientY: 260, pointerId: 1 });
+
+    expect(container.querySelector('[data-wb-multi-count]')?.textContent).toContain('3');
+
+    // Drag the whole selected group by (+50, +30) from inside group bbox -> all 3 move in lockstep keeping curve!
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 150, clientY: 90, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 200, clientY: 120, pointerId: 2 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 200, clientY: 120, pointerId: 2 });
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+
+    expect(latest).toContain('"x1":90,"y1":70,"x2":190,"y2":130');
+    expect(latest).toContain('"x1":140,"y1":130,"x2":230,"y2":210,"c":"ink","w":2,"cx":140,"cy":250');
+    expect(latest).toContain('"x1":170,"y1":150,"x2":290,"y2":210');
+
+    // Recolor all 3 selected elements from the group micro-bar
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[aria-label="全部改为蓝色"]')!);
+    rerender(<MarkdownEditor value={latest} onChange={(next) => { latest = next; }} />);
+    expect(latest.match(/"c":"#6aa8f8"/g)?.length).toBe(3);
+
+    // Backspace deletes all 3 selected elements at once
+    fireEvent.keyDown(canvas, { key: 'Backspace' });
+    expect(latest).not.toContain('"shapes"');
+  });
+
+  test('renders multi-image Bear line immediately following caption text with full ImageBlock controls and lossless roundtrip', () => {
+    const md =
+      '【哲古措.哲古草原】顺路打卡；\n![](/api/uploads/files/a.jpg)<!-- {"width":408} --> ![](/api/uploads/files/b.jpg)<!-- {"width":408.00000000000011} -->';
+    let latest = md;
+    const { container } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => { latest = next; }}
+        onOpenGallery={() => {}}
+        onRequestTagSelection={() => {}}
+      />,
+    );
+    const row = container.querySelector('.qe-image-row');
+    expect(row).not.toBeNull();
+    expect(row?.querySelectorAll('[data-md-image]').length).toBe(2);
+    expect(row?.querySelectorAll('[data-md-image-align-bar]').length).toBe(2);
+    expect(row?.querySelectorAll('[data-md-image-gallery]').length).toBe(2);
+    expect(row?.querySelectorAll('[data-md-image-tag]').length).toBe(2);
+    expect(row?.querySelectorAll('[data-md-image-delete]').length).toBe(2);
+    // Single-newline caption stays separated cleanly without leaking raw image syntax.
+    expect(container.textContent).toContain('【哲古措.哲古草原】顺路打卡；');
+    expect(container.textContent).not.toContain('/api/uploads/files/a.jpg');
+    expect(latest).toBe(md);
+  });
+
+  test('hides heading level badge and blocks mutations in readOnly mode', () => {
+    const md = '# 只读标题\n\n- [ ] 任务项\n\n正文内容';
+    let changed = 0;
+    const { container } = render(
+      <MarkdownEditor value={md} readOnly onChange={() => { changed += 1; }} />,
+    );
+    expect(container.querySelector('.qe-heading-badge')).toBeNull();
+    expect(container.querySelector('.qe-heading-menu')).toBeNull();
+    const checkbox = container.querySelector<HTMLInputElement>('.qe-todo-checkbox')!;
+    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox);
+    expect(changed).toBe(0);
+    // Live downgrade from editor -> viewer closes any open heading menu
+    const { container: c2, rerender } = render(
+      <MarkdownEditor value={md} readOnly={false} onChange={() => { changed += 1; }} />,
+    );
+    fireEvent.click(c2.querySelector<HTMLButtonElement>('.qe-heading-badge')!);
+    expect(document.body.querySelector('.qe-heading-menu')).not.toBeNull();
+    rerender(<MarkdownEditor value={md} readOnly onChange={() => { changed += 1; }} />);
+    expect(c2.querySelector('.qe-heading-badge')).toBeNull();
+    expect(document.body.querySelector('.qe-heading-menu')).toBeNull();
+  });
+
+  test('ScrollAssist hides on short notes, scrolls smoothly with sub-pixel rAF accumulation, yields on wheel, and guards shortcuts while editing', () => {
+    expect(clampScrollAssistSpeed(1)).toBe(10);
+    expect(clampScrollAssistSpeed(999)).toBe(240);
+    expect(clampScrollAssistSpeed(Number.NaN)).toBe(48);
+
+    const scroller = document.createElement('div');
+    document.body.appendChild(scroller);
+    let scrollHeight = 700;
+    const clientHeight = 600;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => clientHeight });
+    scroller.scrollTop = 0;
+
+    const scrollCalls: Array<{ top?: number; behavior?: ScrollBehavior }> = [];
+    scroller.scrollTo = ((arg: ScrollToOptions | number) => {
+      if (typeof arg === 'number') {
+        scrollCalls.push({ top: arg });
+        scroller.scrollTop = arg;
+      } else {
+        scrollCalls.push({ top: arg.top, behavior: arg.behavior });
+        if (typeof arg.top === 'number') scroller.scrollTop = arg.top;
+      }
+    }) as typeof scroller.scrollTo;
+
+    const ref = { current: scroller };
+    const md = '# 第一章\n\n正文\n\n## 第二节\n\n更多正文';
+
+    // Short note: floating pill stays hidden, while inline toolbar stays mounted as one unified unit
+    const { container, rerender, unmount } = render(
+      <ScrollAssist scrollContainerRef={ref} markdown={md} docKey="short" />,
+    );
+    expect(container.querySelector('[data-scroll-assist]')).toBeNull();
+    rerender(<ScrollAssist variant="inline" scrollContainerRef={ref} markdown={md} docKey="short" />);
+    const inlineShort = container.querySelector<HTMLElement>('[data-scroll-assist]')!;
+    expect(inlineShort).not.toBeNull();
+    expect(inlineShort.getAttribute('data-overflowing')).toBe('0');
+    expect(inlineShort.querySelector<HTMLButtonElement>('.qe-sa-play-btn')?.disabled).toBe(true);
+    expect(inlineShort.querySelector<HTMLButtonElement>('.qe-sa-progress-btn')?.disabled).toBe(true);
+    expect(inlineShort.querySelector('.qe-sa-inline-tail')).not.toBeNull();
+    rerender(<ScrollAssist scrollContainerRef={ref} markdown={md} docKey="short" />);
+    expect(container.querySelector('[data-scroll-assist]')).toBeNull();
+
+    // Long note: pill appears and exposes jump/auto-scroll controls
+    scrollHeight = 2000;
+    rerender(<ScrollAssist scrollContainerRef={ref} markdown={md} docKey="long" speed={25} />);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    // Wait for rAF-throttled measure manually by mocking/flushing rAF queue
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    const origWinRaf = window.requestAnimationFrame;
+    const origWinCancel = window.cancelAnimationFrame;
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const mockRaf = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    }) as typeof window.requestAnimationFrame;
+    const mockCancel = ((id: number) => {
+      rafQueue.delete(id);
+    }) as typeof window.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = mockRaf;
+    globalThis.cancelAnimationFrame = mockCancel;
+    window.requestAnimationFrame = mockRaf;
+    window.cancelAnimationFrame = mockCancel;
+    const flushRaf = (ts: number) => {
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) cb(ts);
+    };
+
+    try {
+      rerender(<ScrollAssist scrollContainerRef={ref} markdown={md} docKey="long-2" speed={25} />);
+      act(() => {
+        flushRaf(0);
+      });
+      const root = container.querySelector<HTMLElement>('[data-scroll-assist]');
+      expect(root).not.toBeNull();
+
+      // Jump to bottom and back to top
+      const bottomBtn = container.querySelector<HTMLButtonElement>('button[aria-label="直达底部"]')!;
+      fireEvent.click(bottomBtn);
+      expect(scrollCalls.at(-1)).toEqual({ top: 1400, behavior: 'smooth' });
+
+      const topBtn = container.querySelector<HTMLButtonElement>('button[aria-label="回到顶部"]')!;
+      act(() => {
+        fireEvent.scroll(scroller);
+        flushRaf(16);
+      });
+      expect(topBtn.disabled).toBe(false);
+      fireEvent.click(topBtn);
+      expect(scrollCalls.at(-1)).toEqual({ top: 0, behavior: 'smooth' });
+      act(() => {
+        fireEvent.scroll(scroller);
+        flushRaf(32);
+      });
+
+      // Sub-pixel rAF accumulation at 25 px/s: 0.4px/frame at 50ms -> 1.0px exact at dt=40ms
+      const playBtn = container.querySelector<HTMLButtonElement>('button[aria-label="开始自动向下滚动"]')!;
+      fireEvent.click(playBtn);
+      expect(root!.dataset.running).toBe('1');
+      act(() => {
+        flushRaf(100);
+        flushRaf(140); // dt=40ms -> +1.0px exact
+      });
+      expect(scroller.scrollTop).toBe(1);
+
+      // Manual wheel immediately yields & stops auto-scroll
+      act(() => {
+        fireEvent.wheel(scroller);
+      });
+      expect(root!.dataset.running).toBe('0');
+
+      // Alt+ArrowDown inside an editable input is ignored (protects macOS caret movement)
+      const inp = document.createElement('input');
+      document.body.appendChild(inp);
+      fireEvent.keyDown(inp, { key: 'ArrowDown', altKey: true });
+      expect(root!.dataset.running).toBe('0');
+      inp.remove();
+
+      // Alt+ArrowDown outside editing starts auto-scroll; Escape pauses it
+      fireEvent.keyDown(document.body, { key: 'ArrowDown', altKey: true });
+      expect(root!.dataset.running).toBe('1');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(root!.dataset.running).toBe('0');
+
+      // Opening popover exposes outline headings and speed controls
+      const progressBtn = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+      fireEvent.click(progressBtn);
+      expect(container.querySelector('.qe-scroll-assist-panel')).not.toBeNull();
+      expect(container.querySelectorAll('.qe-sa-outline-btn').length).toBe(2);
+
+      // Double-click speed readout opens zero-shift overlay input, clamps on Enter, cancels on Escape without closing panel
+      const speedDisplay = container.querySelector<HTMLElement>('.qe-sa-val-display')!;
+      fireEvent.doubleClick(speedDisplay);
+      const speedInput = container.querySelector<HTMLInputElement>('.qe-sa-val-input')!;
+      expect(speedInput).not.toBeNull();
+      expect(speedDisplay.classList.contains('is-hidden')).toBe(true);
+      expect(speedInput.value).toBe('25');
+
+      // Escape cancels edit without closing panel
+      fireEvent.change(speedInput, { target: { value: '180' } });
+      fireEvent.keyDown(speedInput, { key: 'Escape' });
+      expect(container.querySelector('.qe-sa-val-input')).toBeNull();
+      expect(container.querySelector('.qe-scroll-assist-panel')).not.toBeNull();
+      expect(speedDisplay.classList.contains('is-hidden')).toBe(false);
+
+      // Type 999 -> clamped to 240 on Enter (uncontrolled rerender)
+      rerender(<ScrollAssist scrollContainerRef={ref} markdown={md} docKey="long-2" />);
+      act(() => {
+        flushRaf(64);
+      });
+      fireEvent.doubleClick(container.querySelector<HTMLElement>('.qe-sa-val-display')!);
+      const speedInput2 = container.querySelector<HTMLInputElement>('.qe-sa-val-input')!;
+      fireEvent.change(speedInput2, { target: { value: '999' } });
+      fireEvent.keyDown(speedInput2, { key: 'Enter' });
+      expect(container.querySelector('.qe-sa-val-input')).toBeNull();
+      expect(container.querySelector<HTMLElement>('.qe-sa-val-display')!.textContent).toBe('240');
+
+      // Persistent on desktop: outside pointerdown does not close the panel
+      fireEvent.pointerDown(document.body);
+      expect(container.querySelector('.qe-scroll-assist-panel')).not.toBeNull();
+
+      // Clicking Play when already at the bottom automatically reverses direction to 'up'
+      scroller.scrollTop = 1400;
+      const revDirs: string[] = [];
+      rerender(
+        <ScrollAssist
+          variant="inline"
+          scrollContainerRef={ref}
+          markdown={md}
+          docKey="long-2"
+          speed={25}
+          onDirectionChange={(d) => revDirs.push(d)}
+        />,
+      );
+      act(() => {
+        fireEvent.scroll(scroller);
+        flushRaf(80);
+      });
+      expect(container.querySelector('[data-scroll-assist]')?.getAttribute('data-variant')).toBe('inline');
+      const reversePlayBtn = container.querySelector<HTMLButtonElement>('button[aria-label="开始自动向上滚动"]')!;
+      fireEvent.click(reversePlayBtn);
+      expect(revDirs).toEqual(['up']);
+      expect(root!.dataset.running).toBe('1');
+      act(() => {
+        flushRaf(200);
+        flushRaf(240); // dt=40ms at 25 px/s -> -1.0px exact
+      });
+      expect(scroller.scrollTop).toBe(1399);
+
+      // Adjust page-step size via preset (50% of 600px = 300px) and double-click inline editor
+      const step50 = Array.from(container.querySelectorAll<HTMLButtonElement>('.qe-sa-chip')).find(
+        (b) => b.textContent === '50%',
+      )!;
+      fireEvent.click(step50);
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.qe-sa-step-btn')!); // ↑ 上一屏
+      expect(scrollCalls.at(-1)).toEqual({ top: 1099, behavior: 'smooth' });
+      const stepDisplay = container.querySelectorAll<HTMLElement>('.qe-sa-val-display')[1]!;
+      fireEvent.doubleClick(stepDisplay);
+      const stepInput = container.querySelector<HTMLInputElement>('input[aria-label="自定义按屏步进百分比（25–100）"]')!;
+      fireEvent.change(stepInput, { target: { value: '10' } }); // clamped to 25
+      fireEvent.keyDown(stepInput, { key: 'Enter' });
+      expect(stepDisplay.textContent).toBe('25');
+
+      // Custom 300px vertical ScrollRail hides preview HUD by default, shows it when opted in
+      let scrubs = 0;
+      const railView = render(
+        <ScrollRail
+          scrollContainerRef={ref}
+          markdown={md}
+          docKey="long-2"
+          onScrubStart={() => { scrubs += 1; }}
+        />,
+      );
+      const rail = railView.container.querySelector<HTMLElement>('[data-scroll-rail]')!;
+      expect(rail).not.toBeNull();
+      const track = rail.querySelector<HTMLElement>('.qe-scroll-rail-track')!;
+      track.getBoundingClientRect = () =>
+        ({ top: 100, bottom: 400, left: 0, right: 4, width: 4, height: 300, x: 0, y: 100, toJSON() {} }) as DOMRect;
+      fireEvent.keyDown(rail, { key: 'End' });
+      expect(scrubs).toBe(1);
+      expect(scrollCalls.at(-1)).toEqual({ top: 1400, behavior: 'smooth' });
+      fireEvent.pointerMove(rail, { clientY: 250 });
+      expect(rail.querySelector('.qe-scroll-rail-hud')).toBeNull();
+      railView.rerender(
+        <ScrollRail
+          scrollContainerRef={ref}
+          markdown={md}
+          docKey="long-2"
+          showPreview
+          onScrubStart={() => { scrubs += 1; }}
+        />,
+      );
+      fireEvent.pointerMove(rail, { clientY: 250 });
+      expect(rail.querySelector('.qe-scroll-rail-hud')?.textContent).toContain('50%');
+      fireEvent.pointerDown(rail, { clientY: 250, button: 0, pointerId: 1 });
+      expect(scroller.scrollTop).toBe(700);
+      fireEvent.pointerUp(rail, { clientY: 250, pointerId: 1 });
+      railView.unmount();
+    } finally {
+      unmount();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
+      window.requestAnimationFrame = origWinRaf;
+      window.cancelAnimationFrame = origWinCancel;
+      scroller.remove();
+    }
+  });
+
+  test('renders Bear embedded attachments (video link, PDF preview card, zip download card, DNG RAW photo card)', () => {
+    const md = [
+      '# 附件测试',
+      '[demo.mp4](/api/uploads/files/demo-video.mp4)<!-- {"embed":"true"} -->',
+      '[report.pdf](/api/uploads/files/demo-report.pdf)<!-- {"embed":"true", "preview":"true"} -->',
+      '[archive.zip](/api/uploads/files/demo-archive.zip)<!-- {"embed":"true"} -->',
+      '![](/api/uploads/files/IMG_5122.dng)',
+    ].join('\n\n');
+    const { container } = render(<MarkdownEditor value={md} onChange={() => {}} />);
+
+    expect(container.querySelector('[data-md-video]')).not.toBeNull();
+    const cards = container.querySelectorAll<HTMLElement>('[data-md-attachment]');
+    expect(cards.length).toBe(3);
+    expect(cards[0]?.querySelector('object.qe-attachment-pdf')).not.toBeNull();
+    expect(cards[0]?.querySelector<HTMLAnchorElement>('[data-md-attachment-download]')?.getAttribute('href')).toContain('download=1');
+    expect(cards[1]?.textContent).toContain('archive.zip');
+    expect(cards[2]?.textContent).toContain('IMG_5122.dng');
+  });
+
+  test('clicking a #heading-slug anchor link scrolls to MarkdownEditor div heading and flashes it', () => {
+    const md = [
+      '## 目录',
+      '- [穿过打印舱金属背板与 89 ㎡ 承重墙的信号底线与极限兜底](#穿过打印舱金属背板与-89-㎡-承重墙的信号底线与极限兜底)',
+      '## 穿过打印舱金属背板与 89 ㎡ 承重墙的信号底线与极限兜底',
+      '正文内容',
+    ].join('\n\n');
+    const { container } = render(<MarkdownEditor value={md} onChange={() => {}} />);
+    const link = container.querySelector<HTMLAnchorElement>('a.qe-anchor-link');
+    expect(link).not.toBeNull();
+    const headingRow = container.querySelectorAll<HTMLElement>('[data-kind="heading"]')[1]!;
+    let scrolled = false;
+    headingRow.scrollIntoView = () => {
+      scrolled = true;
+    };
+    fireEvent.click(link!);
+    expect(scrolled).toBe(true);
+    expect(headingRow.classList.contains('qe-flash-target')).toBe(true);
+  });
+});
