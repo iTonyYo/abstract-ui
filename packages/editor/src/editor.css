@@ -503,6 +503,19 @@
   text-decoration: line-through;
   color: var(--qe-ink-muted);
 }
+.qe-active-ordered-marker {
+  color: var(--qe-accent);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  pointer-events: none;
+}
+.qe-active-footnote-prefix {
+  color: var(--qe-ink);
+  font-weight: 650;
+  margin-inline-end: 8px;
+  user-select: none;
+  pointer-events: none;
+}
 .qe-active-list-bullet,
 .qe-active-todo-box {
   display: inline-block;
@@ -707,13 +720,38 @@ ol.qe-list > li::marker {
   background: var(--qe-surface-hover);
   color: var(--qe-ink);
 }
-.qe-code-pre {
+.qe-code-pre,
+.qe-code-wrap.is-active .qe-active[data-block-cls="code"] {
   margin: 0;
   padding: 12px 14px;
   overflow-x: auto;
   font-family: var(--qe-font-mono);
   font-size: 13.5px;
   line-height: 1.6;
+  white-space: pre;
+  word-break: normal;
+}
+.qe-code-wrap.is-active {
+  border-color: var(--qe-border-strong);
+}
+.qe-code-lang-input {
+  min-width: 40px;
+  max-width: 120px;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--qe-ink-muted);
+  font-family: var(--qe-font-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+  outline: none;
+}
+.qe-code-lang-input:hover,
+.qe-code-lang-input:focus {
+  background: var(--qe-surface-hover);
+  color: var(--qe-ink);
 }
 .qe-tok-keyword { color: #c678dd; }
 .qe-tok-string { color: #98c379; }

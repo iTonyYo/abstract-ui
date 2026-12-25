@@ -8,6 +8,7 @@ import {
   computeHeadingFoldRanges,
   insertFootnote,
   insertHorizontalRule,
+  inspectActiveCodeFenceBounds,
   isRawPhotoUrl,
   isSafeLiveUrl,
   parseBearAttachmentLine,
@@ -646,6 +647,16 @@ function renderSafeInlineNodes(
   });
 }
 
+function updateFencedCodeLanguage(raw: string, nextLang: string): string {
+  const cleanLang = nextLang.replace(/[\s`~]/g, '');
+  const nl = raw.indexOf('\n');
+  const firstLine = nl < 0 ? raw : raw.slice(0, nl);
+  const m = /^(\s{0,3}(?:`{3,}|~{3,}))(.*)$/.exec(firstLine);
+  if (!m) return raw;
+  const nextFirst = `${m[1]!}${cleanLang}`;
+  return nl < 0 ? nextFirst : `${nextFirst}${raw.slice(nl)}`;
+}
+
 function CodeBlockView({
   raw,
   labels,
@@ -653,22 +664,30 @@ function CodeBlockView({
 }: {
   raw: string;
   labels: EditorLabels;
-  onClick: () => void;
+  onClick: (ev: React.MouseEvent<HTMLElement>) => void;
 }) {
   const [copied, setCopied] = useState(false);
-  const lines = raw.split('\n');
-  const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/.exec(lines[0] ?? '');
-  const isFenced = Boolean(fenceMatch);
-  const lang = fenceMatch?.[2] ?? '';
-  const bodyLines = isFenced
-    ? lines.slice(
-        1,
-        lines.length > 1 && /^\s{0,3}(?:`{3,}|~{3,})\s*$/.test(lines[lines.length - 1]!)
-          ? lines.length - 1
-          : lines.length,
-      )
-    : lines.map((l) => l.replace(/^(?: {4}|\t)/, ''));
-  const codeText = bodyLines.join('\n');
+  const fence = inspectActiveCodeFenceBounds(raw);
+  const lang = fence?.lang ?? '';
+
+  const lineEntries: Array<{ text: string; rawStart: number }> = [];
+  if (fence) {
+    const bodyRaw = raw.slice(fence.bodyStart, fence.bodyEnd);
+    let cursor = fence.bodyStart;
+    for (const l of bodyRaw.split('\n')) {
+      lineEntries.push({ text: l, rawStart: cursor });
+      cursor += l.length + 1;
+    }
+  } else {
+    let cursor = 0;
+    for (const l of raw.split('\n')) {
+      const m = /^(?: {4}|\t)/.exec(l);
+      const stripLen = m ? m[0].length : 0;
+      lineEntries.push({ text: l.slice(stripLen), rawStart: cursor + stripLen });
+      cursor += l.length + 1;
+    }
+  }
+  const codeText = lineEntries.map((e) => e.text).join('\n');
 
   const handleCopy = (ev: React.MouseEvent) => {
     ev.stopPropagation();
@@ -687,20 +706,33 @@ function CodeBlockView({
       </div>
       <pre className="qe-code-pre">
         <code>
-          {bodyLines.map((line, li) => (
-            <div key={li}>
-              {tokenizeCodeLine(line, lang).map((tok, ti) =>
-                tok.kind === 'plain' ? (
-                  <span key={ti}>{tok.text}</span>
-                ) : (
-                  <span key={ti} className={`qe-tok-${tok.kind}`}>
-                    {tok.text}
+          {lineEntries.map((entry, li) => {
+            let tokCursor = entry.rawStart;
+            const toks = tokenizeCodeLine(entry.text, lang);
+            return (
+              <div key={li}>
+                {toks.map((tok, ti) => {
+                  const rs = tokCursor;
+                  const re = rs + tok.text.length;
+                  tokCursor = re;
+                  return tok.kind === 'plain' ? (
+                    <span key={ti} data-rs={rs} data-re={re}>
+                      {tok.text}
+                    </span>
+                  ) : (
+                    <span key={ti} className={`qe-tok-${tok.kind}`} data-rs={rs} data-re={re}>
+                      {tok.text}
+                    </span>
+                  );
+                })}
+                {entry.text.length === 0 ? (
+                  <span data-rs={entry.rawStart} data-re={entry.rawStart}>
+                    {'\u00A0'}
                   </span>
-                ),
-              )}
-              {line.length === 0 ? '\u00A0' : null}
-            </div>
-          ))}
+                ) : null}
+              </div>
+            );
+          })}
         </code>
       </pre>
     </div>
@@ -3282,7 +3314,14 @@ export function MarkdownEditor({
         return;
       }
       if (targetBlock.kind === 'table' || (targetBlock.kind === 'code' && isWhiteboardCodeBlock(targetBlock.raw))) return;
-      if (targetBlock.kind === 'image' || bestRow.getAttribute('data-kind') === 'image-row') {
+      if (
+        targetBlock.kind === 'image' ||
+        bestRow.getAttribute('data-kind') === 'image-row' ||
+        bestRow.getAttribute('data-kind') === 'attachment'
+      ) {
+        return;
+      }
+      if (!revealHighlightSyntax && (targetBlock.kind === 'hr' || targetBlock.kind === 'comment')) {
         return;
       }
       if (targetBlock.kind === 'hr' || targetBlock.kind === 'comment') {
@@ -3654,10 +3693,71 @@ export function MarkdownEditor({
             ? (block.level as HeadingLevel)
             : null;
 
-        // Interactive table / image blocks render directly without switching to raw text
+        // Interactive widget blocks render directly without collapsing to raw Markdown syntax
         const flashCls = flashBlockIndices.has(index) ? ' is-flash' : '';
         const flashAttr = flashBlockIndices.has(index) ? 'true' : undefined;
-        if (block.kind === 'table' && !isActive) {
+        const isWidgetBlockAt = (bi: number): boolean => {
+          const b = doc.blocks[bi];
+          if (!b) return false;
+          if (b.kind === 'image') return true;
+          if (b.kind === 'code' && isWhiteboardCodeBlock(b.raw)) return true;
+          if (!revealHighlightSyntax) {
+            if (b.kind === 'table' || b.kind === 'hr' || b.kind === 'comment') return true;
+            if (b.kind === 'paragraph') {
+              const att = parseBearAttachmentLine(b.raw);
+              if (att && isSafeLiveUrl(att.href)) return true;
+              const pToks = parseInlineLiveTokens(b.raw);
+              const imgs = pToks.filter((n) => n.type === 'imageRef');
+              if (
+                imgs.length > 0 &&
+                pToks.every(
+                  (n) => n.type === 'imageRef' || (n.type === 'text' && b.raw.slice(n.start, n.end).trim().length === 0),
+                )
+              ) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) {
+          const wbOrdinal = doc.blocks
+            .slice(0, index)
+            .filter((b) => b.kind === 'code' && isWhiteboardCodeBlock(b.raw)).length;
+          const wbKey = `${whiteboardDocId ?? 'local'}:wb:${wbOrdinal}`;
+          nodes.push(
+            <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
+              <WhiteboardBlock
+                raw={block.raw}
+                readOnly={readOnly}
+                colorScheme={colorScheme}
+                storageKey={wbKey}
+                initialViewMode={whiteboardModeMap?.[wbKey]}
+                onViewModeChange={(mode) => onWhiteboardModeChange?.(wbKey, mode)}
+                exportMetaDefaults={exportMetaDefaults}
+                onUploadImage={onUploadImage}
+                onChange={(nextRaw) => commitBlock(index, nextRaw, 'boundary')}
+                onDelete={() => {
+                  const remaining = doc.blocks
+                    .filter((_, i) => i !== index)
+                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                  emitLocalChange(
+                    serializeMarkdownDocument({
+                      blocks: remaining,
+                      tail: remaining.length === 0 ? '' : doc.tail,
+                    }),
+                    'boundary',
+                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                  );
+                }}
+              />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'table' && (!isActive || !revealHighlightSyntax)) {
           nodes.push(
             <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="table" data-block-index={index} data-md-flash={flashAttr}>
               <TableBlockEditor
@@ -3669,6 +3769,199 @@ export function MarkdownEditor({
             </div>,
           );
           return nodes;
+        }
+
+        if (block.kind === 'hr' && !revealHighlightSyntax) {
+          nodes.push(
+            <div
+              key={renderKey}
+              className="qe-block-row"
+              data-kind="hr"
+              data-block-index={index}
+              onClick={() => {
+                if (readOnly || hasActiveTextSelection()) return;
+                setVirtualEmptyIndex(index + 1);
+                setVirtualEmptySlot(null);
+                setActiveSel({ start: 0, end: 0 });
+                setActiveBlock({ index: index + 1, raw: '' });
+              }}
+            >
+              <hr className="qe-hr" />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'comment' && !revealHighlightSyntax) {
+          return nodes;
+        }
+
+        if (block.kind === 'paragraph' && (!isActive || !revealHighlightSyntax)) {
+          const parsedAttachmentEarly = parseBearAttachmentLine(block.raw);
+          if (parsedAttachmentEarly && isSafeLiveUrl(parsedAttachmentEarly.href)) {
+            nodes.push(
+              <div
+                key={renderKey}
+                className={`qe-block-row${flashCls}`}
+                data-kind="attachment"
+                data-block-index={index}
+                data-md-flash={flashAttr}
+              >
+                <AttachmentBlock
+                  name={parsedAttachmentEarly.name}
+                  href={parsedAttachmentEarly.href}
+                  raw={block.raw}
+                  defaultPreview={parsedAttachmentEarly.preview}
+                  readOnly={readOnly}
+                  snapWidths={allImageWidths}
+                  labels={labels}
+                  onChange={(nextRaw) => commitBlock(index, nextRaw)}
+                  onDelete={
+                    !readOnly
+                      ? () => {
+                          const curDoc = parseMarkdownDocument(latestValueRef.current);
+                          if (index < 0 || index >= curDoc.blocks.length) return;
+                          const nextBlocks = curDoc.blocks.filter((_, bi) => bi !== index);
+                          emitLocalChange(
+                            serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+                            'boundary',
+                            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                          );
+                        }
+                      : undefined
+                  }
+                />
+              </div>,
+            );
+            return nodes;
+          }
+
+          const earlyParaTokens = parseInlineLiveTokens(block.raw);
+          const earlyImageRefs = earlyParaTokens.filter(
+            (n): n is Extract<LiveInlineNode, { type: 'imageRef' }> => n.type === 'imageRef',
+          );
+          const isEarlyPureImageRow =
+            earlyImageRefs.length > 0 &&
+            earlyParaTokens.every(
+              (n) => n.type === 'imageRef' || (n.type === 'text' && block.raw.slice(n.start, n.end).trim().length === 0),
+            );
+          if (isEarlyPureImageRow) {
+            nodes.push(
+              <div
+                key={renderKey}
+                className={`qe-block-row qe-image-row${flashCls}`}
+                data-kind="image-row"
+                data-block-index={index}
+                data-md-flash={flashAttr}
+              >
+                {earlyImageRefs.map((imgNode, ri) => {
+                  const sliceRaw = block.raw.slice(imgNode.start, imgNode.end);
+                  const occ = imgOccurrences.get(imgNode.src) ?? 0;
+                  imgOccurrences.set(imgNode.src, occ + 1);
+                  const gIdx = galleryIndexByKey.get(`${imgNode.src}#${occ}`) ?? 0;
+                  const matchedRowAnns = annotations
+                    ? annotations.filter((a) =>
+                        a.selectors.some((sel) => sel.resourceRef === imgNode.src || sel.exact === sliceRaw),
+                      )
+                    : [];
+                  const rowTagCount = new Set(matchedRowAnns.flatMap((a) => a.tags)).size;
+                  const rowImgDraft = (): AnnotationDraft => ({
+                    kind: 'image',
+                    excerpt: imgNode.alt || '图片',
+                    selectors: [
+                      {
+                        kind: 'image',
+                        startOffset: (blockOffsets[index] ?? 0) + imgNode.start,
+                        endOffset: (blockOffsets[index] ?? 0) + imgNode.end,
+                        resourceRef: imgNode.src,
+                        exact: sliceRaw,
+                        blockKind: 'image',
+                      },
+                    ],
+                  });
+                  const toRect = (el: HTMLElement): AnnotationAnchorRect => {
+                    const r = el.getBoundingClientRect();
+                    return { top: r.top, left: r.left, width: r.width, height: r.height };
+                  };
+                  return (
+                    <div key={`${imgNode.src}-${ri}`} className="qe-image-row-item">
+                      <ImageBlock
+                        raw={sliceRaw}
+                        readOnly={readOnly}
+                        snapWidths={allImageWidths}
+                        imageDims={imageDims}
+                        mediaMeta={imageMediaMeta?.[imgNode.src]}
+                        deferOffscreen={smartLazyImages}
+                        labels={labels}
+                        tagCount={rowTagCount}
+                        onOpenGallery={
+                          onOpenGallery && !isVideoMediaUrl(imgNode.src) && !isRawPhotoUrl(imgNode.src)
+                            ? () =>
+                                onOpenGallery({
+                                  src: imgNode.src,
+                                  alt: imgNode.alt,
+                                  blockIndex: index,
+                                  galleryIndex: gIdx,
+                                })
+                            : undefined
+                        }
+                        onTag={
+                          onRequestTagSelection
+                            ? (anchorEl) => {
+                                const existing = matchedRowAnns[0];
+                                if (existing && onAnnotationClick) {
+                                  onAnnotationClick(existing, toRect(anchorEl));
+                                } else {
+                                  onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
+                                }
+                              }
+                            : undefined
+                        }
+                        onTagBadgeClick={
+                          onAnnotationClick || onRequestTagSelection
+                            ? (anchorEl) => {
+                                const existing = matchedRowAnns[0];
+                                if (existing && onAnnotationClick) {
+                                  onAnnotationClick(existing, toRect(anchorEl));
+                                } else if (onRequestTagSelection) {
+                                  onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
+                                }
+                              }
+                            : undefined
+                        }
+                        onChange={(nextSlice) => {
+                          const nextRaw =
+                            block.raw.slice(0, imgNode.start) + nextSlice + block.raw.slice(imgNode.end);
+                          commitBlock(index, nextRaw);
+                        }}
+                        onDelete={() => {
+                          const nextRaw = (
+                            block.raw.slice(0, imgNode.start) + block.raw.slice(imgNode.end)
+                          ).trim();
+                          if (!nextRaw) {
+                            const remaining = doc.blocks
+                              .filter((_, i) => i !== index)
+                              .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                            emitLocalChange(
+                              serializeMarkdownDocument({
+                                blocks: remaining,
+                                tail: remaining.length === 0 ? '' : doc.tail,
+                              }),
+                              'boundary',
+                              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                            );
+                          } else {
+                            commitBlock(index, nextRaw);
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>,
+            );
+            return nodes;
+          }
         }
 
         if (block.kind === 'image') {
@@ -3948,10 +4241,24 @@ export function MarkdownEditor({
                   : undefined
               }
               onNavigateBlock={(dir) => {
-                const target = index + dir;
+                let target = index + dir;
+                while (target >= 0 && target < doc.blocks.length && isWidgetBlockAt(target)) {
+                  target += dir;
+                }
                 if (target >= 0 && target < doc.blocks.length) {
+                  const destRaw = doc.blocks[target]!.raw;
+                  const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+                  const destPos =
+                    dir < 0
+                      ? (destFence ? destFence.bodyEnd : destRaw.length)
+                      : (destFence ? destFence.bodyStart : 0);
+                  setActiveSel({ start: destPos, end: destPos });
+                  setActiveIndexAt(target, destRaw);
+                } else if (dir === 1 && index === doc.blocks.length - 1 && block.kind === 'code') {
+                  setVirtualEmptyIndex(doc.blocks.length);
+                  setVirtualEmptySlot(null);
                   setActiveSel({ start: 0, end: 0 });
-                  setActiveIndexAt(target, doc.blocks[target]!.raw);
+                  setActiveBlock({ index: doc.blocks.length, raw: '' });
                 }
               }}
               onExit={() => setActiveIndexAt(null)}
@@ -3969,16 +4276,76 @@ export function MarkdownEditor({
               }
             />
           );
+          const activeFence =
+            block.kind === 'code' && !revealHighlightSyntax
+              ? inspectActiveCodeFenceBounds(block.raw)
+              : null;
+          const activeCodeCopyBody =
+            block.kind === 'code'
+              ? activeFence
+                ? block.raw.slice(activeFence.bodyStart, activeFence.bodyEnd)
+                : block.raw
+                    .split('\n')
+                    .map((l) => l.replace(/^(?: {4}|\t)/, ''))
+                    .join('\n')
+              : '';
           nodes.push(
             <div
               key={renderKey}
-              className="qe-block-row"
+              className={`qe-block-row${block.kind === 'footnote' && !revealHighlightSyntax ? ' qe-footnote-def' : ''}`}
               data-kind={block.kind}
               data-active-block-index={index}
             >
               {headingLv ? (
                 <div className="qe-heading-wrap" data-heading-level={headingLv}>
                   {headingGutter}
+                  {activeEl}
+                </div>
+              ) : block.kind === 'code' && !revealHighlightSyntax ? (
+                <div className="qe-code-wrap is-active">
+                  <div className="qe-code-header">
+                    {activeFence ? (
+                      <input
+                        type="text"
+                        className="qe-code-lang-input"
+                        value={activeFence.lang}
+                        placeholder="text"
+                        aria-label="代码语言"
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => ev.stopPropagation()}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
+                            ev.preventDefault();
+                            setActiveSel({ start: activeFence.bodyStart, end: activeFence.bodyStart });
+                            setSyncRev((r) => r + 1);
+                          }
+                        }}
+                        onChange={(ev) => {
+                          const nextRaw = updateFencedCodeLanguage(block.raw, ev.target.value);
+                          const delta = nextRaw.length - block.raw.length;
+                          const ns = Math.max(0, activeSel.start + delta);
+                          const ne = Math.max(ns, activeSel.end + delta);
+                          setActiveSel({ start: ns, end: ne });
+                          setActiveIndexAt(index, nextRaw);
+                          setSyncRev((r) => r + 1);
+                          commitBlock(index, nextRaw, 'typing', { start: ns, end: ne });
+                        }}
+                      />
+                    ) : (
+                      <span>text</span>
+                    )}
+                    <button
+                      type="button"
+                      className="qe-code-copy"
+                      onMouseDown={(ev) => ev.preventDefault()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        void navigator.clipboard?.writeText(activeCodeCopyBody);
+                      }}
+                    >
+                      {labels.copyCode}
+                    </button>
+                  </div>
                   {activeEl}
                 </div>
               ) : (
@@ -4050,44 +4417,9 @@ export function MarkdownEditor({
         }
 
         if (block.kind === 'code') {
-          if (isWhiteboardCodeBlock(block.raw)) {
-            const wbOrdinal = doc.blocks
-              .slice(0, index)
-              .filter((b) => b.kind === 'code' && isWhiteboardCodeBlock(b.raw)).length;
-            const wbKey = `${whiteboardDocId ?? 'local'}:wb:${wbOrdinal}`;
-            nodes.push(
-              <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
-                <WhiteboardBlock
-                  raw={block.raw}
-                  readOnly={readOnly}
-                  colorScheme={colorScheme}
-                  storageKey={wbKey}
-                  initialViewMode={whiteboardModeMap?.[wbKey]}
-                  onViewModeChange={(mode) => onWhiteboardModeChange?.(wbKey, mode)}
-                  exportMetaDefaults={exportMetaDefaults}
-                  onUploadImage={onUploadImage}
-                  onChange={(nextRaw) => commitBlock(index, nextRaw, 'boundary')}
-                  onDelete={() => {
-                    const remaining = doc.blocks
-                      .filter((_, i) => i !== index)
-                      .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
-                    emitLocalChange(
-                      serializeMarkdownDocument({
-                        blocks: remaining,
-                        tail: remaining.length === 0 ? '' : doc.tail,
-                      }),
-                      'boundary',
-                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                    );
-                  }}
-                />
-              </div>,
-            );
-            return nodes;
-          }
           nodes.push(
-            <div key={renderKey} className="qe-block-row" data-kind="code">
-              <CodeBlockView raw={block.raw} labels={labels} onClick={() => enterBlock()} />
+            <div key={renderKey} className="qe-block-row" data-kind="code" data-block-index={index}>
+              <CodeBlockView raw={block.raw} labels={labels} onClick={(ev) => enterBlock(ev)} />
             </div>,
           );
           return nodes;
@@ -4283,170 +4615,7 @@ export function MarkdownEditor({
           return nodes;
         }
 
-        // Paragraph — detect Bear embedded attachment links (`[file.ext](url)<!-- {"embed":"true"} -->`)
-        const parsedAttachment = parseBearAttachmentLine(block.raw);
-        if (parsedAttachment && isSafeLiveUrl(parsedAttachment.href)) {
-          nodes.push(
-            <div
-              key={renderKey}
-              className={`qe-block-row${flashCls}`}
-              data-kind="attachment"
-              data-block-index={index}
-              data-md-flash={flashAttr}
-            >
-              <AttachmentBlock
-                name={parsedAttachment.name}
-                href={parsedAttachment.href}
-                raw={block.raw}
-                defaultPreview={parsedAttachment.preview}
-                readOnly={readOnly}
-                snapWidths={allImageWidths}
-                labels={labels}
-                onChange={(nextRaw) => commitBlock(index, nextRaw)}
-                onDelete={
-                  !readOnly
-                    ? () => {
-                        const doc = parseMarkdownDocument(latestValueRef.current);
-                        if (index < 0 || index >= doc.blocks.length) return;
-                        const nextBlocks = doc.blocks.filter((_, bi) => bi !== index);
-                        emitLocalChange(
-                          serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
-                          'boundary',
-                          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                        );
-                      }
-                    : undefined
-                }
-              />
-            </div>,
-          );
-          return nodes;
-        }
-
-        // Paragraph — detect pure multi-image Bear rows (`![](a)<!-- {...} -->![](b)<!-- {...} -->`)
-        // and render real interactive ImageBlocks side-by-side instead of leaking raw URLs.
         const paraTokens = parseInlineLiveTokens(block.raw);
-        const imageRefTokens = paraTokens.filter((n): n is Extract<LiveInlineNode, { type: 'imageRef' }> => n.type === 'imageRef');
-        const isPureImageRow =
-          imageRefTokens.length > 0 &&
-          paraTokens.every((n) => n.type === 'imageRef' || (n.type === 'text' && block.raw.slice(n.start, n.end).trim().length === 0));
-        if (isPureImageRow) {
-          nodes.push(
-            <div
-              key={renderKey}
-              className={`qe-block-row qe-image-row${flashCls}`}
-              data-kind="image-row"
-              data-block-index={index}
-              data-md-flash={flashAttr}
-            >
-              {imageRefTokens.map((imgNode, ri) => {
-                const sliceRaw = block.raw.slice(imgNode.start, imgNode.end);
-                const occ = imgOccurrences.get(imgNode.src) ?? 0;
-                imgOccurrences.set(imgNode.src, occ + 1);
-                const gIdx = galleryIndexByKey.get(`${imgNode.src}#${occ}`) ?? 0;
-                const matchedRowAnns = annotations
-                  ? annotations.filter((a) =>
-                      a.selectors.some((sel) => sel.resourceRef === imgNode.src || sel.exact === sliceRaw),
-                    )
-                  : [];
-                const rowTagCount = new Set(matchedRowAnns.flatMap((a) => a.tags)).size;
-                const rowImgDraft = (): AnnotationDraft => ({
-                  kind: 'image',
-                  excerpt: imgNode.alt || '图片',
-                  selectors: [
-                    {
-                      kind: 'image',
-                      startOffset: (blockOffsets[index] ?? 0) + imgNode.start,
-                      endOffset: (blockOffsets[index] ?? 0) + imgNode.end,
-                      resourceRef: imgNode.src,
-                      exact: sliceRaw,
-                      blockKind: 'image',
-                    },
-                  ],
-                });
-                const toRect = (el: HTMLElement): AnnotationAnchorRect => {
-                  const r = el.getBoundingClientRect();
-                  return { top: r.top, left: r.left, width: r.width, height: r.height };
-                };
-                return (
-                  <div key={`${imgNode.src}-${ri}`} className="qe-image-row-item">
-                    <ImageBlock
-                      raw={sliceRaw}
-                      readOnly={readOnly}
-                      snapWidths={allImageWidths}
-                      imageDims={imageDims}
-                      mediaMeta={imageMediaMeta?.[imgNode.src]}
-                      deferOffscreen={smartLazyImages}
-                      labels={labels}
-                      tagCount={rowTagCount}
-                      onOpenGallery={
-                        onOpenGallery && !isVideoMediaUrl(imgNode.src) && !isRawPhotoUrl(imgNode.src)
-                          ? () =>
-                              onOpenGallery({
-                                src: imgNode.src,
-                                alt: imgNode.alt,
-                                blockIndex: index,
-                                galleryIndex: gIdx,
-                              })
-                          : undefined
-                      }
-                      onTag={
-                        onRequestTagSelection
-                          ? (anchorEl) => {
-                              const existing = matchedRowAnns[0];
-                              if (existing && onAnnotationClick) {
-                                onAnnotationClick(existing, toRect(anchorEl));
-                              } else {
-                                onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
-                              }
-                            }
-                          : undefined
-                      }
-                      onTagBadgeClick={
-                        onAnnotationClick || onRequestTagSelection
-                          ? (anchorEl) => {
-                              const existing = matchedRowAnns[0];
-                              if (existing && onAnnotationClick) {
-                                onAnnotationClick(existing, toRect(anchorEl));
-                              } else if (onRequestTagSelection) {
-                                onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
-                              }
-                            }
-                          : undefined
-                      }
-                      onChange={(nextSlice) => {
-                        const nextRaw =
-                          block.raw.slice(0, imgNode.start) + nextSlice + block.raw.slice(imgNode.end);
-                        commitBlock(index, nextRaw);
-                      }}
-                      onDelete={() => {
-                        const nextRaw = (
-                          block.raw.slice(0, imgNode.start) + block.raw.slice(imgNode.end)
-                        ).trim();
-                        if (!nextRaw) {
-                          const remaining = doc.blocks
-                            .filter((_, i) => i !== index)
-                            .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
-                          emitLocalChange(
-                            serializeMarkdownDocument({
-                              blocks: remaining,
-                              tail: remaining.length === 0 ? '' : doc.tail,
-                            }),
-                            'boundary',
-                            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                          );
-                        } else {
-                          commitBlock(index, nextRaw);
-                        }
-                      }}
-                    />
-                  </div>
-                );
-              })}
-            </div>,
-          );
-          return nodes;
-        }
         nodes.push(
           <div
             key={renderKey}

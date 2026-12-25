@@ -3261,4 +3261,117 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(scrolled).toBe(true);
     expect(headingRow.classList.contains('qe-flash-target')).toBe(true);
   });
+
+  test('keeps fenced code blocks, dividers, comments, footnotes, tables, inline images, and ordered lists free of raw syntax when revealHighlightSyntax=false', () => {
+    window.getSelection()?.removeAllRanges();
+    let latest = [
+      '```ts\nconst a = 1;\nagent B: ts/src/ws/kernel/*.ts\n```',
+      '---',
+      '<!-- standalone hidden comment -->',
+      '正文带注释<!-- inline meta -->与脚注[^1]以及行内图 ![示意图](/api/uploads/files/inline.png) 结尾',
+      '1. 第一步\n2. 第二步',
+      '| 列A | 列B |\n| --- | --- |\n| 1 | 2 |',
+      '[^1]: 脚注解释内容',
+    ].join('\n\n');
+
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    // Standalone comment block is hidden completely when revealHighlightSyntax=false
+    expect(container.querySelector('.qe-comment-hidden-chip')).toBeNull();
+
+    // 1. Clicking fenced code block keeps `.qe-code-wrap.is-active` card + language input, zero ``` fences!
+    const codeWrap = container.querySelector<HTMLElement>('.qe-code-wrap')!;
+    expect(codeWrap).not.toBeNull();
+    fireEvent.click(codeWrap);
+    const activeCodeWrap = container.querySelector<HTMLElement>('.qe-code-wrap.is-active');
+    expect(activeCodeWrap).not.toBeNull();
+    const activeCodeInput = activeCodeWrap!.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const visCodeText = activeCodeInput.textContent?.replaceAll('\u200B', '') ?? '';
+    expect(visCodeText).not.toContain('```');
+    expect(visCodeText).toContain('const a = 1;');
+    expect(visCodeText).toContain('agent B: ts/src/ws/kernel/*.ts');
+    // Syntax highlighting stays live inside active code block!
+    expect(activeCodeInput.querySelector('.qe-tok-keyword')).not.toBeNull();
+
+    // Pressing Enter inside active code block inserts a newline inside code body without splitting ``` fences!
+    fireEvent.keyDown(activeCodeInput, { key: 'Enter' });
+    expect(latest.startsWith('```ts\n')).toBe(true);
+    expect(latest).toContain('\n```\n\n---');
+
+    // Toggling revealHighlightSyntax=true reveals raw ``` fences, and false hides them again!
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        revealHighlightSyntax
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-md-block-active-input]')?.textContent,
+    ).toContain('```ts');
+
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        revealHighlightSyntax={false}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-md-block-active-input]')?.textContent,
+    ).not.toContain('```');
+
+    // 2. Clicking paragraph with inline comment, footnoteRef, and inline image keeps raw syntax hidden!
+    window.getSelection()?.removeAllRanges();
+    const paraRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    fireEvent.click(paraRow);
+    const activePara = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const paraVis = activePara.textContent?.replaceAll('\u200B', '') ?? '';
+    expect(paraVis).not.toContain('<!--');
+    expect(paraVis).not.toContain('[^1]');
+    expect(paraVis).toContain('[1]');
+    expect(activePara.querySelector('img.qe-inline-image')).not.toBeNull();
+
+    // 3. Clicking ordered list renders accent `.qe-active-ordered-marker` instead of `.qe-syntax`
+    window.getSelection()?.removeAllRanges();
+    const listRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="list"]')!;
+    fireEvent.click(listRow);
+    const activeList = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(activeList.querySelector('.qe-active-ordered-marker')?.textContent).toBe('1. ');
+    expect(activeList.querySelector('.qe-syntax')).toBeNull();
+
+    // 4. Clicking table block keeps structured `<table class="qe-table">` instead of raw `| --- |` pipes
+    window.getSelection()?.removeAllRanges();
+    const tableRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="table"]')!;
+    fireEvent.click(tableRow);
+    expect(tableRow.querySelector('table.qe-table')).not.toBeNull();
+
+    // 5. Clicking footnote definition hides raw `:` syntax and keeps prefix badge!
+    window.getSelection()?.removeAllRanges();
+    const fnRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="footnote"]')!;
+    fireEvent.click(fnRow);
+    const activeFn = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(activeFn.querySelector('.qe-active-footnote-prefix')?.textContent).toBe('[^1]');
+    expect(activeFn.textContent?.replaceAll('\u200B', '')).not.toContain('[^1]:');
+
+    // 6. Clicking `<hr>` never turns `<hr>` into raw `---` text!
+    window.getSelection()?.removeAllRanges();
+    const hrRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="hr"]')!;
+    fireEvent.click(hrRow);
+    expect(container.querySelector('hr.qe-hr')).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-md-block-active-input]')?.textContent?.replaceAll('\u200B', ''),
+    ).not.toContain('---');
+  });
 });

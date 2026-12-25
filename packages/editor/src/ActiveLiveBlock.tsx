@@ -14,6 +14,8 @@ import {
   applyWikiLink,
   compileActiveBlockSegments,
   insertFootnote,
+  inspectActiveCodeFenceBounds,
+  inspectActiveHeadingPrefix,
   inspectActiveQuoteLinePrefix,
   LiveUndoHistory,
   stepRawHorizontalArrow,
@@ -212,16 +214,68 @@ function renderActiveNodesToDom(parent: HTMLElement, nodes: ActiveDomNode[]): vo
         frag.appendChild(decor);
         continue;
       }
+      if (node.kind === 'orderedMarker') {
+        const decor = document.createElement('span');
+        decor.setAttribute('data-rs', String(node.rawStart));
+        decor.setAttribute('data-re', String(node.rawEnd));
+        decor.setAttribute('data-md-decor', 'orderedMarker');
+        decor.setAttribute('contenteditable', 'false');
+        decor.className = 'qe-active-ordered-marker';
+        decor.textContent = node.text;
+        frag.appendChild(decor);
+        continue;
+      }
+      if (node.kind === 'footnoteDefPrefix') {
+        const decor = document.createElement('strong');
+        decor.setAttribute('data-rs', String(node.rawStart));
+        decor.setAttribute('data-re', String(node.rawEnd));
+        decor.setAttribute('data-md-decor', 'footnoteDefPrefix');
+        decor.setAttribute('contenteditable', 'false');
+        decor.className = 'qe-active-footnote-prefix';
+        decor.textContent = node.text;
+        frag.appendChild(decor);
+        continue;
+      }
+      if (node.kind === 'footnoteRef' && node.atomic) {
+        const decor = document.createElement('span');
+        decor.setAttribute('data-rs', String(node.rawStart));
+        decor.setAttribute('data-re', String(node.rawEnd));
+        decor.setAttribute('data-md-decor', 'footnoteRef');
+        decor.setAttribute('contenteditable', 'false');
+        decor.className = 'qe-footnote-ref';
+        decor.textContent = node.text;
+        frag.appendChild(decor);
+        continue;
+      }
+      if (node.kind === 'imageRef' && node.atomic && node.imageSrc) {
+        const img = document.createElement('img');
+        img.setAttribute('src', node.imageSrc);
+        img.setAttribute('alt', node.imageAlt ?? '');
+        img.setAttribute('data-rs', String(node.rawStart));
+        img.setAttribute('data-re', String(node.rawEnd));
+        img.setAttribute('data-md-decor', 'imageRef');
+        img.setAttribute('contenteditable', 'false');
+        img.className = 'qe-inline-image';
+        if (node.imageWidth) {
+          img.style.width = `${node.imageWidth}px`;
+          img.style.maxWidth = '100%';
+        }
+        frag.appendChild(img);
+        continue;
+      }
       const span = document.createElement('span');
       span.setAttribute('data-rs', String(node.rawStart));
       span.setAttribute('data-re', String(node.rawEnd));
-      if (node.kind === 'syntax') span.className = 'qe-syntax';
-      else if (node.kind === 'zwsp') span.className = 'qe-zwsp';
-      else if (node.kind === 'hashtag') span.className = 'qe-hashtag';
-      else if (node.kind === 'wikilink') span.className = 'qe-wikilink';
-      else if (node.kind === 'footnoteRef') span.className = 'qe-footnote-ref';
-      else if (node.kind === 'comment') span.className = 'qe-comment';
-      else if (node.kind === 'code') span.className = 'qe-code-leaf';
+      const classes: string[] = [];
+      if (node.kind === 'syntax') classes.push('qe-syntax');
+      else if (node.kind === 'zwsp') classes.push('qe-zwsp');
+      else if (node.kind === 'hashtag') classes.push('qe-hashtag');
+      else if (node.kind === 'wikilink') classes.push('qe-wikilink');
+      else if (node.kind === 'footnoteRef') classes.push('qe-footnote-ref');
+      else if (node.kind === 'comment') classes.push('qe-comment');
+      else if (node.kind === 'code') classes.push('qe-code-leaf');
+      if (node.extraClass) classes.push(node.extraClass);
+      if (classes.length > 0) span.className = classes.join(' ');
       span.textContent = node.text;
       frag.appendChild(span);
     } else {
@@ -267,7 +321,14 @@ function collectVisibleSnapshot(nodes: ActiveDomNode[]): {
   const walk = (list: ActiveDomNode[]) => {
     for (const node of list) {
       if (node.type === 'leaf') {
-        if (node.kind === 'bullet' || node.kind === 'todoBox' || node.kind === 'todoBoxChecked') {
+        if (
+          node.kind === 'bullet' ||
+          node.kind === 'orderedMarker' ||
+          node.kind === 'todoBox' ||
+          node.kind === 'todoBoxChecked' ||
+          node.kind === 'footnoteDefPrefix' ||
+          node.atomic
+        ) {
           continue;
         }
         if (node.kind === 'zwsp') {
@@ -711,7 +772,14 @@ export function ActiveLiveBlock({
       : mapVisOffsetToRaw(visDelEnd, leaves, prevRaw.length, 'end');
     const safeStart = Math.min(rawDelStart, rawDelEnd);
     const safeEnd = Math.max(rawDelStart, rawDelEnd);
-    const nextRaw = prevRaw.slice(0, safeStart) + inserted + prevRaw.slice(safeEnd);
+    const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(prevRaw) : null;
+    const needsFenceTrailingNl =
+      Boolean(fence?.closeNeedsLeadingNewline) &&
+      safeStart === fence!.bodyStart &&
+      safeEnd === fence!.bodyEnd &&
+      inserted.length > 0;
+    const effectiveInsert = needsFenceTrailingNl ? `${inserted}\n` : inserted;
+    const nextRaw = prevRaw.slice(0, safeStart) + effectiveInsert + prevRaw.slice(safeEnd);
     const nextCaret = safeStart + inserted.length;
     applyEdit(nextRaw, nextCaret, nextCaret, 'typing');
   };
@@ -730,6 +798,22 @@ export function ActiveLiveBlock({
         selectionStart: start,
         selectionEnd: end,
       };
+      if ((k === 'a' || code === 'KeyA') && !ev.shiftKey && !revealHighlightSyntax) {
+        const fence = inspectActiveCodeFenceBounds(curRaw);
+        if (fence) {
+          ev.preventDefault();
+          selRef.current = { start: fence.bodyStart, end: fence.bodyEnd };
+          paintDom(curRaw, fence.bodyStart, fence.bodyEnd, true);
+          return;
+        }
+        const heading = inspectActiveHeadingPrefix(curRaw);
+        if (heading) {
+          ev.preventDefault();
+          selRef.current = { start: heading.prefixLen, end: curRaw.length };
+          paintDom(curRaw, heading.prefixLen, curRaw.length, true);
+          return;
+        }
+      }
       if (k === 'z' || code === 'KeyZ' || (ev.ctrlKey && !ev.metaKey && !ev.shiftKey && (k === 'y' || code === 'KeyY'))) {
         const isRedo = ev.shiftKey || (!ev.metaKey && ev.ctrlKey && (k === 'y' || code === 'KeyY'));
         if (isRedo && onRedo) {
@@ -814,7 +898,15 @@ export function ActiveLiveBlock({
 
     if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
       const delta = ev.key === 'ArrowLeft' ? -1 : 1;
-      const stepped = stepRawHorizontalArrow(curRaw, start, end, delta, ev.shiftKey);
+      const stepped = stepRawHorizontalArrow(
+        curRaw,
+        start,
+        end,
+        delta,
+        ev.shiftKey,
+        undefined,
+        { revealMarkSyntax: revealHighlightSyntax },
+      );
       if (stepped.handled) {
         ev.preventDefault();
         selRef.current = { start: stepped.selStart, end: stepped.selEnd };
@@ -824,9 +916,17 @@ export function ActiveLiveBlock({
     }
 
     const firstQuote = inspectActiveQuoteLinePrefix(curRaw, 0);
+    const fenceBounds = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(curRaw) : null;
+    const headingPrefix = !revealHighlightSyntax ? inspectActiveHeadingPrefix(curRaw) : null;
     if (
       ev.key === 'ArrowUp' &&
       ((start === 0 && end === 0) ||
+        (fenceBounds !== null &&
+          start <= fenceBounds.bodyStart &&
+          end <= fenceBounds.bodyStart) ||
+        (headingPrefix !== null &&
+          start <= headingPrefix.prefixLen &&
+          end <= headingPrefix.prefixLen) ||
         (firstQuote !== null &&
           start <= firstQuote.prefixLen &&
           end <= firstQuote.prefixLen))
@@ -835,7 +935,10 @@ export function ActiveLiveBlock({
       onNavigateBlock?.(-1);
       return;
     }
-    if (ev.key === 'ArrowDown' && end >= curRaw.length) {
+    if (
+      ev.key === 'ArrowDown' &&
+      (end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd))
+    ) {
       ev.preventDefault();
       onNavigateBlock?.(1);
       return;
@@ -849,27 +952,46 @@ export function ActiveLiveBlock({
         onMergeWithPrev(curRaw);
         return;
       }
+      const revealOpt = { revealMarkSyntax: revealHighlightSyntax };
       const next = mod
-        ? applyLiveDeleteLineBackward(curRaw, start, end)
+        ? applyLiveDeleteLineBackward(curRaw, start, end, revealOpt)
         : ev.altKey
-          ? applyLiveDeleteWordBackward(curRaw, start, end)
-          : applyLiveBackspace(curRaw, start, end);
+          ? applyLiveDeleteWordBackward(curRaw, start, end, revealOpt)
+          : applyLiveBackspace(curRaw, start, end, revealOpt);
       applyEdit(next.raw, next.selStart, next.selEnd, 'boundary');
       return;
     }
 
     if (ev.key === 'Delete') {
       ev.preventDefault();
+      const revealOpt = { revealMarkSyntax: revealHighlightSyntax };
       const next = ev.altKey
-        ? applyLiveDeleteWordForward(curRaw, start, end)
-        : applyLiveDeleteForward(curRaw, start, end);
+        ? applyLiveDeleteWordForward(curRaw, start, end, revealOpt)
+        : applyLiveDeleteForward(curRaw, start, end, revealOpt);
       applyEdit(next.raw, next.selStart, next.selEnd, 'boundary');
+      return;
+    }
+
+    const cls = activeBlockClass(curRaw);
+    if (ev.key === 'Enter' && cls === 'code') {
+      ev.preventDefault();
+      if (fenceBounds) {
+        const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
+        const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
+        const extra = fenceBounds.closeNeedsLeadingNewline ? '\n\n' : '\n';
+        const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
+        const caret = s + 1;
+        applyEdit(nextRaw, caret, caret, 'boundary');
+        return;
+      }
+      const nextRaw = curRaw.slice(0, start) + '\n    ' + curRaw.slice(end);
+      const caret = start + 5;
+      applyEdit(nextRaw, caret, caret, 'boundary');
       return;
     }
 
     if (ev.key === 'Enter' && ev.shiftKey) {
       ev.preventDefault();
-      const cls = activeBlockClass(curRaw);
       if (inspectActiveQuoteLinePrefix(curRaw, 0)) {
         const insertion = '\n> ';
         const nextRaw = curRaw.slice(0, start) + insertion + curRaw.slice(end);

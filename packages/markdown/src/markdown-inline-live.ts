@@ -13,6 +13,7 @@
  * - Bear 2 hashtags `#tag` & closing-hash `#multi word#`
  */
 
+import { tokenizeCodeLine } from './bear-syntax.ts';
 import { parseInlineTags } from './hashtags.ts';
 
 export type HighlightColor = 'green' | 'red' | 'blue' | 'yellow' | 'purple';
@@ -114,8 +115,10 @@ export type ActiveDomLeafKind =
   | 'syntax'
   | 'zwsp'
   | 'bullet'
+  | 'orderedMarker'
   | 'todoBox'
   | 'todoBoxChecked'
+  | 'footnoteDefPrefix'
   | 'code'
   | 'hashtag'
   | 'imageRef'
@@ -131,6 +134,10 @@ export interface ActiveDomTextLeaf {
   text: string;
   target?: string;
   extraClass?: string;
+  atomic?: boolean;
+  imageSrc?: string;
+  imageAlt?: string;
+  imageWidth?: number;
 }
 
 export interface ActiveDomWrapNode {
@@ -237,6 +244,78 @@ export function slugifyHeading(raw: string): string {
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
+}
+
+export interface ActiveCodeFenceBounds {
+  isFenced: boolean;
+  marker: string;
+  lang: string;
+  bodyStart: number;
+  bodyEnd: number;
+  hasClosingFence: boolean;
+  closeNeedsLeadingNewline: boolean;
+}
+
+/**
+ * Inspect fenced code block boundaries (` ```lang\n...\n``` ` or ` ~~~ `) so live mode
+ * can hide opening/closing fence lines while preserving exact raw character offsets.
+ */
+export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds | null {
+  const src = raw ?? '';
+  const firstNl = src.indexOf('\n');
+  const firstLine = firstNl < 0 ? src : src.slice(0, firstNl);
+  const m = FENCE_OPEN_RE.exec(firstLine);
+  if (!m) return null;
+  const marker = m[1]!;
+  const lang = (m[2] ?? '').trim().split(/\s+/)[0] ?? '';
+  if (firstNl < 0) {
+    return {
+      isFenced: true,
+      marker,
+      lang,
+      bodyStart: src.length,
+      bodyEnd: src.length,
+      hasClosingFence: false,
+      closeNeedsLeadingNewline: false,
+    };
+  }
+  const closeRe = new RegExp(
+    `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
+  );
+  const bodyStart = firstNl + 1;
+  const lastNl = src.lastIndexOf('\n');
+  const lastLine = src.slice(lastNl + 1);
+  if (closeRe.test(lastLine)) {
+    if (lastNl === firstNl) {
+      return {
+        isFenced: true,
+        marker,
+        lang,
+        bodyStart,
+        bodyEnd: bodyStart,
+        hasClosingFence: true,
+        closeNeedsLeadingNewline: true,
+      };
+    }
+    return {
+      isFenced: true,
+      marker,
+      lang,
+      bodyStart,
+      bodyEnd: lastNl,
+      hasClosingFence: true,
+      closeNeedsLeadingNewline: false,
+    };
+  }
+  return {
+    isFenced: true,
+    marker,
+    lang,
+    bodyStart,
+    bodyEnd: src.length,
+    hasClosingFence: false,
+    closeNeedsLeadingNewline: false,
+  };
 }
 
 export function inspectActiveHeadingPrefix(
@@ -992,7 +1071,8 @@ function compileInlineNodesToDom(
         break;
       case 'comment': {
         const revealed =
-          forceRevealed || isTokenRevealed(node.start, node.end, selStart, selEnd);
+          revealMarkSyntax &&
+          (forceRevealed || isTokenRevealed(node.start, node.end, selStart, selEnd));
         if (revealed) {
           out.push({
             type: 'leaf',
@@ -1199,16 +1279,32 @@ function compileInlineNodesToDom(
         }
         break;
       }
-      case 'footnoteRef':
-        out.push({
-          type: 'leaf',
-          kind: 'footnoteRef',
-          rawStart: node.start,
-          rawEnd: node.end,
-          text: raw.slice(node.start, node.end),
-          target: node.id,
-        });
+      case 'footnoteRef': {
+        const revealed =
+          revealMarkSyntax &&
+          (forceRevealed || isTokenRevealed(node.start, node.end, selStart, selEnd));
+        if (revealed) {
+          out.push({
+            type: 'leaf',
+            kind: 'footnoteRef',
+            rawStart: node.start,
+            rawEnd: node.end,
+            text: raw.slice(node.start, node.end),
+            target: node.id,
+          });
+        } else {
+          out.push({
+            type: 'leaf',
+            kind: 'footnoteRef',
+            rawStart: node.start,
+            rawEnd: node.end,
+            text: `[${node.id}]`,
+            target: node.id,
+            atomic: true,
+          });
+        }
         break;
+      }
       case 'imageRef': {
         const revealed =
           revealMarkSyntax &&
@@ -1221,21 +1317,39 @@ function compileInlineNodesToDom(
             rawEnd: node.altStart,
             text: raw.slice(node.start, node.altStart),
           });
-        }
-        out.push({
-          type: 'leaf',
-          kind: 'imageRef',
-          rawStart: node.altStart,
-          rawEnd: node.altEnd,
-          text: raw.slice(node.altStart, node.altEnd),
-        });
-        if (revealed) {
+          out.push({
+            type: 'leaf',
+            kind: 'imageRef',
+            rawStart: node.altStart,
+            rawEnd: node.altEnd,
+            text: raw.slice(node.altStart, node.altEnd),
+          });
           out.push({
             type: 'leaf',
             kind: 'syntax',
             rawStart: node.altEnd,
             rawEnd: node.end,
             text: raw.slice(node.altEnd, node.end),
+          });
+        } else if (isSafeLiveUrl(node.src)) {
+          out.push({
+            type: 'leaf',
+            kind: 'imageRef',
+            rawStart: node.start,
+            rawEnd: node.end,
+            text: '',
+            atomic: true,
+            imageSrc: node.src,
+            imageAlt: node.alt,
+            imageWidth: node.width,
+          });
+        } else {
+          out.push({
+            type: 'leaf',
+            kind: 'imageRef',
+            rawStart: node.altStart,
+            rawEnd: node.altEnd,
+            text: raw.slice(node.altStart, node.altEnd),
           });
         }
         break;
@@ -1288,7 +1402,8 @@ function compileInlineWithAnchors(
     })();
     const hasPlainAfter = next?.type === 'text' && next.start === node.end;
     const nodeRevealed =
-      childForced || isTokenRevealed(node.start, node.end, selStart, selEnd);
+      revealMarkSyntax &&
+      (childForced || isTokenRevealed(node.start, node.end, selStart, selEnd));
 
     const isFoldedHiddenWrap =
       (node.type === 'strong' ||
@@ -1300,6 +1415,7 @@ function compileInlineWithAnchors(
         node.type === 'link' ||
         node.type === 'wikilink' ||
         node.type === 'imageRef' ||
+        node.type === 'footnoteRef' ||
         node.type === 'comment') &&
       !nodeRevealed;
 
@@ -1417,14 +1533,73 @@ export function compileActiveBlockSegments(
   const firstLine = raw.split('\n')[0] ?? '';
 
   // 1. Fenced or indented code block
-  const fenceOpen = FENCE_OPEN_RE.exec(firstLine);
-  if (fenceOpen) {
-    const marker = fenceOpen[1]!;
+  const fenceBounds = inspectActiveCodeFenceBounds(raw);
+  if (fenceBounds) {
+    const nodes: ActiveDomNode[] = [];
+    if (!revealMarkSyntax) {
+      const bodyRaw = raw.slice(fenceBounds.bodyStart, fenceBounds.bodyEnd);
+      const bodyLines = splitLineRecords(bodyRaw);
+      for (let li = 0; li < bodyLines.length; li += 1) {
+        const rec = bodyLines[li]!;
+        const absStart = fenceBounds.bodyStart + rec.start;
+        const absEnd = fenceBounds.bodyStart + rec.end;
+        const lineStr = bodyRaw.slice(rec.start, rec.end);
+        if (rec.end > rec.start) {
+          const toks = tokenizeCodeLine(lineStr, fenceBounds.lang);
+          let cursor = absStart;
+          for (const tok of toks) {
+            if (!tok.text) continue;
+            const tokEnd = cursor + tok.text.length;
+            nodes.push({
+              type: 'leaf',
+              kind: 'text',
+              rawStart: cursor,
+              rawEnd: tokEnd,
+              text: tok.text,
+              ...(tok.kind !== 'plain' ? { extraClass: `qe-tok-${tok.kind}` } : {}),
+            });
+            cursor = tokEnd;
+          }
+        } else {
+          nodes.push({
+            type: 'leaf',
+            kind: 'zwsp',
+            rawStart: absStart,
+            rawEnd: absEnd,
+            text: '\u200B',
+          });
+        }
+        if (rec.hasNewline) {
+          nodes.push({
+            type: 'leaf',
+            kind: 'text',
+            rawStart: absEnd,
+            rawEnd: absEnd + 1,
+            text: '\n',
+          });
+        }
+      }
+      if (nodes.length === 0) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'zwsp',
+          rawStart: fenceBounds.bodyStart,
+          rawEnd: fenceBounds.bodyStart,
+          text: '\u200B',
+        });
+      }
+      return {
+        kind: 'code',
+        nodes,
+        signature: serializeSignature(nodes, `code:clean:${fenceBounds.lang}`),
+      };
+    }
+
+    const marker = fenceBounds.marker;
     const closeRe = new RegExp(
       `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
     );
     const lines = splitLineRecords(raw);
-    const nodes: ActiveDomNode[] = [];
     for (let li = 0; li < lines.length; li += 1) {
       const rec = lines[li]!;
       const lineStr = raw.slice(rec.start, rec.end);
@@ -1456,7 +1631,118 @@ export function compileActiveBlockSegments(
         });
       }
     }
-    return { kind: 'code', nodes, signature: serializeSignature(nodes, 'code') };
+    return { kind: 'code', nodes, signature: serializeSignature(nodes, 'code:sym') };
+  }
+
+  // 1b. Indented 4-space / tab code block
+  const allIndentedLines = splitLineRecords(raw);
+  const isIndentedCode =
+    allIndentedLines.some((r) => r.end > r.start && raw.slice(r.start, r.end).trim().length > 0) &&
+    allIndentedLines.every((r) => {
+      const ls = raw.slice(r.start, r.end);
+      return ls.trim().length === 0 || /^(?: {4}|\t)/.test(ls);
+    });
+  if (isIndentedCode) {
+    const nodes: ActiveDomNode[] = [];
+    for (let li = 0; li < allIndentedLines.length; li += 1) {
+      const rec = allIndentedLines[li]!;
+      const lineStr = raw.slice(rec.start, rec.end);
+      const indentMatch = /^(?: {4}|\t)/.exec(lineStr);
+      const indentLen = !revealMarkSyntax && indentMatch ? indentMatch[0].length : 0;
+      if (revealMarkSyntax && indentMatch) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'syntax',
+          rawStart: rec.start,
+          rawEnd: rec.start + indentMatch[0].length,
+          text: indentMatch[0],
+        });
+      }
+      const bodyStart = rec.start + (indentMatch ? indentMatch[0].length : 0);
+      const bodyStr = lineStr.slice(indentMatch ? indentMatch[0].length : 0);
+      if (bodyStr.length > 0) {
+        const toks = tokenizeCodeLine(bodyStr, '');
+        let cursor = bodyStart;
+        for (const tok of toks) {
+          if (!tok.text) continue;
+          const tokEnd = cursor + tok.text.length;
+          nodes.push({
+            type: 'leaf',
+            kind: 'text',
+            rawStart: cursor,
+            rawEnd: tokEnd,
+            text: tok.text,
+            ...(!revealMarkSyntax && tok.kind !== 'plain' ? { extraClass: `qe-tok-${tok.kind}` } : {}),
+          });
+          cursor = tokEnd;
+        }
+      } else if (indentLen > 0 || rec.start === rec.end) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'zwsp',
+          rawStart: bodyStart,
+          rawEnd: bodyStart,
+          text: '\u200B',
+        });
+      }
+      if (rec.hasNewline) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'text',
+          rawStart: rec.end,
+          rawEnd: rec.end + 1,
+          text: '\n',
+        });
+      }
+    }
+    return {
+      kind: 'code',
+      nodes,
+      signature: serializeSignature(nodes, `code-indented:${revealMarkSyntax ? 'sym' : 'clean'}`),
+    };
+  }
+
+  // 1c. Footnote definition block (`[^id]: body`)
+  const fnDefMatch = /^(\s{0,3}\[\^([^\]]+)\]:[ \t]*)/.exec(firstLine);
+  if (fnDefMatch && !revealMarkSyntax) {
+    const prefixLen = fnDefMatch[1]!.length;
+    const fnId = fnDefMatch[2]!;
+    const nodes: ActiveDomNode[] = [
+      {
+        type: 'leaf',
+        kind: 'footnoteDefPrefix',
+        rawStart: 0,
+        rawEnd: prefixLen,
+        text: `[^${fnId}]`,
+        target: fnId,
+        atomic: true,
+      },
+    ];
+    if (prefixLen < raw.length) {
+      const bodyTokens = parseInlineLiveTokens(raw, 0, {
+        rangeStart: prefixLen,
+        rangeEnd: raw.length,
+        tagPills: allPills.filter((p) => p.start >= prefixLen),
+      });
+      nodes.push(
+        ...compileInlineWithAnchors(bodyTokens, raw, s, e, prefixLen, raw.length, {
+          revealMarkSyntax: false,
+        }),
+      );
+    } else {
+      nodes.push({
+        type: 'leaf',
+        kind: 'zwsp',
+        rawStart: prefixLen,
+        rawEnd: prefixLen,
+        text: '\u200B',
+      });
+    }
+    return {
+      kind: 'footnote',
+      nodes,
+      signature: serializeSignature(nodes, `footnote:clean:${fnId}`),
+    };
   }
 
   // 2. Heading block
@@ -1582,10 +1868,11 @@ export function compileActiveBlockSegments(
           } else if (isLineOrdered) {
             nodes.push({
               type: 'leaf',
-              kind: 'syntax',
+              kind: 'orderedMarker',
               rawStart: rec.start,
               rawEnd: rec.start + prefix.length,
               text: prefix,
+              atomic: true,
             });
           } else {
             nodes.push({
@@ -1701,11 +1988,81 @@ function nextCharOffset(str: string, pos: number): number {
   return next;
 }
 
+function findAtomicTokenEndingAt(
+  raw: string,
+  pos: number,
+): { start: number; end: number } | null {
+  const lineStart = pos > 0 ? raw.lastIndexOf('\n', pos - 1) + 1 : 0;
+  const nl = raw.indexOf('\n', lineStart);
+  const lineEnd = nl < 0 ? raw.length : nl;
+  const tokens = parseInlineLiveTokens(raw, 0, { rangeStart: lineStart, rangeEnd: lineEnd });
+  let hit: { start: number; end: number } | null = null;
+  const walk = (list: LiveInlineNode[]) => {
+    for (const n of list) {
+      if (
+        (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment') &&
+        n.end === pos
+      ) {
+        hit = { start: n.start, end: n.end };
+        return;
+      }
+      if ('children' in n) walk(n.children);
+    }
+  };
+  walk(tokens);
+  return hit;
+}
+
+function findAtomicTokenStartingAt(
+  raw: string,
+  pos: number,
+): { start: number; end: number } | null {
+  const lineStart = pos > 0 ? raw.lastIndexOf('\n', pos - 1) + 1 : 0;
+  const nl = raw.indexOf('\n', lineStart);
+  const lineEnd = nl < 0 ? raw.length : nl;
+  const tokens = parseInlineLiveTokens(raw, 0, { rangeStart: lineStart, rangeEnd: lineEnd });
+  let hit: { start: number; end: number } | null = null;
+  const walk = (list: LiveInlineNode[]) => {
+    for (const n of list) {
+      if (
+        (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment') &&
+        n.start === pos
+      ) {
+        hit = { start: n.start, end: n.end };
+        return;
+      }
+      if ('children' in n) walk(n.children);
+    }
+  };
+  walk(tokens);
+  return hit;
+}
+
 export function applyLiveBackspace(
   raw: string,
   selStart: number,
   selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  if (fence) {
+    const s = Math.max(fence.bodyStart, Math.min(Math.min(selStart, selEnd), fence.bodyEnd));
+    const e = Math.max(fence.bodyStart, Math.min(Math.max(selStart, selEnd), fence.bodyEnd));
+    if (s < e) {
+      return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
+    }
+    if (s <= fence.bodyStart) {
+      if (fence.bodyStart >= fence.bodyEnd) {
+        return { raw: '', selStart: 0, selEnd: 0 };
+      }
+      const unwrapped = raw.slice(fence.bodyStart, fence.bodyEnd);
+      return { raw: unwrapped, selStart: 0, selEnd: 0 };
+    }
+    const prev = Math.max(fence.bodyStart, prevCharOffset(raw, s));
+    return { raw: raw.slice(0, prev) + raw.slice(s), selStart: prev, selEnd: prev };
+  }
+
   const s = Math.max(0, Math.min(Math.min(selStart, selEnd), raw.length));
   const e = Math.max(0, Math.min(Math.max(selStart, selEnd), raw.length));
   if (s < e) {
@@ -1715,6 +2072,12 @@ export function applyLiveBackspace(
   const heading = inspectActiveHeadingPrefix(raw);
   if (heading && s === heading.prefixLen) {
     return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
+  }
+  if (!revealMarkSyntax) {
+    const fnDef = /^(\s{0,3}\[\^([^\]]+)\]:[ \t]*)/.exec(raw.split('\n')[0] ?? '');
+    if (fnDef && s <= fnDef[1]!.length) {
+      return { raw: raw.slice(fnDef[1]!.length), selStart: 0, selEnd: 0 };
+    }
   }
   if (inspectActiveQuoteLinePrefix(raw, 0)) {
     const lineStart = raw.lastIndexOf('\n', s - 1) + 1;
@@ -1730,11 +2093,25 @@ export function applyLiveBackspace(
   if (inspectActiveListLinePrefix(raw, 0)) {
     const lineStart = raw.lastIndexOf('\n', s - 1) + 1;
     const listLine = inspectActiveListLinePrefix(raw, lineStart);
-    if (listLine && listLine.kind !== 'ordered' && s === lineStart + listLine.prefixLen) {
+    if (
+      listLine &&
+      (!revealMarkSyntax || listLine.kind !== 'ordered') &&
+      s === lineStart + listLine.prefixLen
+    ) {
       return {
         raw: raw.slice(0, lineStart) + raw.slice(s),
         selStart: lineStart,
         selEnd: lineStart,
+      };
+    }
+  }
+  if (!revealMarkSyntax) {
+    const atomic = findAtomicTokenEndingAt(raw, s);
+    if (atomic) {
+      return {
+        raw: raw.slice(0, atomic.start) + raw.slice(atomic.end),
+        selStart: atomic.start,
+        selEnd: atomic.start,
       };
     }
   }
@@ -1746,13 +2123,39 @@ export function applyLiveDeleteForward(
   raw: string,
   selStart: number,
   selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  if (fence) {
+    const s = Math.max(fence.bodyStart, Math.min(Math.min(selStart, selEnd), fence.bodyEnd));
+    const e = Math.max(fence.bodyStart, Math.min(Math.max(selStart, selEnd), fence.bodyEnd));
+    if (s < e) {
+      return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
+    }
+    if (s >= fence.bodyEnd) {
+      return { raw, selStart: fence.bodyEnd, selEnd: fence.bodyEnd };
+    }
+    const next = Math.min(fence.bodyEnd, nextCharOffset(raw, s));
+    return { raw: raw.slice(0, s) + raw.slice(next), selStart: s, selEnd: s };
+  }
+
   const s = Math.max(0, Math.min(Math.min(selStart, selEnd), raw.length));
   const e = Math.max(0, Math.min(Math.max(selStart, selEnd), raw.length));
   if (s < e) {
     return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
   }
   if (s >= raw.length) return { raw, selStart: raw.length, selEnd: raw.length };
+  if (!revealMarkSyntax) {
+    const atomic = findAtomicTokenStartingAt(raw, s);
+    if (atomic) {
+      return {
+        raw: raw.slice(0, atomic.start) + raw.slice(atomic.end),
+        selStart: atomic.start,
+        selEnd: atomic.start,
+      };
+    }
+  }
   const next = nextCharOffset(raw, s);
   return { raw: raw.slice(0, s) + raw.slice(next), selStart: s, selEnd: s };
 }
@@ -1795,19 +2198,24 @@ export function applyLiveDeleteWordBackward(
   raw: string,
   selStart: number,
   selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
-  const s = Math.max(0, Math.min(Math.min(selStart, selEnd), raw.length));
-  const e = Math.max(0, Math.min(Math.max(selStart, selEnd), raw.length));
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const minClamp = fence ? fence.bodyStart : 0;
+  const maxClamp = fence ? fence.bodyEnd : raw.length;
+  const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
+  const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
   if (s < e) {
     return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
   }
-  if (s === 0) return { raw, selStart: 0, selEnd: 0 };
+  if (s <= minClamp) return { raw, selStart: minClamp, selEnd: minClamp };
   const heading = inspectActiveHeadingPrefix(raw);
   if (heading && s === heading.prefixLen) {
     return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
   }
   const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
-  const rawLineStart = raw.lastIndexOf('\n', s - 1) + 1;
+  const rawLineStart = Math.max(minClamp, raw.lastIndexOf('\n', s - 1) + 1);
   const quoteLine = isQuoteBlock ? inspectActiveQuoteLinePrefix(raw, rawLineStart) : null;
   if (quoteLine && s === rawLineStart + quoteLine.prefixLen) {
     return {
@@ -1821,7 +2229,7 @@ export function applyLiveDeleteWordBackward(
       ? heading.prefixLen
       : quoteLine && s > rawLineStart + quoteLine.prefixLen
         ? rawLineStart + quoteLine.prefixLen
-        : 0;
+        : minClamp;
   if (s > minBound && raw[s - 1] === '\n') {
     return {
       raw: raw.slice(0, s - 1) + raw.slice(s),
@@ -1843,18 +2251,23 @@ export function applyLiveDeleteLineBackward(
   raw: string,
   selStart: number,
   selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
-  const s = Math.max(0, Math.min(Math.min(selStart, selEnd), raw.length));
-  const e = Math.max(0, Math.min(Math.max(selStart, selEnd), raw.length));
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const minClamp = fence ? fence.bodyStart : 0;
+  const maxClamp = fence ? fence.bodyEnd : raw.length;
+  const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
+  const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
   if (s < e) {
     return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
   }
-  if (s === 0) return { raw, selStart: 0, selEnd: 0 };
+  if (s <= minClamp) return { raw, selStart: minClamp, selEnd: minClamp };
   const heading = inspectActiveHeadingPrefix(raw);
   if (heading && s === heading.prefixLen) {
     return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
   }
-  const rawLineStart = raw.lastIndexOf('\n', s - 1) + 1;
+  const rawLineStart = Math.max(minClamp, raw.lastIndexOf('\n', s - 1) + 1);
   const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
   const quoteLine = isQuoteBlock ? inspectActiveQuoteLinePrefix(raw, rawLineStart) : null;
   if (quoteLine && s === rawLineStart + quoteLine.prefixLen) {
@@ -1888,18 +2301,23 @@ export function applyLiveDeleteWordForward(
   raw: string,
   selStart: number,
   selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
-  const s = Math.max(0, Math.min(Math.min(selStart, selEnd), raw.length));
-  const e = Math.max(0, Math.min(Math.max(selStart, selEnd), raw.length));
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const minClamp = fence ? fence.bodyStart : 0;
+  const maxClamp = fence ? fence.bodyEnd : raw.length;
+  const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
+  const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
   if (s < e) {
     return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
   }
-  if (s >= raw.length) return { raw, selStart: raw.length, selEnd: raw.length };
+  if (s >= maxClamp) return { raw, selStart: maxClamp, selEnd: maxClamp };
   if (raw[s] === '\n') {
     return { raw: raw.slice(0, s) + raw.slice(s + 1), selStart: s, selEnd: s };
   }
   const nl = raw.indexOf('\n', s);
-  const lineEnd = nl < 0 ? raw.length : nl;
+  const lineEnd = nl < 0 ? maxClamp : Math.min(maxClamp, nl);
   const cursor = stepWordBoundary(raw, s, lineEnd, 1);
   return { raw: raw.slice(0, s) + raw.slice(cursor), selStart: s, selEnd: s };
 }
@@ -1981,6 +2399,41 @@ function collectRevealedDelimiterPositions(
   return out;
 }
 
+function collectHiddenSyntaxSpans(
+  nodes: LiveInlineNode[],
+  out: Array<{ start: number; end: number }> = [],
+): Array<{ start: number; end: number }> {
+  for (const n of nodes) {
+    if (
+      n.type === 'strong' ||
+      n.type === 'em' ||
+      n.type === 'u' ||
+      n.type === 'del' ||
+      n.type === 'mark'
+    ) {
+      out.push({ start: n.start, end: n.start + n.openLen });
+      out.push({ start: n.end - n.closeLen, end: n.end });
+      collectHiddenSyntaxSpans(n.children, out);
+    } else if (n.type === 'code') {
+      out.push({ start: n.start, end: n.innerStart });
+      out.push({ start: n.innerEnd, end: n.end });
+    } else if (n.type === 'link') {
+      out.push({ start: n.start, end: n.labelStart });
+      out.push({ start: n.labelEnd, end: n.end });
+      collectHiddenSyntaxSpans(n.children, out);
+    } else if (n.type === 'wikilink') {
+      const aliasStart = n.end - 2 - n.alias.length;
+      out.push({ start: n.start, end: Math.max(n.innerStart, aliasStart) });
+      out.push({ start: n.innerEnd, end: n.end });
+    } else if (n.type === 'escape') {
+      out.push({ start: n.start, end: n.charStart });
+    } else if (n.type === 'comment' || n.type === 'footnoteRef' || n.type === 'imageRef') {
+      out.push({ start: n.start, end: n.end });
+    }
+  }
+  return out;
+}
+
 export function stepRawHorizontalArrow(
   raw: string,
   selStart: number,
@@ -1988,7 +2441,25 @@ export function stepRawHorizontalArrow(
   delta: -1 | 1,
   shift: boolean,
   anchorPos?: number,
+  options?: { revealMarkSyntax?: boolean },
 ): { handled: boolean; selStart: number; selEnd: number } {
+  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  if (fence) {
+    const s = Math.max(fence.bodyStart, Math.min(selStart, fence.bodyEnd));
+    const e = Math.max(fence.bodyStart, Math.min(selEnd, fence.bodyEnd));
+    if (!shift && s !== e) {
+      const collapsed = delta < 0 ? Math.min(s, e) : Math.max(s, e);
+      return { handled: true, selStart: collapsed, selEnd: collapsed };
+    }
+    const focus = shift ? (anchorPos !== undefined && anchorPos === s ? e : s) : s;
+    const anchor = shift ? (anchorPos ?? s) : s;
+    if ((delta < 0 && focus <= fence.bodyStart) || (delta > 0 && focus >= fence.bodyEnd)) {
+      return { handled: true, selStart: s, selEnd: e };
+    }
+    return { handled: false, selStart: s, selEnd: e };
+  }
+
   const s = Math.max(0, Math.min(selStart, raw.length));
   const e = Math.max(0, Math.min(selEnd, raw.length));
   if (!shift && s !== e) {
@@ -1998,6 +2469,18 @@ export function stepRawHorizontalArrow(
   const focus = shift ? (anchorPos !== undefined && anchorPos === s ? e : s) : s;
   const anchor = shift ? (anchorPos ?? s) : s;
   const heading = inspectActiveHeadingPrefix(raw);
+  if (!revealMarkSyntax && heading) {
+    if (delta < 0 && focus <= heading.prefixLen) {
+      return shift
+        ? { handled: true, selStart: Math.min(anchor, heading.prefixLen), selEnd: Math.max(anchor, heading.prefixLen) }
+        : { handled: true, selStart: heading.prefixLen, selEnd: heading.prefixLen };
+    }
+    if (delta > 0 && focus < heading.prefixLen) {
+      return shift
+        ? { handled: true, selStart: Math.min(anchor, heading.prefixLen), selEnd: Math.max(anchor, heading.prefixLen) }
+        : { handled: true, selStart: heading.prefixLen, selEnd: heading.prefixLen };
+    }
+  }
   const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
   if (isQuoteBlock) {
     const lineStart = focus > 0 ? raw.lastIndexOf('\n', focus - 1) + 1 : 0;
@@ -2026,7 +2509,112 @@ export function stepRawHorizontalArrow(
       }
     }
   }
+  if (!revealMarkSyntax && inspectActiveListLinePrefix(raw, 0)) {
+    const lineStart = focus > 0 ? raw.lastIndexOf('\n', focus - 1) + 1 : 0;
+    const listLine = inspectActiveListLinePrefix(raw, lineStart);
+    if (listLine) {
+      const bodyStart = lineStart + listLine.prefixLen;
+      if (delta < 0 && focus <= bodyStart) {
+        const target = lineStart > 0 ? lineStart - 1 : bodyStart;
+        return shift
+          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
+          : { handled: true, selStart: target, selEnd: target };
+      }
+      if (delta > 0 && focus < bodyStart) {
+        return shift
+          ? { handled: true, selStart: Math.min(anchor, bodyStart), selEnd: Math.max(anchor, bodyStart) }
+          : { handled: true, selStart: bodyStart, selEnd: bodyStart };
+      }
+    }
+    if (delta > 0 && raw[focus] === '\n') {
+      const nextList = inspectActiveListLinePrefix(raw, focus + 1);
+      if (nextList) {
+        const target = focus + 1 + nextList.prefixLen;
+        return shift
+          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
+          : { handled: true, selStart: target, selEnd: target };
+      }
+    }
+  }
+
   const tokens = parseInlineLiveTokens(raw, 0);
+  if (!revealMarkSyntax) {
+    const hiddenSpans = collectHiddenSyntaxSpans(tokens).filter((sp) => sp.end > sp.start);
+    if (hiddenSpans.length === 0) {
+      return { handled: false, selStart: s, selEnd: e };
+    }
+    let pos = focus;
+    let moved = false;
+    if (delta > 0) {
+      // Skip any hidden delimiter span starting right at focus before/after stepping 1 visible char!
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const sp of hiddenSpans) {
+          if (pos >= sp.start && pos < sp.end) {
+            pos = sp.end;
+            moved = true;
+            progressed = true;
+          }
+        }
+      }
+      if (!moved) {
+        pos = nextCharOffset(raw, pos);
+      }
+      let after = true;
+      while (after) {
+        after = false;
+        for (const sp of hiddenSpans) {
+          if (pos > sp.start && pos < sp.end) {
+            pos = sp.end;
+            moved = true;
+            after = true;
+          }
+        }
+      }
+    } else {
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const sp of hiddenSpans) {
+          if (pos > sp.start && pos <= sp.end) {
+            pos = sp.start;
+            moved = true;
+            progressed = true;
+          }
+        }
+      }
+      if (!moved) {
+        pos = prevCharOffset(raw, pos);
+      }
+      let after = true;
+      while (after) {
+        after = false;
+        for (const sp of hiddenSpans) {
+          if (pos > sp.start && pos < sp.end) {
+            pos = sp.start;
+            moved = true;
+            after = true;
+          }
+        }
+      }
+    }
+    const touchesHidden = hiddenSpans.some(
+      (sp) =>
+        focus === sp.start ||
+        focus === sp.end ||
+        (focus > sp.start && focus < sp.end) ||
+        pos === sp.start ||
+        pos === sp.end,
+    );
+    if (!moved && !touchesHidden) {
+      return { handled: false, selStart: s, selEnd: e };
+    }
+    return shift
+      ? { handled: true, selStart: Math.min(anchor, pos), selEnd: Math.max(anchor, pos) }
+      : { handled: true, selStart: pos, selEnd: pos };
+  }
+
   const folded = collectFoldedIntervals(tokens, s, e);
   const revealedEdges = collectRevealedDelimiterPositions(tokens, s, e);
   const stepTarget =
