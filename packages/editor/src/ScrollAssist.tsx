@@ -81,7 +81,7 @@ const STEP_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
   { label: '100%', value: 100 },
 ];
 
-const MIN_OVERFLOW_PX = 120;
+const MIN_OVERFLOW_PX = 24;
 const RING_RADIUS = 6.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -291,9 +291,6 @@ export function ScrollAssist({
     const el = scrollContainerRef.current;
     if (!el || hidden) {
       setIsOverflowing(false);
-      return;
-    }
-    if (typeof document !== 'undefined' && document.documentElement.dataset.restoringScroll === '1') {
       return;
     }
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -555,7 +552,10 @@ export function ScrollAssist({
   }, [markdown, measure]);
 
   // Observe scroll, resize, and polite manual-yield interactions on the scroll container.
-  useIsomorphicLayoutEffect(() => {
+  // Use `useEffect` (not `useLayoutEffect`) so sibling refs declared after <ScrollAssist>
+  // (e.g. inline toolbar inside <header> before `.ed-editor-scroll`) are guaranteed attached
+  // in React 18/19 before we subscribe to scroll events.
+  useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     let measureRaf: number | null = null;
@@ -604,15 +604,32 @@ export function ScrollAssist({
     el.addEventListener('keydown', onKeyDownYield);
 
     let ro: ResizeObserver | null = null;
+    let observedChild: Element | null = el.firstElementChild;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(scheduleMeasure);
       ro.observe(el);
-      if (el.firstElementChild) ro.observe(el.firstElementChild);
+      if (observedChild) ro.observe(observedChild);
     }
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver(() => {
+        const nextChild = el.firstElementChild;
+        if (ro && nextChild !== observedChild) {
+          if (observedChild) ro.unobserve(observedChild);
+          observedChild = nextChild;
+          if (observedChild) ro.observe(observedChild);
+        }
+        scheduleMeasure();
+      });
+      mo.observe(el, { childList: true });
+    }
+    el.addEventListener('load', scheduleMeasure, true);
     window.addEventListener('resize', scheduleMeasure, { passive: true });
+    const settleTimer = window.setTimeout(scheduleMeasure, 180);
 
     return () => {
       if (measureRaf !== null) cancelAnimationFrame(measureRaf);
+      window.clearTimeout(settleTimer);
       el.removeEventListener('scroll', scheduleMeasure);
       el.removeEventListener('qipao:scroll-sync', onSyncScroll);
       el.removeEventListener('wheel', onManualYield);
@@ -621,6 +638,8 @@ export function ScrollAssist({
       el.removeEventListener('input', onManualYield);
       el.removeEventListener('compositionstart', onManualYield);
       el.removeEventListener('keydown', onKeyDownYield);
+      el.removeEventListener('load', scheduleMeasure, true);
+      mo?.disconnect();
       ro?.disconnect();
       window.removeEventListener('resize', scheduleMeasure);
       stopLoop();
@@ -977,9 +996,18 @@ export function ScrollAssist({
               r={RING_RADIUS}
               fill="none"
               stroke="currentColor"
-              strokeOpacity="0.2"
+              strokeOpacity="0.34"
               strokeWidth="2"
             />
+            {progress <= 0.01 && (
+              <circle
+                cx="9"
+                cy="9"
+                r="1.9"
+                fill="currentColor"
+                fillOpacity={isOverflowing ? '0.78' : '0.45'}
+              />
+            )}
             <circle
               cx="9"
               cy="9"
