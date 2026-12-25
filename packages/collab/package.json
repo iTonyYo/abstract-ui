@@ -1,0 +1,28 @@
+{
+  "name": "@qipao/collab",
+  "version": "0.1.0",
+  "description": "GPCR v1 RGA + LWW CRDT engine with dual TS/WASM backends, incremental delete deltas, and browser/node loaders",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./node": {
+      "types": "./src/node.ts",
+      "default": "./src/node.ts"
+    },
+    "./wasm/collab_core.wasm": "./wasm/collab_core.wasm",
+    "./wasm/collab_core.wasm.sha256": "./wasm/collab_core.wasm.sha256"
+  },
+  "files": [
+    "src",
+    "wasm",
+    "package.json"
+  ]
+}
