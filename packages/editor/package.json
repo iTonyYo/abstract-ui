@@ -26,6 +26,7 @@
   },
   "files": [
     "src",
+    "wasm",
     "package.json",
     "!**/*.stories.tsx",
     "!**/*.stories.ts"
