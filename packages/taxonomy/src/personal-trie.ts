@@ -295,6 +295,7 @@ export function buildPersonalDataTrie(input: BuildPersonalDataTrieInput): Taxono
   }
 
   for (const rawTagPath of input.persistedTagPaths ?? []) {
+    if (typeof rawTagPath !== 'string' || !rawTagPath) continue;
     const namespaced = toUserTagTriePath(rawTagPath);
     if (namespaced) trie.ensurePath(splitTagPath(namespaced));
   }
