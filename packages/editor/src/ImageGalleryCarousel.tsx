@@ -6,6 +6,12 @@ import {
   parseMarkdownDocument,
 } from '@qipao/markdown';
 import {
+  useAssetUrlResolver,
+  useResolvedAssetUrl,
+  type DownloadAssetFn,
+  type ResolveAssetUrlFn,
+} from './asset-url-resolver.ts';
+import {
   buildProgressiveImageUrls,
   type ImageMediaMetaMap,
 } from './image-prefetch.ts';
@@ -90,6 +96,10 @@ export interface ImageGalleryCarouselProps {
   onBackdropClick?: () => void;
   /** Optional action to close/locate the active photo inside the note body. */
   onJumpToImage?: (item: GalleryImageItem) => void;
+  /** Optional async asset URL resolver (fallback when Service Worker is unavailable). */
+  resolveAssetUrl?: ResolveAssetUrlFn;
+  /** Optional handler to decrypt & download original files when Service Worker is unavailable. */
+  onDownloadAsset?: DownloadAssetFn;
   className?: string;
 }
 
@@ -171,6 +181,27 @@ interface DragState {
   moved: boolean;
 }
 
+function ResolvedGalleryImg({
+  src,
+  fallbackSrc,
+  alt,
+  loading,
+  overrideResolver,
+}: {
+  src: string;
+  fallbackSrc: string;
+  alt: string;
+  loading: 'eager' | 'lazy';
+  overrideResolver?: ResolveAssetUrlFn;
+}) {
+  const ctx = useAssetUrlResolver();
+  const resolver = overrideResolver ?? ctx.resolveAssetUrl;
+  const resolved = useResolvedAssetUrl(resolver ? src : null, resolver);
+  const imgSrc = resolver ? resolved.url : fallbackSrc;
+  if (!imgSrc) return null;
+  return <img src={imgSrc} alt={alt} draggable={false} decoding="async" loading={loading} />;
+}
+
 /**
  * Stacked-card swipe carousel (Swiper Cards effect) paired with a Lightroom-inspired
  * bottom filmstrip thumbnail ribbon. GPU-composited (`translate3d` + `rotate` + `scale`).
@@ -183,8 +214,12 @@ export function ImageGalleryCarousel({
   scrollStorageKey,
   onBackdropClick,
   onJumpToImage,
+  resolveAssetUrl,
+  onDownloadAsset,
   className,
 }: ImageGalleryCarouselProps) {
+  const ctx = useAssetUrlResolver();
+  const effectiveDownloadAsset = onDownloadAsset ?? ctx.onDownloadAsset;
   const count = images.length;
   const safeIndex = count === 0 ? 0 : Math.max(0, Math.min(count - 1, activeIndex));
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -464,12 +499,12 @@ export function ImageGalleryCarousel({
                   const prog = buildProgressiveImageUrls(item.src, meta, 2400);
                   // Gallery stage always defaults to the lossless-optimized full-res master (not raw upload).
                   return (
-                    <img
-                      src={prog.losslessSrc}
+                    <ResolvedGalleryImg
+                      src={item.src}
+                      fallbackSrc={prog.losslessSrc}
                       alt={item.alt || deriveLabel(item, idx)}
-                      draggable={false}
-                      decoding="async"
                       loading="eager"
+                      overrideResolver={resolveAssetUrl}
                     />
                   );
                 })()}
@@ -527,6 +562,12 @@ export function ImageGalleryCarousel({
               href={buildProgressiveImageUrls(activeItem.src, imageMediaMeta?.[activeItem.src], 2400).downloadOriginalSrc}
               download={deriveLabel(activeItem, safeIndex)}
               title="下载未压缩原始文件"
+              onClick={(ev) => {
+                if (effectiveDownloadAsset) {
+                  ev.preventDefault();
+                  void effectiveDownloadAsset(activeItem.src, deriveLabel(activeItem, safeIndex));
+                }
+              }}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3" />
@@ -592,12 +633,12 @@ export function ImageGalleryCarousel({
                 className={`qe-gallery-thumb${active ? ' is-active' : ''}`}
                 onClick={() => stepTo(idx)}
               >
-                <img
-                  src={buildProgressiveImageUrls(item.src, imageMediaMeta?.[item.src], 800).thumbSrc}
+                <ResolvedGalleryImg
+                  src={item.src}
+                  fallbackSrc={buildProgressiveImageUrls(item.src, imageMediaMeta?.[item.src], 800).thumbSrc}
                   alt=""
-                  draggable={false}
                   loading="lazy"
-                  decoding="async"
+                  overrideResolver={resolveAssetUrl}
                 />
                 <span className="qe-gallery-thumb-idx">{idx + 1}</span>
               </button>

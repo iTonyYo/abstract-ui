@@ -1,4 +1,5 @@
 export * from './types.ts';
+export * from './asset-url-resolver.ts';
 export * from './HeadingLevelBadge.tsx';
 export * from './TableBlockEditor.tsx';
 export * from './image-prefetch.ts';

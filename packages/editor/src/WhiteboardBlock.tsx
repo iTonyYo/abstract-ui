@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useAssetUrlResolver } from './asset-url-resolver.ts';
 import { isSafeLiveUrl } from '@qipao/markdown';
 import {
   drawMosaicOverlay,
@@ -1952,6 +1953,21 @@ export function WhiteboardBlock({
   const strokeBBoxCacheRef = useRef<WeakMap<WhiteboardStroke, BBox>>(new WeakMap());
   const textBoxCacheRef = useRef<Map<number, { w: number; h: number }>>(new Map());
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(globalWhiteboardImgCache);
+  const { resolveAssetUrl } = useAssetUrlResolver();
+  const resolvedBlobMapRef = useRef<Map<string, { url: string; revoke?: () => void }>>(new Map());
+  const pendingResolveRef = useRef<Set<string>>(new Set());
+  const [resolvedImgTick, setResolvedImgTick] = useState(0);
+  useEffect(() => {
+    const map = resolvedBlobMapRef.current;
+    const pending = pendingResolveRef.current;
+    return () => {
+      for (const entry of map.values()) {
+        entry.revoke?.();
+      }
+      map.clear();
+      pending.clear();
+    };
+  }, []);
   const rafRef = useRef<number | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
   const undoRef = useRef<WhiteboardScene[]>([]);
@@ -2108,12 +2124,38 @@ export function WhiteboardBlock({
         const box = getImageBBox(img);
         if (!bboxIntersects(box, imgMinX, imgMinY, imgMaxX, imgMaxY)) continue;
 
-        let el = imgCacheRef.current.get(img.src);
-        if (el) {
+        const needsResolver = Boolean(
+          resolveAssetUrl &&
+            (img.src.startsWith('/api/uploads/files/') || img.src.startsWith('/api/public/share/')),
+        );
+        const resolvedEntry = needsResolver ? resolvedBlobMapRef.current.get(img.src) : undefined;
+        const effectiveSrc = needsResolver ? resolvedEntry?.url ?? null : img.src;
+        if (needsResolver && !effectiveSrc && !pendingResolveRef.current.has(img.src) && resolveAssetUrl) {
+          pendingResolveRef.current.add(img.src);
+          void Promise.resolve(resolveAssetUrl(img.src)).then((res) => {
+            pendingResolveRef.current.delete(img.src);
+            if (!res) return;
+            const entry = typeof res === 'string' ? { url: res } : res;
+            resolvedBlobMapRef.current.set(img.src, entry);
+            setResolvedImgTick((t) => t + 1);
+            if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
+              rafRef.current = requestAnimationFrame(() => {
+                rafRef.current = null;
+                paintAll(latestSceneRef.current, actionRef.current);
+              });
+            }
+          }).catch(() => {
+            pendingResolveRef.current.delete(img.src);
+          });
+        }
+
+        const cacheKey = effectiveSrc ? (needsResolver ? `${img.src}::${effectiveSrc}` : img.src) : null;
+        let el = cacheKey ? imgCacheRef.current.get(cacheKey) : undefined;
+        if (el && cacheKey) {
           // Refresh LRU position
-          imgCacheRef.current.delete(img.src);
-          imgCacheRef.current.set(img.src, el);
-        } else if (typeof Image !== 'undefined') {
+          imgCacheRef.current.delete(cacheKey);
+          imgCacheRef.current.set(cacheKey, el);
+        } else if (effectiveSrc && cacheKey && typeof Image !== 'undefined') {
           el = new Image();
           el.decoding = 'async';
           el.onload = () => {
@@ -2124,8 +2166,8 @@ export function WhiteboardBlock({
               });
             }
           };
-          el.src = img.src;
-          imgCacheRef.current.set(img.src, el);
+          el.src = effectiveSrc;
+          imgCacheRef.current.set(cacheKey, el);
           evictImageLru(imgCacheRef.current);
         }
 
@@ -2317,7 +2359,7 @@ export function WhiteboardBlock({
 
       ctx.restore();
     },
-    [colorScheme, evictImageLru, hovered, multiSelected, selected, textDraft?.id],
+    [colorScheme, evictImageLru, hovered, multiSelected, resolveAssetUrl, selected, textDraft?.id],
   );
 
   const schedulePaint = useCallback(
@@ -2487,7 +2529,23 @@ export function WhiteboardBlock({
           const file = files[i]!;
           const uploaded = await onUploadImage(file);
           if (!uploaded?.url || !isSafeLiveUrl(uploaded.url)) continue;
-          const dim = await measureImageDimensions(uploaded.url);
+          let measureUrl = uploaded.url;
+          let revokeMeasure: (() => void) | undefined;
+          if (
+            resolveAssetUrl &&
+            (uploaded.url.startsWith('/api/uploads/files/') ||
+              uploaded.url.startsWith('/api/public/share/'))
+          ) {
+            const res = await Promise.resolve(resolveAssetUrl(uploaded.url)).catch(() => null);
+            if (res) {
+              const entry = typeof res === 'string' ? { url: res } : res;
+              resolvedBlobMapRef.current.set(uploaded.url, entry);
+              measureUrl = entry.url;
+              revokeMeasure = undefined;
+            }
+          }
+          const dim = await measureImageDimensions(measureUrl);
+          if (revokeMeasure) revokeMeasure();
           const maxW = Math.min(260, stageW * 0.62);
           const scale = Math.min(1, maxW / Math.max(1, dim.w));
           const w = round1(Math.max(48, dim.w * scale));
@@ -2522,7 +2580,7 @@ export function WhiteboardBlock({
       setSingleSelected({ kind: 'image', id: added[added.length - 1]!.id });
       emitData(nextScene, vx, vy, nextH);
     },
-    [emitData, onUploadImage, readOnly, setSingleSelected, viewMode],
+    [emitData, onUploadImage, readOnly, resolveAssetUrl, setSingleSelected, viewMode],
   );
 
   /** Returns world-space coordinates `(wx, wy)` by adding current camera origin `(vx, vy)`. */
@@ -3830,14 +3888,30 @@ export function WhiteboardBlock({
       const loadedImgs = new Map<string, HTMLImageElement>();
       await Promise.all(
         cur.images.map(async (im) => {
-          const cached = imgCacheRef.current.get(im.src);
+          const resolvedEntry = resolvedBlobMapRef.current.get(im.src);
+          const needsResolver = Boolean(
+            resolveAssetUrl &&
+              (im.src.startsWith('/api/uploads/files/') || im.src.startsWith('/api/public/share/')),
+          );
+          let effectiveSrc = needsResolver ? resolvedEntry?.url ?? null : im.src;
+          if (needsResolver && !effectiveSrc && resolveAssetUrl) {
+            const res = await Promise.resolve(resolveAssetUrl(im.src)).catch(() => null);
+            if (res) {
+              const entry = typeof res === 'string' ? { url: res } : res;
+              resolvedBlobMapRef.current.set(im.src, entry);
+              effectiveSrc = entry.url;
+            }
+          }
+          if (!effectiveSrc) return;
+          const cacheKey = needsResolver ? `${im.src}::${effectiveSrc}` : im.src;
+          const cached = imgCacheRef.current.get(cacheKey);
           if (cached && cached.complete && cached.naturalWidth > 0) {
             loadedImgs.set(im.src, cached);
             return;
           }
           await new Promise<void>((resolve) => {
             const el = new Image();
-            el.crossOrigin = 'anonymous';
+            if (!effectiveSrc.startsWith('blob:')) el.crossOrigin = 'anonymous';
             const timer = window.setTimeout(() => resolve(), 2000);
             el.onload = () => {
               window.clearTimeout(timer);
@@ -3848,7 +3922,7 @@ export function WhiteboardBlock({
               window.clearTimeout(timer);
               resolve();
             };
-            el.src = im.src;
+            el.src = effectiveSrc;
           });
         }),
       );
@@ -4822,17 +4896,26 @@ export function WhiteboardBlock({
             </defs>
             <rect width="100%" height="100%" fill={`url(#${ssrGridId})`} />
             <g transform={camera.vx !== 0 || camera.vy !== 0 ? `translate(${-camera.vx} ${-camera.vy})` : undefined}>
-              {scene.images.map((im) => (
-                <image
-                  key={`img-${im.id}`}
-                  href={im.src}
-                  x={im.x}
-                  y={im.y}
-                  width={im.w}
-                  height={im.h}
-                  preserveAspectRatio="none"
-                />
-              ))}
+              {scene.images.map((im) => {
+                const resolvedEntry = resolvedBlobMapRef.current.get(im.src);
+                const needsResolver = Boolean(
+                  resolveAssetUrl &&
+                    (im.src.startsWith('/api/uploads/files/') || im.src.startsWith('/api/public/share/')),
+                );
+                const href = needsResolver ? resolvedEntry?.url : im.src;
+                if (!href) return null;
+                return (
+                  <image
+                    key={`img-${im.id}-${resolvedImgTick}`}
+                    href={href}
+                    x={im.x}
+                    y={im.y}
+                    width={im.w}
+                    height={im.h}
+                    preserveAspectRatio="none"
+                  />
+                );
+              })}
               {scene.shapes.map((sh) => {
                 const stroke = resolveStrokeColor(sh.c, colorScheme);
                 if (sh.k === 'rect') {

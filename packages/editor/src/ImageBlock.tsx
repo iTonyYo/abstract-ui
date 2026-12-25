@@ -10,6 +10,7 @@ import {
   setBearImageWidth,
   type BearImageAlign,
 } from '@qipao/markdown';
+import { useResolvedAssetUrl } from './asset-url-resolver.ts';
 import { AttachmentBlock } from './AttachmentBlock.tsx';
 import {
   buildProgressiveImageUrls,
@@ -148,6 +149,8 @@ export function ImageBlock({
   ensureImageMetaCacheHydrated();
   const parsed = parseBearImageLine(raw);
   const src = parsed && isSafeLiveUrl(parsed.src) ? parsed.src : null;
+  const resolvedMedia = useResolvedAssetUrl(src);
+  const effectiveSrc = resolvedMedia.url;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -159,7 +162,7 @@ export function ImageBlock({
   const [isInViewport, setIsInViewport] = useState(false);
 
   const shouldLoadSrc = Boolean(
-    src && (!deferOffscreen || activatedSrc === src || hasPrefetchedImage(src)),
+    src && effectiveSrc && (!deferOffscreen || activatedSrc === src || hasPrefetchedImage(src)),
   );
 
   useIsomorphicLayoutEffect(() => {
@@ -219,7 +222,7 @@ export function ImageBlock({
     return <span className="qe-syntax">{raw}</span>;
   }
 
-  if (isVideoMediaUrl(src)) {
+  if (isVideoMediaUrl(src) || isVideoMediaUrl(parsed.alt)) {
     return (
       <VideoBlock
         raw={raw}
@@ -235,7 +238,7 @@ export function ImageBlock({
     );
   }
 
-  if (isRawPhotoUrl(src)) {
+  if (isRawPhotoUrl(src) || isRawPhotoUrl(parsed.alt)) {
     const fallbackName = parsed.alt || src.split('/').pop()?.split('?')[0] || 'RAW 照片';
     return (
       <AttachmentBlock
@@ -328,7 +331,8 @@ export function ImageBlock({
     window.addEventListener('pointerup', onUp);
   };
 
-  const prog = buildProgressiveImageUrls(src, mediaMeta, 1600);
+  const prog = buildProgressiveImageUrls(effectiveSrc ?? src, mediaMeta, 1600);
+  const isBlobResolved = Boolean(effectiveSrc && effectiveSrc.startsWith('blob:'));
   const sizesAttr = isFullWidth
     ? '100vw'
     : displayWidth
@@ -339,14 +343,14 @@ export function ImageBlock({
     <img
       ref={imgRef}
       src={
-        shouldLoadSrc
-          ? prog.hasProgressive
+        shouldLoadSrc && effectiveSrc
+          ? !isBlobResolved && prog.hasProgressive
             ? prog.fallbackSrc
-            : src
+            : effectiveSrc
           : buildSizedSvgPlaceholder(cachedMeta?.w, cachedMeta?.h)
       }
-      srcSet={shouldLoadSrc && prog.hasProgressive ? prog.fallbackSrcSet : undefined}
-      sizes={shouldLoadSrc && prog.hasProgressive ? sizesAttr : undefined}
+      srcSet={shouldLoadSrc && !isBlobResolved && prog.hasProgressive ? prog.fallbackSrcSet : undefined}
+      sizes={shouldLoadSrc && !isBlobResolved && prog.hasProgressive ? sizesAttr : undefined}
       data-deferred-src={shouldLoadSrc ? undefined : src}
       alt={parsed.alt}
       width={cachedMeta?.w}
@@ -410,10 +414,10 @@ export function ImageBlock({
             ...(cachedMeta ? { aspectRatio: `${cachedMeta.w} / ${cachedMeta.h}` } : {}),
           }}
         >
-          {shouldLoadSrc && prog.hasProgressive && prog.avifSrcSet && (
+          {shouldLoadSrc && !isBlobResolved && prog.hasProgressive && prog.avifSrcSet && (
             <source type="image/avif" srcSet={prog.avifSrcSet} sizes={sizesAttr} />
           )}
-          {shouldLoadSrc && prog.hasProgressive && prog.webpSrcSet && (
+          {shouldLoadSrc && !isBlobResolved && prog.hasProgressive && prog.webpSrcSet && (
             <source type="image/webp" srcSet={prog.webpSrcSet} sizes={sizesAttr} />
           )}
           {imgEl}

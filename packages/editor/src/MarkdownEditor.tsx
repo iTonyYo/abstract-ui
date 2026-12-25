@@ -39,6 +39,12 @@ import {
   type MarkdownEditState,
 } from '@qipao/markdown';
 import {
+  AssetUrlResolverContext,
+  useResolvedAssetUrl,
+  type DownloadAssetFn,
+  type ResolveAssetUrlFn,
+} from './asset-url-resolver.ts';
+import {
   ActiveLiveBlock,
   extractClipboardImageFiles,
   scrollToHeadingSlug,
@@ -169,6 +175,10 @@ export interface MarkdownEditorProps {
   imageDims?: ImageDimMap;
   /** Optional server-supplied progressive derivative metadata (AVIF -> WebP -> JPG/PNG + lossless original). */
   imageMediaMeta?: ImageMediaMetaMap;
+  /** Optional async asset URL resolver (e.g. `blob:` URL fallback when Service Worker is unavailable). */
+  resolveAssetUrl?: ResolveAssetUrlFn;
+  /** Optional handler to decrypt and download attachments when Service Worker is unavailable. */
+  onDownloadAsset?: DownloadAssetFn;
 }
 
 type InlineFormatCommand = 'bold' | 'italic' | 'underline' | 'strike' | 'highlight';
@@ -331,10 +341,14 @@ function InlineSmartImage({
   onClick?: (ev: React.MouseEvent<HTMLImageElement>) => void;
 }) {
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const resolvedMedia = useResolvedAssetUrl(src);
+  const effectiveSrc = resolvedMedia.url;
   const [activatedSrc, setActivatedSrc] = useState<string | null>(() =>
     !deferOffscreen || hasPrefetchedImage(src) ? src : null,
   );
-  const shouldLoadSrc = !deferOffscreen || activatedSrc === src || hasPrefetchedImage(src);
+  const shouldLoadSrc = Boolean(
+    effectiveSrc && (!deferOffscreen || activatedSrc === src || hasPrefetchedImage(src)),
+  );
 
   useIsomorphicLayoutEffect(() => {
     if (!deferOffscreen || shouldLoadSrc) return;
@@ -382,7 +396,7 @@ function InlineSmartImage({
   return (
     <img
       ref={imgRef}
-      src={shouldLoadSrc ? src : buildSizedSvgPlaceholder(inlineMeta?.w, inlineMeta?.h)}
+      src={shouldLoadSrc && effectiveSrc ? effectiveSrc : buildSizedSvgPlaceholder(inlineMeta?.w, inlineMeta?.h)}
       data-deferred-src={shouldLoadSrc ? undefined : src}
       alt={alt}
       width={inlineMeta?.w}
@@ -742,7 +756,13 @@ export function MarkdownEditor({
   onOpenGallery,
   imageDims,
   imageMediaMeta,
+  resolveAssetUrl,
+  onDownloadAsset,
 }: MarkdownEditorProps) {
+  const resolverCtxValue = useMemo(
+    () => ({ resolveAssetUrl, onDownloadAsset }),
+    [resolveAssetUrl, onDownloadAsset],
+  );
   useIsomorphicLayoutEffect(() => {
     if (imageDims) seedImageMetaCache(imageDims);
   }, [imageDims]);
@@ -3464,6 +3484,7 @@ export function MarkdownEditor({
   }
 
   return (
+    <AssetUrlResolverContext.Provider value={resolverCtxValue}>
     <div
       ref={editorRef}
       className={`qe-root qe-editor${dragOverImage ? ' is-drag-image' : ''}${className ? ` ${className}` : ''}`}
@@ -4729,5 +4750,6 @@ export function MarkdownEditor({
         />
       )}
     </div>
+    </AssetUrlResolverContext.Provider>
   );
 }

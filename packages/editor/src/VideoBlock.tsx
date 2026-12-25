@@ -5,6 +5,7 @@ import {
   setBearImageWidth,
   type BearImageAlign,
 } from '@qipao/markdown';
+import { useResolvedAssetUrl } from './asset-url-resolver.ts';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
 
 const VIDEO_EXT_RE = /\.(?:mp4|mov|webm|m4v)$/i;
@@ -56,6 +57,8 @@ export function VideoBlock({
 }: VideoBlockProps) {
   const parsed = parseBearImageLine(raw);
   const src = parsed && isSafeLiveUrl(parsed.src) ? parsed.src : null;
+  const resolvedMedia = useResolvedAssetUrl(src);
+  const effectiveSrc = resolvedMedia.url;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -212,10 +215,10 @@ export function VideoBlock({
         <div className="qe-video-fallback" role="img" aria-label={parsed.alt || '视频加载失败'}>
           <span>{parsed.alt || '视频暂不可用'}</span>
         </div>
-      ) : (
+      ) : effectiveSrc ? (
         <video
           ref={videoRef}
-          src={src}
+          src={effectiveSrc}
           className="qe-video-el"
           controls={false}
           playsInline
@@ -244,6 +247,10 @@ export function VideoBlock({
           }}
           onError={() => setErrored(true)}
         />
+      ) : (
+        <div className="qe-video-fallback" role="img" aria-label={parsed.alt || '视频加载中'}>
+          <span>{resolvedMedia.resolving ? '正在解密视频…' : parsed.alt || '视频暂不可用'}</span>
+        </div>
       )}
 
       {tagCount > 0 && (

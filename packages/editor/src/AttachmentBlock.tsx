@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { isAudioMediaUrl, isRawPhotoUrl, isSafeLiveUrl } from '@qipao/markdown';
+import { useAssetUrlResolver, useResolvedAssetUrl } from './asset-url-resolver.ts';
 import { isVideoMediaUrl, VideoBlock } from './VideoBlock.tsx';
 import type { EditorLabels } from './types.ts';
 
@@ -69,13 +70,18 @@ export function AttachmentBlock({
   const ext = getFileExt(name, href);
   const isPdf = ext === 'PDF' || /\.pdf(?:[?#]|$)/i.test(href);
   const [previewOpen, setPreviewOpen] = useState(Boolean(defaultPreview && isPdf));
+  const { onDownloadAsset } = useAssetUrlResolver();
+  const isAudioHref = safeHref ? (isAudioMediaUrl(safeHref) || isAudioMediaUrl(name)) : false;
+  const needsResolved = Boolean(safeHref && ((isPdf && previewOpen) || isAudioHref));
+  const resolvedMedia = useResolvedAssetUrl(needsResolved ? safeHref : null);
+  const effectiveHref = needsResolved ? resolvedMedia.url : safeHref;
 
   if (!safeHref) {
     return <span className="qe-syntax">{raw}</span>;
   }
 
-  // Delegate Bear video link embeds `[clip.mp4](url)<!-- {"embed":"true"} -->` to VideoBlock.
-  if (isVideoMediaUrl(safeHref)) {
+  // Delegate Bear video link embeds `[clip.mp4](url)<!-- {"embed":"true"} -->` to VideoBlock (supports `.qpe` E2EE URLs via `name`).
+  if (isVideoMediaUrl(safeHref) || isVideoMediaUrl(name)) {
     const videoRaw = `![${name.replace(/[[\]\r\n]/g, '')}](${safeHref})`;
     return (
       <VideoBlock
@@ -95,8 +101,8 @@ export function AttachmentBlock({
   const displayName = name || safeHref.split('/').pop()?.split('?')[0] || '附件';
   const downloadHref = withDownloadParam(safeHref);
   const tone = attachmentTone(ext);
-  const isAudio = isAudioMediaUrl(safeHref);
-  const isRaw = isRawPhotoUrl(safeHref);
+  const isAudio = isAudioMediaUrl(safeHref) || isAudioMediaUrl(name);
+  const isRaw = isRawPhotoUrl(safeHref) || isRawPhotoUrl(name);
   const subtitle = isRaw
     ? `${ext} 原始照片 · 点击下载`
     : isPdf
@@ -157,7 +163,13 @@ export function AttachmentBlock({
             rel="noopener noreferrer nofollow"
             className="qe-attachment-btn is-primary"
             data-md-attachment-download=""
-            onClick={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (onDownloadAsset && safeHref.startsWith('/api/')) {
+                ev.preventDefault();
+                void onDownloadAsset(safeHref, displayName);
+              }
+            }}
           >
             下载
           </a>
@@ -181,20 +193,20 @@ export function AttachmentBlock({
         </div>
       </div>
 
-      {isAudio && (
+      {isAudio && effectiveHref && (
         <audio
           className="qe-attachment-audio"
-          src={safeHref}
+          src={effectiveHref}
           controls
           preload="metadata"
           onClick={(ev) => ev.stopPropagation()}
         />
       )}
 
-      {isPdf && previewOpen && (
+      {isPdf && previewOpen && effectiveHref && (
         <object
           className="qe-attachment-pdf"
-          data={safeHref}
+          data={effectiveHref}
           type="application/pdf"
           aria-label={displayName}
         >
@@ -202,6 +214,11 @@ export function AttachmentBlock({
             当前浏览器无法内嵌预览此 PDF，请点击右上角「下载」查看。
           </div>
         </object>
+      )}
+      {isPdf && previewOpen && !effectiveHref && (
+        <div className="qe-attachment-sub">
+          {resolvedMedia.resolving ? '正在解密 PDF 预览…' : '当前浏览器无法内嵌预览此 PDF，请点击右上角「下载」查看。'}
+        </div>
       )}
     </div>
   );
