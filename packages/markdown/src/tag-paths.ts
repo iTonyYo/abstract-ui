@@ -37,12 +37,21 @@ export type NormalizeTagPathResult =
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const RESERVED_SEGMENTS = new Set(['.', '..', '/']);
 
-function charLength(value: string): number {
-  return Array.from(value).length;
+function exceedsCharLimit(value: string, maxChars: number): boolean {
+  if (value.length <= maxChars) return false;
+  let count = 0;
+  for (let i = 0; i < value.length; ) {
+    count += 1;
+    if (count > maxChars) return true;
+    const hi = value.charCodeAt(i);
+    i += hi >= 0xd800 && hi <= 0xdbff && i + 1 < value.length ? 2 : 1;
+  }
+  return false;
 }
 
 function normalizeDisplaySegment(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ');
+  const trimmed = raw.trim();
+  return /\s/.test(trimmed) ? trimmed.replace(/\s+/g, ' ') : trimmed;
 }
 
 function normalizeKeySegment(display: string): string {
@@ -66,14 +75,14 @@ export function normalizeTagPath(raw: unknown): NormalizeTagPathResult {
     if (!display) return { ok: false, error: 'empty_segment' };
     if (RESERVED_SEGMENTS.has(display))
       return { ok: false, error: 'reserved_segment' };
-    if (charLength(display) > TAXONOMY_MAX_SEGMENT_LENGTH) {
+    if (exceedsCharLimit(display, TAXONOMY_MAX_SEGMENT_LENGTH)) {
       return { ok: false, error: 'segment_too_long' };
     }
     parts.push(display);
     keyParts.push(normalizeKeySegment(display));
   }
   const displayPath = parts.join('/');
-  if (charLength(displayPath) > TAXONOMY_MAX_PATH_LENGTH) {
+  if (exceedsCharLimit(displayPath, TAXONOMY_MAX_PATH_LENGTH)) {
     return { ok: false, error: 'path_too_long' };
   }
   return {

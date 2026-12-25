@@ -68,27 +68,50 @@ function isWhitespace(ch: string): boolean {
 }
 
 const TAG_BASE_CHAR_RE = /[\p{L}\p{N}_\-+./／\p{Extended_Pictographic}]/u;
-function isTagChar(ch: string): boolean {
-  if (!ch) return false;
-  if (TAG_BASE_CHAR_RE.test(ch)) return true;
-  const cp = ch.codePointAt(0);
-  if (cp === undefined) return false;
-  return cp === 0x200d || cp === 0xfe0f || (cp >= 0x1f3fb && cp <= 0x1f3ff);
+const UNICODE_ALNUM_RE = /[\p{L}\p{N}]/u;
+
+function isAsciiAlnumCp(cp: number): boolean {
+  return (
+    (cp >= 48 && cp <= 57) ||
+    (cp >= 65 && cp <= 90) ||
+    (cp >= 97 && cp <= 122)
+  );
 }
 
-function isMultiWordInnerChar(ch: string): boolean {
-  return ch === ' ' || isTagChar(ch);
+function isTagCharCp(cp: number): boolean {
+  if (cp < 128) {
+    return (
+      isAsciiAlnumCp(cp) ||
+      cp === 95 ||
+      cp === 45 ||
+      cp === 43 ||
+      cp === 46 ||
+      cp === 47
+    );
+  }
+  if ((cp >= 0x4e00 && cp <= 0x9fff) || cp === 0xff0f) return true;
+  if (cp === 0x200d || cp === 0xfe0f || (cp >= 0x1f3fb && cp <= 0x1f3ff)) {
+    return true;
+  }
+  return TAG_BASE_CHAR_RE.test(String.fromCodePoint(cp));
+}
+
+function isExcludedBoundaryCp(cp: number): boolean {
+  if (cp < 128) {
+    return (
+      isAsciiAlnumCp(cp) ||
+      cp === 95 ||
+      cp === 47 ||
+      cp === 92 ||
+      cp === 35
+    );
+  }
+  if ((cp >= 0x4e00 && cp <= 0x9fff) || cp === 0xff03) return true;
+  return UNICODE_ALNUM_RE.test(String.fromCodePoint(cp));
 }
 
 function isExcludedBoundaryChar(ch: string): boolean {
-  return (
-    ch === '_' ||
-    ch === '/' ||
-    ch === '\\' ||
-    ch === '#' ||
-    ch === '＃' ||
-    /[\p{L}\p{N}]/u.test(ch)
-  );
+  return ch.length > 0 && isExcludedBoundaryCp(ch.codePointAt(0)!);
 }
 
 function isAsciiAlnum(ch: string): boolean {
@@ -219,32 +242,30 @@ function findBearClosingHashEnd(md: string, openIdx: number): number {
   let i = openIdx + 1;
   while (i < lineEnd) {
     const cp = md.codePointAt(i)!;
-    const ch = String.fromCodePoint(cp);
-    if (ch === '#' || ch === '＃') {
+    const step = cp > 0xffff ? 2 : 1;
+    if (cp === 35 || cp === 0xff03) {
       // Closing hash is only valid if we saw at least one space and the inner body doesn't end with space.
       if (!hasSpace) return -1;
-      if (i <= openIdx + 1 || md[i - 1] === ' ') return -1;
+      if (i <= openIdx + 1 || md.charCodeAt(i - 1) === 32) return -1;
       // If immediately followed by a tag char or `_`/`/`/`#`, reject ambiguous join like `#a b#c`.
-      const afterPos = i + ch.length;
-      if (afterPos < lineEnd) {
-        const afterCp = md.codePointAt(afterPos)!;
-        const afterCh = String.fromCodePoint(afterCp);
-        if (isExcludedBoundaryChar(afterCh)) return -1;
+      const afterPos = i + step;
+      if (afterPos < lineEnd && isExcludedBoundaryCp(md.codePointAt(afterPos)!)) {
+        return -1;
       }
       return afterPos;
     }
-    if (ch === ' ') {
+    if (cp === 32) {
       // Reject leading space (`# heading`), consecutive double spaces inside multi-word tags.
-      if (i === openIdx + 1 || md[i - 1] === ' ') return -1;
+      if (i === openIdx + 1 || md.charCodeAt(i - 1) === 32) return -1;
       hasSpace = true;
       i += 1;
       continue;
     }
-    if (!isMultiWordInnerChar(ch)) {
+    if (!isTagCharCp(cp)) {
       return -1;
     }
     if (i - openIdx > MAX_TAG_LENGTH + 2) return -1;
-    i += ch.length;
+    i += step;
   }
   return -1;
 }
@@ -424,9 +445,8 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
         i === 0 ||
         (prev !== '' && (isWhitespace(prev) || !isExcludedBoundaryChar(prev)));
       const nextCp = i + 1 < md.length ? md.codePointAt(i + 1) : undefined;
-      const next = nextCp === undefined ? '' : String.fromCodePoint(nextCp);
 
-      if (boundaryOk && isTagChar(next)) {
+      if (boundaryOk && nextCp !== undefined && isTagCharCp(nextCp)) {
         // Prefer Bear 2 closing-hash multi-word tag when a valid closing `#` appears on this line.
         const multiEnd = findBearClosingHashEnd(md, i);
         let closed = false;
@@ -441,9 +461,8 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
           let j = i + 1;
           while (j < md.length) {
             const cp = md.codePointAt(j)!;
-            const ch = String.fromCodePoint(cp);
-            if (!isTagChar(ch)) break;
-            j += ch.length;
+            if (!isTagCharCp(cp)) break;
+            j += cp > 0xffff ? 2 : 1;
           }
           const candidateBody = md.slice(i + 1, j);
           const normalizedBody = normalizeTagToken(candidateBody);
