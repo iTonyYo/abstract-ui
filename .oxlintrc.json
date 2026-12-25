@@ -72,7 +72,7 @@
   },
   "overrides": [
     {
-      "files": ["src/**/*.stories.{ts,tsx}"],
+      "files": ["src/**/*.stories.{ts,tsx}", "packages/*/src/**/*.stories.{ts,tsx}"],
       "rules": {
         "react/rules-of-hooks": "off",
         "storybook/await-interactions": "error",

@@ -1,7 +1,11 @@
 import { defineMain } from '@storybook/react-vite/node';
 
 export default defineMain({
-  stories: ['../src/**/*.mdx', '../src/**/*.stories.@(ts|tsx)'],
+  stories: [
+    '../src/**/*.mdx',
+    '../src/**/*.stories.@(ts|tsx)',
+    '../packages/*/src/**/*.stories.@(ts|tsx)',
+  ],
   storySorts: [
     {
       order: [

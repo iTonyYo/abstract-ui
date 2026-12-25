@@ -37,6 +37,7 @@ FROM docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff25
 WORKDIR /app
 
 COPY package.json bun.lock bunfig.toml ./
+COPY packages ./packages
 RUN bun install --frozen-lockfile
 
 COPY tsconfig.json vite.config.ts ./

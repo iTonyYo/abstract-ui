@@ -44,6 +44,34 @@
         "react-dom": ">=19.0.0",
       },
     },
+    "packages/collab": {
+      "name": "@qipao/collab",
+      "version": "0.1.0",
+    },
+    "packages/editor": {
+      "name": "@qipao/editor",
+      "version": "0.1.0",
+      "dependencies": {
+        "@qipao/collab": "workspace:*",
+        "@qipao/markdown": "workspace:*",
+        "@qipao/taxonomy": "workspace:*",
+      },
+      "peerDependencies": {
+        "react": ">=19.0.0",
+        "react-dom": ">=19.0.0",
+      },
+    },
+    "packages/markdown": {
+      "name": "@qipao/markdown",
+      "version": "0.1.0",
+    },
+    "packages/taxonomy": {
+      "name": "@qipao/taxonomy",
+      "version": "0.1.0",
+      "dependencies": {
+        "@qipao/markdown": "workspace:*",
+      },
+    },
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.17", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.17", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-IdlVpcDeoDATtN2cfmnVk0A4XJKhu7SlpGuSaiOFdko09YC1MD07WokWUSEdw5R2o4o8VObX2LzViQW6VXnzkA=="],
@@ -285,6 +313,14 @@
     "@oxlint/binding-win32-ia32-msvc": ["@oxlint/binding-win32-ia32-msvc@1.97.0", "", { "os": "win32", "cpu": "ia32" }, "sha512-uSAHZTXDi9/PWAdXmzcChAb+3LzJmj3PVAH5BS5atfAbPl5aElUHPoSUVppNi43uhDZnfDuM4klF0aZ2RBX65A=="],
 
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.97.0", "", { "os": "win32", "cpu": "x64" }, "sha512-zLJxu29XS+qosbfcKiwCap8tuHmSpGAWY3HYKSg60rd4xaEOucVqqlJaU6Ee60zPivahQGOHrfKxro5n5p59ww=="],
+
+    "@qipao/collab": ["@qipao/collab@workspace:packages/collab"],
+
+    "@qipao/editor": ["@qipao/editor@workspace:packages/editor"],
+
+    "@qipao/markdown": ["@qipao/markdown@workspace:packages/markdown"],
+
+    "@qipao/taxonomy": ["@qipao/taxonomy@workspace:packages/taxonomy"],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.3.4", "", { "os": "android", "cpu": "arm" }, "sha512-xCW8CkL/ualx/SbYqeG9iK87lJCZGDQ0soE+kaORJ0Bd+pHALyE4qK7BStmEAyYWLEzZ3/biSIpA6/7GDFvzIg=="],
 

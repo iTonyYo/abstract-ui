@@ -20,9 +20,26 @@
       "tokens/*": ["./src/tokens/*"],
       "utilities/*": ["./src/utilities/*"],
       "components/*": ["./src/qipao/components/*"],
-      "pieces/*": ["./src/qipao/pieces/*"]
+      "pieces/*": ["./src/qipao/pieces/*"],
+      "@qipao/markdown": ["./packages/markdown/src/index.ts"],
+      "@qipao/markdown/*": ["./packages/markdown/src/*"],
+      "@qipao/collab": ["./packages/collab/src/index.ts"],
+      "@qipao/collab/node": ["./packages/collab/src/node.ts"],
+      "@qipao/taxonomy": ["./packages/taxonomy/src/index.ts"],
+      "@qipao/taxonomy/node": ["./packages/taxonomy/src/node.ts"],
+      "@qipao/editor": ["./packages/editor/src/index.ts"],
+      "@qipao/piece-window": ["./packages/piece-window/src/index.ts"],
+      "@qipao/piece-window/*": ["./packages/piece-window/src/*"]
     }
   },
-  "include": ["src", ".storybook", "scripts", "tests", "vite.config.ts"],
+  "include": [
+    "src",
+    "packages/*/src",
+    "packages/*/test",
+    ".storybook",
+    "scripts",
+    "tests",
+    "vite.config.ts"
+  ],
   "exclude": ["node_modules", "storybook-static", "dist"]
 }
