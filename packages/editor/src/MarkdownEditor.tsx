@@ -2622,6 +2622,14 @@ export function MarkdownEditor({
       const target = ev.target as HTMLElement | null;
       // Never unmount the floating toolbar before button click handlers execute.
       if (target?.closest('[data-md-selection-toolbar]')) return;
+      if (
+        target?.closest(
+          '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
+        )
+      ) {
+        setSelectionFab(null);
+        return;
+      }
       isPointerDraggingRef.current = true;
       setSelectionFab(null);
       activeDragRef.current = null;
@@ -3763,7 +3771,10 @@ export function MarkdownEditor({
               <TableBlockEditor
                 raw={block.raw}
                 readOnly={readOnly}
+                revealHighlightSyntax={revealHighlightSyntax}
                 labels={labels}
+                onTagClick={onTagClick}
+                onWikiLinkClick={onWikiLinkClick}
                 onChange={(nextRaw) => commitBlock(index, nextRaw)}
               />
             </div>,

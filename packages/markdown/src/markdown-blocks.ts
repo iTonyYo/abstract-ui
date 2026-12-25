@@ -11,6 +11,7 @@ import {
   isBearImageRowLine,
   isFootnoteDefStart,
   isHtmlCommentBlockStart,
+  isPipeTableMetaCommentLine,
   isPipeTableStart,
 } from './bear-syntax.ts';
 
@@ -246,7 +247,7 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       continue;
     }
 
-    // 4. Pipe table block
+    // 4. Pipe table block (with optional trailing `<!-- {"colWidths":[...]} -->`)
     if (isPipeTableStart(lines, i)) {
       const startIdx = i;
       i += 2;
@@ -255,6 +256,9 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
         !isBlankLine(lines[i]!) &&
         lines[i]!.includes('|')
       ) {
+        i += 1;
+      }
+      if (i < lines.length && isPipeTableMetaCommentLine(lines[i]!)) {
         i += 1;
       }
       const rawEnd = lineEnds[i - 1]!;

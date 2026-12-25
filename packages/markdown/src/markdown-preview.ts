@@ -8,6 +8,7 @@ import {
   isBearImageLine,
   isFootnoteDefStart,
   isHtmlCommentBlockStart,
+  isPipeTableMetaCommentLine,
   isPipeTableStart,
   parseBearImageLine,
   parseFootnoteDefLine,
@@ -304,11 +305,15 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Pipe table
+    // Pipe table (with optional trailing `<!-- {"colWidths":[...]} -->`)
     if (isPipeTableStart(lines, i)) {
       const tableLines: string[] = [lines[i]!, lines[i + 1]!];
       i += 2;
       while (i < lines.length && lines[i]!.trim().length > 0 && lines[i]!.includes('|')) {
+        tableLines.push(lines[i]!);
+        i += 1;
+      }
+      if (i < lines.length && isPipeTableMetaCommentLine(lines[i]!)) {
         tableLines.push(lines[i]!);
         i += 1;
       }

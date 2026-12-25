@@ -258,6 +258,38 @@ export interface ParsedPipeTable {
   headers: string[];
   alignments: TableAlign[];
   rows: string[][];
+  /** Optional explicit column widths in CSS pixels (`48..1600`), or `null` for auto-sized columns. */
+  colWidths?: Array<number | null>;
+}
+
+const TABLE_META_COMMENT_LINE_RE =
+  /^[ \t]*<!--\s*(\{\s*"colWidths"\s*:\s*\[[^\]]*\]\s*\})\s*-->[ \t]*$/;
+
+export function isPipeTableMetaCommentLine(line: string): boolean {
+  return TABLE_META_COMMENT_LINE_RE.test(line ?? '');
+}
+
+function parseTableColWidthsComment(
+  line: string,
+  colCount: number,
+): Array<number | null> | undefined {
+  const m = TABLE_META_COMMENT_LINE_RE.exec(line);
+  if (!m?.[1]) return undefined;
+  try {
+    const parsed = JSON.parse(m[1]) as { colWidths?: unknown };
+    if (!Array.isArray(parsed.colWidths)) return undefined;
+    const rawArr: unknown[] = parsed.colWidths;
+    const normalized = Array.from({ length: colCount }, (_, idx) => {
+      const v = rawArr[idx];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 48) {
+        return Math.round(Math.min(1600, v));
+      }
+      return null;
+    });
+    return normalized.some((w) => w !== null) ? normalized : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function splitPipeRow(line: string): string[] {
@@ -310,6 +342,11 @@ export function parsePipeTable(raw: string): ParsedPipeTable | null {
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return null;
+  let trailingMetaLine: string | null = null;
+  if (lines.length >= 3 && isPipeTableMetaCommentLine(lines[lines.length - 1]!)) {
+    trailingMetaLine = lines.pop()!;
+  }
   if (lines.length < 2 || !isPipeTableStart(lines, 0)) return null;
   const headers = splitPipeRow(lines[0]!);
   const sepCells = splitPipeRow(lines[1]!);
@@ -327,11 +364,29 @@ export function parsePipeTable(raw: string): ParsedPipeTable | null {
     while (cells.length < colCount) cells.push('');
     return cells.slice(0, colCount);
   });
-  return { headers, alignments, rows };
+  const colWidths = trailingMetaLine
+    ? parseTableColWidthsComment(trailingMetaLine, colCount)
+    : undefined;
+  return colWidths ? { headers, alignments, rows, colWidths } : { headers, alignments, rows };
 }
 
 function escapeCell(value: string): string {
   return value.replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
+}
+
+function normalizeColWidths(
+  colWidths: ReadonlyArray<number | null | undefined> | undefined,
+  colCount: number,
+): Array<number | null> | undefined {
+  if (!colWidths || colWidths.length === 0) return undefined;
+  const out = Array.from({ length: colCount }, (_, idx) => {
+    const w = colWidths[idx];
+    if (typeof w === 'number' && Number.isFinite(w) && w >= 48) {
+      return Math.round(Math.min(1600, w));
+    }
+    return null;
+  });
+  return out.some((w) => w !== null) ? out : undefined;
 }
 
 export function serializePipeTable(table: ParsedPipeTable): string {
@@ -348,7 +403,12 @@ export function serializePipeTable(table: ParsedPipeTable): string {
     if (align === 'left') return ':---';
     return '---';
   }).join(' | ')} |`;
-  return [normRow(table.headers), sepRow, ...table.rows.map(normRow)].join('\n');
+  const lines = [normRow(table.headers), sepRow, ...table.rows.map(normRow)];
+  const widths = normalizeColWidths(table.colWidths, colCount);
+  if (widths) {
+    lines.push(`<!-- ${JSON.stringify({ colWidths: widths })} -->`);
+  }
+  return lines.join('\n');
 }
 
 export function updateTableCell(
@@ -385,10 +445,15 @@ export function removeTableRow(table: ParsedPipeTable, rowIndex: number): Parsed
 }
 
 export function addTableColumn(table: ParsedPipeTable, title = '列'): ParsedPipeTable {
+  const nextWidths = normalizeColWidths(
+    table.colWidths ? [...table.colWidths, null] : undefined,
+    table.headers.length + 1,
+  );
   return {
     headers: [...table.headers, title],
     alignments: [...table.alignments, null],
     rows: table.rows.map((r) => [...r, '']),
+    ...(nextWidths ? { colWidths: nextWidths } : {}),
   };
 }
 
@@ -396,10 +461,116 @@ export function removeTableColumn(table: ParsedPipeTable, colIndex: number): Par
   if (table.headers.length <= 1 || colIndex < 0 || colIndex >= table.headers.length) {
     return table;
   }
+  const nextWidths = normalizeColWidths(
+    table.colWidths ? table.colWidths.filter((_, i) => i !== colIndex) : undefined,
+    table.headers.length - 1,
+  );
   return {
     headers: table.headers.filter((_, i) => i !== colIndex),
     alignments: table.alignments.filter((_, i) => i !== colIndex),
     rows: table.rows.map((r) => r.filter((_, i) => i !== colIndex)),
+    ...(nextWidths ? { colWidths: nextWidths } : {}),
+  };
+}
+
+export function setTableColumnWidths(
+  table: ParsedPipeTable,
+  colWidths: ReadonlyArray<number | null> | null,
+): ParsedPipeTable {
+  const nextWidths = colWidths ? normalizeColWidths(colWidths, table.headers.length) : undefined;
+  const copy: ParsedPipeTable = {
+    headers: [...table.headers],
+    alignments: [...table.alignments],
+    rows: table.rows.map((r) => [...r]),
+  };
+  if (nextWidths) copy.colWidths = nextWidths;
+  return copy;
+}
+
+export function setTableColumnWidth(
+  table: ParsedPipeTable,
+  colIndex: number,
+  widthPx: number | null,
+): ParsedPipeTable {
+  if (colIndex < 0 || colIndex >= table.headers.length) return table;
+  const base = Array.from(
+    { length: table.headers.length },
+    (_, idx) => table.colWidths?.[idx] ?? null,
+  );
+  base[colIndex] =
+    typeof widthPx === 'number' && Number.isFinite(widthPx) && widthPx >= 48
+      ? Math.round(Math.min(1600, widthPx))
+      : null;
+  return setTableColumnWidths(table, base);
+}
+
+function reorderItem<T>(arr: ReadonlyArray<T>, fromIndex: number, toIndex: number): T[] {
+  const copy = [...arr];
+  const [picked] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, picked!);
+  return copy;
+}
+
+export function moveTableColumn(
+  table: ParsedPipeTable,
+  fromColIndex: number,
+  toColIndex: number,
+): ParsedPipeTable {
+  const colCount = table.headers.length;
+  if (
+    colCount <= 1 ||
+    fromColIndex < 0 ||
+    fromColIndex >= colCount ||
+    toColIndex < 0 ||
+    toColIndex >= colCount ||
+    fromColIndex === toColIndex
+  ) {
+    return table;
+  }
+  const baseAligns = Array.from({ length: colCount }, (_, i) => table.alignments[i] ?? null);
+  const nextHeaders = reorderItem(table.headers, fromColIndex, toColIndex);
+  const nextAligns = reorderItem(baseAligns, fromColIndex, toColIndex);
+  const nextRows = table.rows.map((row) => {
+    const padded = Array.from({ length: colCount }, (_, i) => row[i] ?? '');
+    return reorderItem(padded, fromColIndex, toColIndex);
+  });
+  const nextWidths = table.colWidths
+    ? normalizeColWidths(
+        reorderItem(
+          Array.from({ length: colCount }, (_, i) => table.colWidths?.[i] ?? null),
+          fromColIndex,
+          toColIndex,
+        ),
+        colCount,
+      )
+    : undefined;
+  return {
+    headers: nextHeaders,
+    alignments: nextAligns,
+    rows: nextRows,
+    ...(nextWidths ? { colWidths: nextWidths } : {}),
+  };
+}
+
+export function moveTableRow(
+  table: ParsedPipeTable,
+  fromRowIndex: number,
+  toRowIndex: number,
+): ParsedPipeTable {
+  const rowCount = table.rows.length;
+  if (
+    rowCount <= 1 ||
+    fromRowIndex < 0 ||
+    fromRowIndex >= rowCount ||
+    toRowIndex < 0 ||
+    toRowIndex >= rowCount ||
+    fromRowIndex === toRowIndex
+  ) {
+    return table;
+  }
+  return {
+    ...table,
+    rows: reorderItem(table.rows, fromRowIndex, toRowIndex),
   };
 }
 

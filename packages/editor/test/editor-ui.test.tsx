@@ -3374,4 +3374,146 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       container.querySelector<HTMLElement>('[data-md-block-active-input]')?.textContent?.replaceAll('\u200B', ''),
     ).not.toContain('---');
   });
+
+  test('table supports column drag resize, column drag reorder, row drag reorder, inline highlight rendering, and horizontal scroll', () => {
+    window.getSelection()?.removeAllRanges();
+    let latest = [
+      '## 细节',
+      [
+        '| 序号 | 类别 | 考核 | 评分 |',
+        '| --- | --- | --- | --- |',
+        '| 1 | 研发 | 线上出现问题，非本人修改模块 | A |',
+        '| 5 | 规划 | ==合理、准确地规划每个功能开发== | C |',
+      ].join('\n'),
+    ].join('\n\n');
+
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+
+    // 1. Scroll container exists & inline Bear `==...==` renders as `<mark>` inside unfocused cell!
+    expect(container.querySelector('.qe-table-scroll')).not.toBeNull();
+    const tableMark = container.querySelector('.qe-table td mark');
+    expect(tableMark?.textContent).toBe('合理、准确地规划每个功能开发');
+
+    // 2. Dragging column 3 (`考核`, index 2) resizer widens column and persists `colWidths` metadata
+    const ths = Array.from(container.querySelectorAll<HTMLElement>('.qe-table thead th'));
+    expect(ths).toHaveLength(4);
+    const mockWidths = [64, 100, 260, 72];
+    ths.forEach((th, idx) => {
+      let left = 0;
+      for (let k = 0; k < idx; k += 1) left += mockWidths[k]!;
+      th.getBoundingClientRect = () =>
+        ({
+          left,
+          right: left + mockWidths[idx]!,
+          top: 0,
+          bottom: 40,
+          width: mockWidths[idx]!,
+          height: 40,
+          x: left,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    });
+
+    const col2Resizer = container.querySelector<HTMLElement>('[data-table-col-resizer="2"]')!;
+    expect(col2Resizer).not.toBeNull();
+    fireEvent.pointerDown(col2Resizer, { button: 0, clientX: 424, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 604 });
+    fireEvent.pointerUp(window, { clientX: 604 });
+
+    expect(latest).toContain('<!-- {"colWidths":[64,100,440,72]} -->');
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const fixedTable = container.querySelector<HTMLTableElement>('table.qe-table.is-fixed-cols')!;
+    expect(fixedTable).not.toBeNull();
+    expect(fixedTable.style.width).toBe('676px');
+
+    // 3. Column drag reorder: drag column 2 (`考核`) before column 1 (`类别`, index 1)
+    const updatedThs = Array.from(container.querySelectorAll<HTMLElement>('.qe-table thead th'));
+    const curWidths = [64, 100, 440, 72];
+    updatedThs.forEach((th, idx) => {
+      let left = 0;
+      for (let k = 0; k < idx; k += 1) left += curWidths[k]!;
+      th.getBoundingClientRect = () =>
+        ({
+          left,
+          right: left + curWidths[idx]!,
+          top: 0,
+          bottom: 40,
+          width: curWidths[idx]!,
+          height: 40,
+          x: left,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    });
+    const col2Grip = container.querySelector<HTMLElement>('[data-table-col-grip="2"]')!;
+    fireEvent.pointerDown(col2Grip, { button: 0, clientX: 300, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientX: 80 });
+    fireEvent.pointerUp(window, { clientX: 80 });
+
+    expect(latest).toContain('| 序号 | 考核 | 类别 | 评分 |');
+    expect(latest).toContain('<!-- {"colWidths":[64,440,100,72]} -->');
+
+    // 4. Row drag reorder: drag row 1 (`5`) above row 0 (`1`)
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const trs = Array.from(container.querySelectorAll<HTMLElement>('.qe-table tbody tr'));
+    trs.forEach((tr, idx) => {
+      const top = 40 + idx * 44;
+      tr.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          right: 676,
+          top,
+          bottom: top + 44,
+          width: 676,
+          height: 44,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    });
+    const row1Grip = container.querySelector<HTMLElement>('[data-table-row-grip="1"]')!;
+    fireEvent.pointerDown(row1Grip, { button: 0, clientY: 100, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientY: 44 });
+    fireEvent.pointerUp(window, { clientY: 44 });
+
+    const bodyLines = latest.split('\n').filter((l) => l.startsWith('| '));
+    expect(bodyLines[2]).toContain('| 5 |');
+    expect(bodyLines[3]).toContain('| 1 |');
+
+    // 5. Clicking "重置列宽" (`自适应列宽`) removes explicit widths cleanly
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const resetBtn = container.querySelector<HTMLElement>('button[aria-label="重置列宽"]')!;
+    expect(resetBtn).not.toBeNull();
+    fireEvent.click(resetBtn);
+    expect(latest).not.toContain('colWidths');
+  });
 });

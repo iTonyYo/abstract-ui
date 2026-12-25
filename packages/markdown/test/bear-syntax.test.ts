@@ -3,6 +3,9 @@ import { parseInlineLiveTokens } from '../src/markdown-inline-live.ts';
 import {
   addTableColumn,
   addTableRow,
+  moveTableColumn,
+  moveTableRow,
+  setTableColumnWidths,
   applyLiveBackspace,
   applyLiveDeleteLineBackward,
   applyLiveDeleteWordBackward,
@@ -416,5 +419,42 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     const longLabel = 'x'.repeat(520);
     const untouched = `[${longLabel}](https://example.com/file)`;
     expect(stripMarkdownLinksAndImages(untouched)).toBe(untouched);
+  });
+
+  test('supports pipe table column widths metadata, column drag reorder, and row drag reorder losslessly', () => {
+    const raw = [
+      '| 序号 | 类别 | 考核 | 评分 |',
+      '| :--- | :---: | :--- | ---: |',
+      '| 1 | 研发 | 线上出现问题 | A |',
+      '| 2 | 协作 | ==合理规划== | C |',
+    ].join('\n');
+
+    const tbl = parsePipeTable(raw)!;
+    expect(tbl).not.toBeNull();
+
+    const sized = setTableColumnWidths(tbl, [64, 110, 420, 88]);
+    const serialized = serializePipeTable(sized);
+    expect(serialized).toContain('<!-- {"colWidths":[64,110,420,88]} -->');
+
+    // Block parser keeps colWidths comment attached to the table block (no stray comment block!)
+    const doc = parseMarkdownDocument(`# 细节\n\n${serialized}\n\n结尾段落`);
+    expect(doc.blocks.map((b) => b.kind)).toEqual(['heading', 'table', 'paragraph']);
+    expect(serializeMarkdownDocument(doc)).toBe(`# 细节\n\n${serialized}\n\n结尾段落`);
+
+    // Column reorder moves headers, alignments, row cells, AND colWidths together
+    const colMoved = moveTableColumn(parsePipeTable(serialized)!, 2, 0);
+    expect(colMoved.headers).toEqual(['考核', '序号', '类别', '评分']);
+    expect(colMoved.alignments).toEqual(['left', 'left', 'center', 'right']);
+    expect(colMoved.rows[0]).toEqual(['线上出现问题', '1', '研发', 'A']);
+    expect(colMoved.colWidths).toEqual([420, 64, 110, 88]);
+
+    // Row reorder moves body rows cleanly
+    const rowMoved = moveTableRow(colMoved, 1, 0);
+    expect(rowMoved.rows[0]?.[0]).toBe('==合理规划==');
+    expect(rowMoved.rows[1]?.[0]).toBe('线上出现问题');
+
+    // Resetting colWidths omits trailing HTML comment completely
+    const reset = setTableColumnWidths(rowMoved, null);
+    expect(serializePipeTable(reset)).not.toContain('colWidths');
   });
 });
