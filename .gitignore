@@ -280,3 +280,6 @@ vite.config.*.timestamp-*
 storybook.log
 build-storybook.log
 storybook-static
+
+# Rust WASM build caches
+crates/*/target/

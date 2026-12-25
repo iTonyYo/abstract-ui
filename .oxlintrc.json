@@ -9,7 +9,12 @@
     "browser": true,
     "es2026": true
   },
-  "ignorePatterns": ["node_modules/**", "storybook-static/**", "dist/**"],
+  "ignorePatterns": [
+    "node_modules/**",
+    "storybook-static/**",
+    "dist/**",
+    "crates/*/target/**"
+  ],
   "rules": {
     "no-unused-vars": [
       "error",
