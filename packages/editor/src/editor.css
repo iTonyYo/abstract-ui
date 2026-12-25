@@ -724,6 +724,8 @@ ol.qe-list > li::marker {
 /* Pipe tables */
 .qe-table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
   border: 1px solid var(--qe-border);
   border-radius: 8px;
 }
