@@ -153,13 +153,21 @@ export function ImageBlock({
   const effectiveSrc = resolvedMedia.url;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [decodedSrc, setDecodedSrc] = useState<string | null>(null);
   const [erroredSrc, setErroredSrc] = useState<string | null>(null);
+  const [retryState, setRetryState] = useState<{ src: string; count: number }>({ src: '', count: 0 });
   const [activatedSrc, setActivatedSrc] = useState<string | null>(() =>
     !deferOffscreen || (src && hasPrefetchedImage(src)) ? src : null,
   );
   const [isInViewport, setIsInViewport] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, [src]);
 
   const shouldLoadSrc = Boolean(
     src && effectiveSrc && (!deferOffscreen || activatedSrc === src || hasPrefetchedImage(src)),
@@ -331,8 +339,13 @@ export function ImageBlock({
     window.addEventListener('pointerup', onUp);
   };
 
-  const prog = buildProgressiveImageUrls(effectiveSrc ?? src, mediaMeta, 1600);
   const isBlobResolved = Boolean(effectiveSrc && effectiveSrc.startsWith('blob:'));
+  const retryCount = src && retryState.src === src ? retryState.count : 0;
+  const retryEffectiveSrc =
+    effectiveSrc && !isBlobResolved && retryCount > 0
+      ? `${effectiveSrc}${effectiveSrc.includes('?') ? '&' : '?'}_r=${retryCount}`
+      : effectiveSrc;
+  const prog = buildProgressiveImageUrls(retryEffectiveSrc ?? src, mediaMeta, 1600);
   const sizesAttr = isFullWidth
     ? '100vw'
     : displayWidth
@@ -343,10 +356,10 @@ export function ImageBlock({
     <img
       ref={imgRef}
       src={
-        shouldLoadSrc && effectiveSrc
+        shouldLoadSrc && retryEffectiveSrc
           ? !isBlobResolved && prog.hasProgressive
             ? prog.fallbackSrc
-            : effectiveSrc
+            : retryEffectiveSrc
           : buildSizedSvgPlaceholder(cachedMeta?.w, cachedMeta?.h)
       }
       srcSet={shouldLoadSrc && !isBlobResolved && prog.hasProgressive ? prog.fallbackSrcSet : undefined}
@@ -383,6 +396,16 @@ export function ImageBlock({
       }}
       onError={() => {
         if (!shouldLoadSrc) return;
+        const cleanPath = (effectiveSrc ?? src).split(/[?#]/)[0] ?? '';
+        if (!isBlobResolved && cleanPath.endsWith('.qpe') && retryCount < 3) {
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          const delayMs = retryCount === 0 ? 260 : retryCount === 1 ? 700 : 1500;
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            setRetryState({ src, count: retryCount + 1 });
+          }, delayMs);
+          return;
+        }
         setErroredSrc(src);
       }}
     />
