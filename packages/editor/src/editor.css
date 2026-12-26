@@ -1129,6 +1129,10 @@ ol.qe-list > li::marker {
 .qe-image-box[data-full-width="true"] .qe-image-el {
   width: 100%;
 }
+@keyframes qe-image-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: -100% 50%; }
+}
 .qe-image-el {
   display: block;
   box-sizing: border-box;
@@ -1142,9 +1146,26 @@ ol.qe-list > li::marker {
     0 12px 28px rgba(0, 0, 0, 0.08);
   cursor: default;
   background: transparent;
+  transition: opacity 150ms ease-out;
 }
 .qe-image-el.is-loading {
-  background: color-mix(in srgb, var(--qe-ink, #f0f1f3) 2.5%, transparent);
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--qe-ink, #f0f1f3) 2.8%, transparent) 24%,
+    color-mix(in srgb, var(--qe-ink, #f0f1f3) 6.4%, transparent) 44%,
+    color-mix(in srgb, var(--qe-ink, #f0f1f3) 2.8%, transparent) 64%
+  );
+  background-size: 220% 100%;
+  animation: qe-image-shimmer 1.75s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qe-image-el {
+    transition: none;
+  }
+  .qe-image-el.is-loading {
+    animation: none;
+    background: color-mix(in srgb, var(--qe-ink, #f0f1f3) 3.6%, transparent);
+  }
 }
 .qe-image-fallback {
   display: flex;
