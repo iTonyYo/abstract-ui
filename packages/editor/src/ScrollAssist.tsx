@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from 'react';
 import { extractNoteOutline } from './NoteInspector.tsx';
+import { observeScrollContainerGeometry } from './ScrollRail.tsx';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -154,6 +155,82 @@ function hasWhiteboardOverlay(): boolean {
   return Boolean(document.querySelector('[data-wb-editor-overlay], [data-wb-fullscreen-overlay]'));
 }
 
+function ScrollMetricHeaderAndPresets(props: {
+  isEditing: boolean;
+  label: string;
+  value: number;
+  unit: string;
+  dblClickTitle: string;
+  inputAria: string;
+  presetsAria: string;
+  presets: ReadonlyArray<{ label: string; value: number }>;
+  draft: string;
+  inputRef: (el: HTMLInputElement | null) => void;
+  onBeginEdit: () => void;
+  onDraftChange: (next: string) => void;
+  onCommitEdit: () => void;
+  onCancelEdit: () => void;
+  onPickPreset: (v: number) => void;
+}) {
+  return (
+    <>
+      <div className="qe-sa-row">
+        <span className="qe-sa-label">{props.label}</span>
+        <span className="qe-sa-val">
+          <span className="qe-sa-val-slot">
+            <span
+              className={`qe-sa-val-display${props.isEditing ? ' is-hidden' : ''}`}
+              title={props.dblClickTitle}
+              onDoubleClick={props.onBeginEdit}
+            >
+              {props.value}
+            </span>
+            {props.isEditing && (
+              <input
+                ref={props.inputRef}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={3}
+                className="qe-sa-val-input"
+                aria-label={props.inputAria}
+                value={props.draft}
+                onChange={(e) => props.onDraftChange(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    props.onCommitEdit();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    props.onCancelEdit();
+                  }
+                }}
+                onBlur={props.onCommitEdit}
+              />
+            )}
+          </span>
+          <span className="qe-sa-val-unit">{props.unit}</span>
+        </span>
+      </div>
+      <div className="qe-sa-presets" role="group" aria-label={props.presetsAria}>
+        {props.presets.map((p) => (
+          <button
+            key={p.value}
+            type="button"
+            className={`qe-sa-chip${props.value === p.value ? ' is-active' : ''}`}
+            aria-pressed={props.value === p.value}
+            onClick={() => props.onPickPreset(p.value)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
 /**
  * Compact frosted-glass reading & scroll-assist capsule for long notes.
  * Auto-hides on short notes, scrolls smoothly with sub-pixel rAF accumulation,
@@ -208,10 +285,8 @@ export function ScrollAssist({
   const [running, setRunning] = useState(false);
   const [innerPanelOpen, setInnerPanelOpen] = useState(false);
   const [panelAnchor, setPanelAnchor] = useState<HTMLButtonElement | null>(null);
-  const [editingSpeed, setEditingSpeed] = useState(false);
-  const [speedDraft, setSpeedDraft] = useState('');
-  const [editingStep, setEditingStep] = useState(false);
-  const [stepDraft, setStepDraft] = useState('');
+  const [activeEditField, setActiveEditField] = useState<'speed' | 'step' | null>(null);
+  const [numericDraft, setNumericDraft] = useState('');
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const panelOpen = controlledPanelOpen ?? innerPanelOpen;
@@ -232,10 +307,8 @@ export function ScrollAssist({
     el.focus({ preventScroll: true });
     el.select();
   }, []);
-  const editingSpeedRef = useRef(false);
-  const cancellingSpeedRef = useRef(false);
-  const editingStepRef = useRef(false);
-  const cancellingStepRef = useRef(false);
+  const activeEditFieldRef = useRef<'speed' | 'step' | null>(null);
+  const cancellingEditRef = useRef(false);
   const runningRef = useRef(false);
   const speedRef = useRef(SCROLL_ASSIST_DEFAULT_SPEED);
   const dirRef = useRef<ScrollAssistDirection>('down');
@@ -258,14 +331,12 @@ export function ScrollAssist({
     speedRef.current = speed;
     dirRef.current = direction;
     stepPctRef.current = stepPct;
-    editingSpeedRef.current = editingSpeed;
-    editingStepRef.current = editingStep;
-  }, [onAutoScrollChange, speed, direction, stepPct, editingSpeed, editingStep]);
+    activeEditFieldRef.current = activeEditField;
+  }, [onAutoScrollChange, speed, direction, stepPct, activeEditField]);
 
   useEffect(() => {
-    if (!panelOpen) {
-      if (editingSpeedRef.current) setEditingSpeed(false);
-      if (editingStepRef.current) setEditingStep(false);
+    if (!panelOpen && activeEditFieldRef.current) {
+      setActiveEditField(null);
     }
   }, [panelOpen]);
 
@@ -333,56 +404,35 @@ export function ScrollAssist({
     [controlledStepPct, onStepPctChange, storageKey],
   );
 
-  const beginEditStep = useCallback(() => {
-    cancellingStepRef.current = false;
-    setStepDraft(String(stepPctRef.current));
-    setEditingStep(true);
+  const beginNumericEdit = useCallback((field: 'speed' | 'step') => {
+    cancellingEditRef.current = false;
+    setNumericDraft(String(field === 'speed' ? speedRef.current : stepPctRef.current));
+    setActiveEditField(field);
   }, []);
 
-  const commitStepEdit = useCallback(() => {
-    if (cancellingStepRef.current) {
-      cancellingStepRef.current = false;
-      setEditingStep(false);
-      return;
-    }
-    const trimmed = stepDraft.trim();
-    if (trimmed.length > 0) {
-      const parsed = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(parsed)) updateStepPct(parsed);
-    }
-    setEditingStep(false);
-  }, [stepDraft, updateStepPct]);
-
-  const cancelStepEdit = useCallback(() => {
-    cancellingStepRef.current = true;
-    setEditingStep(false);
-  }, []);
-
-  const beginEditSpeed = useCallback(() => {
-    cancellingSpeedRef.current = false;
-    setSpeedDraft(String(speedRef.current));
-    setEditingSpeed(true);
-  }, []);
-
-  const commitSpeedEdit = useCallback(() => {
-    if (cancellingSpeedRef.current) {
-      cancellingSpeedRef.current = false;
-      setEditingSpeed(false);
-      return;
-    }
-    const trimmed = speedDraft.trim();
-    if (trimmed.length > 0) {
-      const parsed = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(parsed)) {
-        updateSpeed(parsed);
+  const commitNumericEdit = useCallback(
+    (field: 'speed' | 'step') => {
+      if (cancellingEditRef.current) {
+        cancellingEditRef.current = false;
+        setActiveEditField(null);
+        return;
       }
-    }
-    setEditingSpeed(false);
-  }, [speedDraft, updateSpeed]);
+      const trimmed = numericDraft.trim();
+      if (trimmed.length > 0) {
+        const parsed = Number.parseInt(trimmed, 10);
+        if (Number.isFinite(parsed)) {
+          if (field === 'speed') updateSpeed(parsed);
+          else updateStepPct(parsed);
+        }
+      }
+      setActiveEditField(null);
+    },
+    [numericDraft, updateSpeed, updateStepPct],
+  );
 
-  const cancelSpeedEdit = useCallback(() => {
-    cancellingSpeedRef.current = true;
-    setEditingSpeed(false);
+  const cancelNumericEdit = useCallback(() => {
+    cancellingEditRef.current = true;
+    setActiveEditField(null);
   }, []);
 
   const updateDirection = useCallback(
@@ -558,24 +608,12 @@ export function ScrollAssist({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    let measureRaf: number | null = null;
-    const scheduleMeasure = () => {
-      if (measureRaf !== null) return;
-      measureRaf = requestAnimationFrame(() => {
-        measureRaf = null;
-        measure();
-      });
-    };
-    const onSyncScroll = () => {
-      measure();
-    };
     const onManualYield = () => {
       if (runningRef.current) stopAutoScroll();
     };
     const onPointerDown = (ev: PointerEvent) => {
       if (!runningRef.current) return;
       const rect = el.getBoundingClientRect();
-      // Yield when user grabs the native vertical scrollbar track/thumb.
       if (ev.clientX >= rect.left + el.clientWidth - 2) {
         stopAutoScroll();
       }
@@ -593,55 +631,26 @@ export function ScrollAssist({
       }
     };
 
-    measure();
-    el.addEventListener('scroll', scheduleMeasure, { passive: true });
-    el.addEventListener('qipao:scroll-sync', onSyncScroll);
+    const detachGeometry = observeScrollContainerGeometry(el, measure);
     el.addEventListener('wheel', onManualYield, { passive: true });
     el.addEventListener('touchmove', onManualYield, { passive: true });
     el.addEventListener('pointerdown', onPointerDown, { passive: true });
     el.addEventListener('input', onManualYield, { passive: true });
     el.addEventListener('compositionstart', onManualYield, { passive: true });
     el.addEventListener('keydown', onKeyDownYield);
-
-    let ro: ResizeObserver | null = null;
-    let observedChild: Element | null = el.firstElementChild;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(scheduleMeasure);
-      ro.observe(el);
-      if (observedChild) ro.observe(observedChild);
-    }
-    let mo: MutationObserver | null = null;
-    if (typeof MutationObserver !== 'undefined') {
-      mo = new MutationObserver(() => {
-        const nextChild = el.firstElementChild;
-        if (ro && nextChild !== observedChild) {
-          if (observedChild) ro.unobserve(observedChild);
-          observedChild = nextChild;
-          if (observedChild) ro.observe(observedChild);
-        }
-        scheduleMeasure();
-      });
-      mo.observe(el, { childList: true });
-    }
-    el.addEventListener('load', scheduleMeasure, true);
-    window.addEventListener('resize', scheduleMeasure, { passive: true });
-    const settleTimer = window.setTimeout(scheduleMeasure, 180);
+    el.addEventListener('load', measure, true);
+    const settleTimer = window.setTimeout(measure, 180);
 
     return () => {
-      if (measureRaf !== null) cancelAnimationFrame(measureRaf);
       window.clearTimeout(settleTimer);
-      el.removeEventListener('scroll', scheduleMeasure);
-      el.removeEventListener('qipao:scroll-sync', onSyncScroll);
+      detachGeometry();
       el.removeEventListener('wheel', onManualYield);
       el.removeEventListener('touchmove', onManualYield);
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('input', onManualYield);
       el.removeEventListener('compositionstart', onManualYield);
       el.removeEventListener('keydown', onKeyDownYield);
-      el.removeEventListener('load', scheduleMeasure, true);
-      mo?.disconnect();
-      ro?.disconnect();
-      window.removeEventListener('resize', scheduleMeasure);
+      el.removeEventListener('load', measure, true);
       stopLoop();
     };
   }, [scrollContainerRef, docKey, hidden, measure, stopAutoScroll, stopLoop]);
@@ -651,12 +660,8 @@ export function ScrollAssist({
     const onWindowKeyDown = (ev: KeyboardEvent) => {
       if (hidden) return;
       if (ev.key === 'Escape') {
-        if (editingSpeedRef.current) {
-          cancelSpeedEdit();
-          return;
-        }
-        if (editingStepRef.current) {
-          cancelStepEdit();
+        if (activeEditFieldRef.current) {
+          cancelNumericEdit();
           return;
         }
         if (runningRef.current) {
@@ -680,7 +685,7 @@ export function ScrollAssist({
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  }, [hidden, isOverflowing, panelOpen, renderPanel, setPanelOpen, cancelSpeedEdit, cancelStepEdit, stopAutoScroll, toggleAutoScroll]);
+  }, [hidden, isOverflowing, panelOpen, renderPanel, setPanelOpen, cancelNumericEdit, stopAutoScroll, toggleAutoScroll]);
 
   // Parse headings lazily only when the expanded panel is open.
   const headings = useMemo(() => {
@@ -721,61 +726,23 @@ export function ScrollAssist({
           </div>
 
           <div className="qe-sa-block">
-            <div className="qe-sa-row">
-              <span className="qe-sa-label">滚动速度</span>
-              <span className="qe-sa-val">
-                <span className="qe-sa-val-slot">
-                  <span
-                    className={`qe-sa-val-display${editingSpeed ? ' is-hidden' : ''}`}
-                    title="双击手动输入速度（10–240）"
-                    onDoubleClick={beginEditSpeed}
-                  >
-                    {speed}
-                  </span>
-                  {editingSpeed && (
-                    <input
-                      ref={focusAndSelectInput}
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={3}
-                      className="qe-sa-val-input"
-                      aria-label="自定义滚动速度数值（10–240）"
-                      value={speedDraft}
-                      onChange={(e) => {
-                        setSpeedDraft(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          commitSpeedEdit();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          cancelSpeedEdit();
-                        }
-                      }}
-                      onBlur={commitSpeedEdit}
-                    />
-                  )}
-                </span>
-                <span className="qe-sa-val-unit">px/s</span>
-              </span>
-            </div>
-            <div className="qe-sa-presets" role="group" aria-label="滚动速度预设">
-              {SPEED_PRESETS.map((p) => (
-                <button
-                  key={p.value}
-                  type="button"
-                  className={`qe-sa-chip${speed === p.value ? ' is-active' : ''}`}
-                  aria-pressed={speed === p.value}
-                  onClick={() => updateSpeed(p.value)}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            <ScrollMetricHeaderAndPresets
+              isEditing={activeEditField === 'speed'}
+              label="滚动速度"
+              value={speed}
+              unit="px/s"
+              dblClickTitle="双击手动输入速度（10–240）"
+              inputAria="自定义滚动速度数值（10–240）"
+              presetsAria="滚动速度预设"
+              presets={SPEED_PRESETS}
+              draft={numericDraft}
+              inputRef={focusAndSelectInput}
+              onBeginEdit={() => beginNumericEdit('speed')}
+              onDraftChange={setNumericDraft}
+              onCommitEdit={() => commitNumericEdit('speed')}
+              onCancelEdit={cancelNumericEdit}
+              onPickPreset={updateSpeed}
+            />
             <input
               type="range"
               className="qe-sa-range"
@@ -789,61 +756,23 @@ export function ScrollAssist({
           </div>
 
           <div className="qe-sa-block">
-            <div className="qe-sa-row">
-              <span className="qe-sa-label">按屏浏览</span>
-              <span className="qe-sa-val">
-                <span className="qe-sa-val-slot">
-                  <span
-                    className={`qe-sa-val-display${editingStep ? ' is-hidden' : ''}`}
-                    title="双击手动输入步进百分比（25–100）"
-                    onDoubleClick={beginEditStep}
-                  >
-                    {stepPct}
-                  </span>
-                  {editingStep && (
-                    <input
-                      ref={focusAndSelectInput}
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={3}
-                      className="qe-sa-val-input"
-                      aria-label="自定义按屏步进百分比（25–100）"
-                      value={stepDraft}
-                      onChange={(e) => {
-                        setStepDraft(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          commitStepEdit();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          cancelStepEdit();
-                        }
-                      }}
-                      onBlur={commitStepEdit}
-                    />
-                  )}
-                </span>
-                <span className="qe-sa-val-unit">% 屏高</span>
-              </span>
-            </div>
-            <div className="qe-sa-presets" role="group" aria-label="按屏步进预设">
-              {STEP_PRESETS.map((p) => (
-                <button
-                  key={p.value}
-                  type="button"
-                  className={`qe-sa-chip${stepPct === p.value ? ' is-active' : ''}`}
-                  aria-pressed={stepPct === p.value}
-                  onClick={() => updateStepPct(p.value)}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            <ScrollMetricHeaderAndPresets
+              isEditing={activeEditField === 'step'}
+              label="按屏浏览"
+              value={stepPct}
+              unit="% 屏高"
+              dblClickTitle="双击手动输入步进百分比（25–100）"
+              inputAria="自定义按屏步进百分比（25–100）"
+              presetsAria="按屏步进预设"
+              presets={STEP_PRESETS}
+              draft={numericDraft}
+              inputRef={focusAndSelectInput}
+              onBeginEdit={() => beginNumericEdit('step')}
+              onDraftChange={setNumericDraft}
+              onCommitEdit={() => commitNumericEdit('step')}
+              onCancelEdit={cancelNumericEdit}
+              onPickPreset={updateStepPct}
+            />
             <div className="qe-sa-page-row">
               <button
                 type="button"

@@ -44,6 +44,57 @@ const MAX_TICKS = 40;
 const MIN_THUMB_PX = 24;
 const MAX_THUMB_PX = 72;
 
+export function observeScrollContainerGeometry(
+  el: HTMLElement,
+  measure: () => void,
+  onLayoutMutation?: () => void,
+): () => void {
+  let rafId: number | null = null;
+  const scheduleMeasure = () => {
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      measure();
+    });
+  };
+  measure();
+  el.addEventListener('scroll', scheduleMeasure, { passive: true });
+  el.addEventListener('qipao:scroll-sync', measure);
+  let ro: ResizeObserver | null = null;
+  let observedChild: Element | null = el.firstElementChild;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => {
+      scheduleMeasure();
+      onLayoutMutation?.();
+    });
+    ro.observe(el);
+    if (observedChild) ro.observe(observedChild);
+  }
+  let mo: MutationObserver | null = null;
+  if (typeof MutationObserver !== 'undefined') {
+    mo = new MutationObserver(() => {
+      const nextChild = el.firstElementChild;
+      if (ro && nextChild !== observedChild) {
+        if (observedChild) ro.unobserve(observedChild);
+        observedChild = nextChild;
+        if (observedChild) ro.observe(observedChild);
+      }
+      scheduleMeasure();
+      onLayoutMutation?.();
+    });
+    mo.observe(el, { childList: true });
+  }
+  window.addEventListener('resize', scheduleMeasure, { passive: true });
+  return () => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    el.removeEventListener('scroll', scheduleMeasure);
+    el.removeEventListener('qipao:scroll-sync', measure);
+    mo?.disconnect();
+    ro?.disconnect();
+    window.removeEventListener('resize', scheduleMeasure);
+  };
+}
+
 /**
  * Fixed-height (~300px) proportional vertical scrubber rail mapped across the entire document.
  * Renders subtle heading notch ticks, shows a frosted preview HUD on hover/drag,
@@ -153,18 +204,7 @@ export function ScrollRail({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    let rafId: number | null = null;
     let tickTimer: number | null = null;
-    const scheduleMeasure = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        measure();
-      });
-    };
-    const onSyncScroll = () => {
-      measure();
-    };
     const scheduleTicks = () => {
       if (!showPreview) return;
       if (tickTimer !== null) window.clearTimeout(tickTimer);
@@ -173,44 +213,11 @@ export function ScrollRail({
         measureTicks();
       }, 120);
     };
-
-    measure();
     scheduleTicks();
-    el.addEventListener('scroll', scheduleMeasure, { passive: true });
-    el.addEventListener('qipao:scroll-sync', onSyncScroll);
-    let ro: ResizeObserver | null = null;
-    let observedChild: Element | null = el.firstElementChild;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        scheduleMeasure();
-        scheduleTicks();
-      });
-      ro.observe(el);
-      if (observedChild) ro.observe(observedChild);
-    }
-    let mo: MutationObserver | null = null;
-    if (typeof MutationObserver !== 'undefined') {
-      mo = new MutationObserver(() => {
-        const nextChild = el.firstElementChild;
-        if (ro && nextChild !== observedChild) {
-          if (observedChild) ro.unobserve(observedChild);
-          observedChild = nextChild;
-          if (observedChild) ro.observe(observedChild);
-        }
-        scheduleMeasure();
-        scheduleTicks();
-      });
-      mo.observe(el, { childList: true });
-    }
-    window.addEventListener('resize', scheduleMeasure, { passive: true });
+    const detach = observeScrollContainerGeometry(el, measure, scheduleTicks);
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
       if (tickTimer !== null) window.clearTimeout(tickTimer);
-      el.removeEventListener('scroll', scheduleMeasure);
-      el.removeEventListener('qipao:scroll-sync', onSyncScroll);
-      mo?.disconnect();
-      ro?.disconnect();
-      window.removeEventListener('resize', scheduleMeasure);
+      detach();
     };
   }, [scrollContainerRef, docKey, hidden, measure, measureTicks, showPreview]);
 
