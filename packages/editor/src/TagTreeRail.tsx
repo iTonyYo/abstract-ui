@@ -66,13 +66,7 @@ function collectSubtreePaths(node: TaxonomyTrieNode): string[] {
   return out;
 }
 
-function isExpandableSysPath(path: string): boolean {
-  return (
-    path === EDITOR_SYS_TRIE_PATHS.SHARED || path === EDITOR_SYS_TRIE_PATHS.MY_SHARES
-  );
-}
-
-function isAutoHideSysPath(path: string): boolean {
+function isMountSysPath(path: string): boolean {
   return (
     path === EDITOR_SYS_TRIE_PATHS.SHARED || path === EDITOR_SYS_TRIE_PATHS.MY_SHARES
   );
@@ -344,7 +338,7 @@ export function TagTreeRail({
         const node = trie.navigate(item.path.split('/'));
         if (!node) return [];
         const isEmpty = node.resourceCounts.size === 0 && node.children.size === 0;
-        if (isAutoHideSysPath(item.path) && isEmpty) return [];
+        if (isMountSysPath(item.path) && isEmpty) return [];
         if (mode === 'unified' && isEmpty && selectedTriePath !== item.path) return [];
         return [{ ...item, node }];
       }),
@@ -455,7 +449,7 @@ export function TagTreeRail({
     overrideLabel?: string,
     isSystem = false,
   ) => {
-    const children = isSystem && !isExpandableSysPath(node.path) ? [] : getSortedChildren(node);
+    const children = isSystem && !isMountSysPath(node.path) ? [] : getSortedChildren(node);
     const hasChildren = children.length > 0;
     const isOpen = effectiveExpanded.has(node.path);
     const isSelected = selectedTriePath === node.path;
@@ -605,43 +599,28 @@ export function TagTreeRail({
         </div>
 
       <div className="qe-tree-scroll" role="tree" aria-label={labels.treeAria} onKeyDown={handleTreeKeyDown}>
-        {mode === 'unified' ? (
+        {mode !== 'unified' && <div className="qe-tree-section">{labels.systemSection}</div>}
+        {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
+        {mode !== 'unified' && (
           <>
-            {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
-            {userTagChildren.map((node) => renderNode(node, 0))}
-            {visibleSysItems.length === 0 && userTagChildren.length === 0 && (
-              <div className="qe-tree-empty">
-                {loading ? (
-                  <span>{labels.loading}</span>
-                ) : (
-                  <>
-                    <span>{labels.emptyTags}</span>
-                    <span>{labels.emptyTagsHint}</span>
-                  </>
-                )}
-              </div>
-            )}
-          </>
-        ) : (
-          <>
-            <div className="qe-tree-section">{labels.systemSection}</div>
-            {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
             <div className="qe-tree-sep" aria-hidden="true" />
             <div className="qe-tree-section">{labels.tagsSection}</div>
-            {userTagChildren.map((node) => renderNode(node, 0))}
-            {userTagChildren.length === 0 && (
-              <div className="qe-tree-empty">
-                {loading ? (
-                  <span>{labels.loading}</span>
-                ) : (
-                  <>
-                    <span>{labels.emptyTags}</span>
-                    <span>{labels.emptyTagsHint}</span>
-                  </>
-                )}
-              </div>
-            )}
           </>
+        )}
+        {userTagChildren.map((node) => renderNode(node, 0))}
+        {(mode === 'unified'
+          ? visibleSysItems.length === 0 && userTagChildren.length === 0
+          : userTagChildren.length === 0) && (
+          <div className="qe-tree-empty">
+            {loading ? (
+              <span>{labels.loading}</span>
+            ) : (
+              <>
+                <span>{labels.emptyTags}</span>
+                <span>{labels.emptyTagsHint}</span>
+              </>
+            )}
+          </div>
         )}
       </div>
 
