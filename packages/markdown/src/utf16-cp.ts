@@ -12,23 +12,6 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
-/** Count Unicode code points in `text`. */
-export function codePointLength(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (
-      isHighSurrogate(code) &&
-      i + 1 < text.length &&
-      isLowSurrogate(text.charCodeAt(i + 1))
-    ) {
-      i += 1;
-    }
-    count += 1;
-  }
-  return count;
-}
-
 /** Convert a UTF-16 index into a Unicode code-point index (clamped safely). */
 export function utf16OffsetToCp(text: string, utf16Offset: number): number {
   const limit = Math.max(0, Math.min(utf16Offset, text.length));

@@ -347,7 +347,7 @@ export function inspectActiveQuoteLinePrefix(
 /**
  * Detect the list marker prefix (`* `, `- `, `+ `, `1. `, `- [ ] `, `- [x] `) at a line start.
  */
-export function inspectActiveListLinePrefix(
+function inspectActiveListLinePrefix(
   raw: string,
   lineStart = 0,
 ): { prefixLen: number; kind: 'bullet' | 'ordered' | 'todo'; checked?: boolean } | null {
@@ -1988,9 +1988,10 @@ function nextCharOffset(str: string, pos: number): number {
   return next;
 }
 
-function findAtomicTokenEndingAt(
+function findAtomicTokenAt(
   raw: string,
   pos: number,
+  edge: 'start' | 'end',
 ): { start: number; end: number } | null {
   const lineStart = pos > 0 ? raw.lastIndexOf('\n', pos - 1) + 1 : 0;
   const nl = raw.indexOf('\n', lineStart);
@@ -2001,32 +2002,7 @@ function findAtomicTokenEndingAt(
     for (const n of list) {
       if (
         (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment') &&
-        n.end === pos
-      ) {
-        hit = { start: n.start, end: n.end };
-        return;
-      }
-      if ('children' in n) walk(n.children);
-    }
-  };
-  walk(tokens);
-  return hit;
-}
-
-function findAtomicTokenStartingAt(
-  raw: string,
-  pos: number,
-): { start: number; end: number } | null {
-  const lineStart = pos > 0 ? raw.lastIndexOf('\n', pos - 1) + 1 : 0;
-  const nl = raw.indexOf('\n', lineStart);
-  const lineEnd = nl < 0 ? raw.length : nl;
-  const tokens = parseInlineLiveTokens(raw, 0, { rangeStart: lineStart, rangeEnd: lineEnd });
-  let hit: { start: number; end: number } | null = null;
-  const walk = (list: LiveInlineNode[]) => {
-    for (const n of list) {
-      if (
-        (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment') &&
-        n.start === pos
+        (edge === 'end' ? n.end === pos : n.start === pos)
       ) {
         hit = { start: n.start, end: n.end };
         return;
@@ -2106,7 +2082,7 @@ export function applyLiveBackspace(
     }
   }
   if (!revealMarkSyntax) {
-    const atomic = findAtomicTokenEndingAt(raw, s);
+    const atomic = findAtomicTokenAt(raw, s, 'end');
     if (atomic) {
       return {
         raw: raw.slice(0, atomic.start) + raw.slice(atomic.end),
@@ -2147,7 +2123,7 @@ export function applyLiveDeleteForward(
   }
   if (s >= raw.length) return { raw, selStart: raw.length, selEnd: raw.length };
   if (!revealMarkSyntax) {
-    const atomic = findAtomicTokenStartingAt(raw, s);
+    const atomic = findAtomicTokenAt(raw, s, 'start');
     if (atomic) {
       return {
         raw: raw.slice(0, atomic.start) + raw.slice(atomic.end),
@@ -2194,36 +2170,60 @@ function stepWordBoundary(
   return cursor;
 }
 
-export function applyLiveDeleteWordBackward(
+function prepareBackwardBlockDelete(
   raw: string,
   selStart: number,
   selEnd: number,
-  options?: { revealMarkSyntax?: boolean },
-): LiveSelectionState {
-  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
+  revealMarkSyntax: boolean,
+):
+  | { early: LiveSelectionState }
+  | {
+      s: number;
+      minClamp: number;
+      rawLineStart: number;
+      heading: { prefixLen: number } | null;
+      quoteLine: { prefixLen: number } | null;
+    } {
   const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
   const minClamp = fence ? fence.bodyStart : 0;
   const maxClamp = fence ? fence.bodyEnd : raw.length;
   const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
   const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
   if (s < e) {
-    return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
+    return { early: { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s } };
   }
-  if (s <= minClamp) return { raw, selStart: minClamp, selEnd: minClamp };
+  if (s <= minClamp) {
+    return { early: { raw, selStart: minClamp, selEnd: minClamp } };
+  }
   const heading = inspectActiveHeadingPrefix(raw);
   if (heading && s === heading.prefixLen) {
-    return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
+    return { early: { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 } };
   }
-  const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
   const rawLineStart = Math.max(minClamp, raw.lastIndexOf('\n', s - 1) + 1);
-  const quoteLine = isQuoteBlock ? inspectActiveQuoteLinePrefix(raw, rawLineStart) : null;
+  const quoteLine = inspectActiveQuoteLinePrefix(raw, 0)
+    ? inspectActiveQuoteLinePrefix(raw, rawLineStart)
+    : null;
   if (quoteLine && s === rawLineStart + quoteLine.prefixLen) {
     return {
-      raw: raw.slice(0, rawLineStart) + raw.slice(s),
-      selStart: rawLineStart,
-      selEnd: rawLineStart,
+      early: {
+        raw: raw.slice(0, rawLineStart) + raw.slice(s),
+        selStart: rawLineStart,
+        selEnd: rawLineStart,
+      },
     };
   }
+  return { s, minClamp, rawLineStart, heading, quoteLine };
+}
+
+export function applyLiveDeleteWordBackward(
+  raw: string,
+  selStart: number,
+  selEnd: number,
+  options?: { revealMarkSyntax?: boolean },
+): LiveSelectionState {
+  const prep = prepareBackwardBlockDelete(raw, selStart, selEnd, options?.revealMarkSyntax ?? true);
+  if ('early' in prep) return prep.early;
+  const { s, minClamp, rawLineStart, heading, quoteLine } = prep;
   const minBound =
     heading && s > heading.prefixLen
       ? heading.prefixLen
@@ -2231,20 +2231,12 @@ export function applyLiveDeleteWordBackward(
         ? rawLineStart + quoteLine.prefixLen
         : minClamp;
   if (s > minBound && raw[s - 1] === '\n') {
-    return {
-      raw: raw.slice(0, s - 1) + raw.slice(s),
-      selStart: s - 1,
-      selEnd: s - 1,
-    };
+    return { raw: raw.slice(0, s - 1) + raw.slice(s), selStart: s - 1, selEnd: s - 1 };
   }
   const lineStart = Math.max(minBound, rawLineStart);
   if (s <= lineStart) return { raw, selStart: s, selEnd: s };
   const cursor = stepWordBoundary(raw, s, lineStart, -1);
-  return {
-    raw: raw.slice(0, cursor) + raw.slice(s),
-    selStart: cursor,
-    selEnd: cursor,
-  };
+  return { raw: raw.slice(0, cursor) + raw.slice(s), selStart: cursor, selEnd: cursor };
 }
 
 export function applyLiveDeleteLineBackward(
@@ -2253,48 +2245,23 @@ export function applyLiveDeleteLineBackward(
   selEnd: number,
   options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
-  const revealMarkSyntax = options?.revealMarkSyntax ?? true;
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
-  const minClamp = fence ? fence.bodyStart : 0;
-  const maxClamp = fence ? fence.bodyEnd : raw.length;
-  const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
-  const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
-  if (s < e) {
-    return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
-  }
-  if (s <= minClamp) return { raw, selStart: minClamp, selEnd: minClamp };
-  const heading = inspectActiveHeadingPrefix(raw);
-  if (heading && s === heading.prefixLen) {
-    return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
-  }
-  const rawLineStart = Math.max(minClamp, raw.lastIndexOf('\n', s - 1) + 1);
-  const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
-  const quoteLine = isQuoteBlock ? inspectActiveQuoteLinePrefix(raw, rawLineStart) : null;
-  if (quoteLine && s === rawLineStart + quoteLine.prefixLen) {
-    return {
-      raw: raw.slice(0, rawLineStart) + raw.slice(s),
-      selStart: rawLineStart,
-      selEnd: rawLineStart,
-    };
-  }
-  const minTarget =
-    heading && rawLineStart === 0 && s > heading.prefixLen
+  const prep = prepareBackwardBlockDelete(raw, selStart, selEnd, options?.revealMarkSyntax ?? true);
+  if ('early' in prep) return prep.early;
+  const { s, rawLineStart, heading, quoteLine } = prep;
+  const target =
+    s >
+    (heading && rawLineStart === 0 && s > heading.prefixLen
       ? heading.prefixLen
       : quoteLine && s > rawLineStart + quoteLine.prefixLen
         ? rawLineStart + quoteLine.prefixLen
-        : rawLineStart;
-  if (s > minTarget) {
-    return {
-      raw: raw.slice(0, minTarget) + raw.slice(s),
-      selStart: minTarget,
-      selEnd: minTarget,
-    };
-  }
-  return {
-    raw: raw.slice(0, s - 1) + raw.slice(s),
-    selStart: s - 1,
-    selEnd: s - 1,
-  };
+        : rawLineStart)
+      ? heading && rawLineStart === 0 && s > heading.prefixLen
+        ? heading.prefixLen
+        : quoteLine && s > rawLineStart + quoteLine.prefixLen
+          ? rawLineStart + quoteLine.prefixLen
+          : rawLineStart
+      : s - 1;
+  return { raw: raw.slice(0, target) + raw.slice(s), selStart: target, selEnd: target };
 }
 
 export function applyLiveDeleteWordForward(
@@ -2453,7 +2420,6 @@ export function stepRawHorizontalArrow(
       return { handled: true, selStart: collapsed, selEnd: collapsed };
     }
     const focus = shift ? (anchorPos !== undefined && anchorPos === s ? e : s) : s;
-    const anchor = shift ? (anchorPos ?? s) : s;
     if ((delta < 0 && focus <= fence.bodyStart) || (delta > 0 && focus >= fence.bodyEnd)) {
       return { handled: true, selStart: s, selEnd: e };
     }
@@ -2468,72 +2434,37 @@ export function stepRawHorizontalArrow(
   }
   const focus = shift ? (anchorPos !== undefined && anchorPos === s ? e : s) : s;
   const anchor = shift ? (anchorPos ?? s) : s;
+  const selectTo = (target: number) =>
+    shift
+      ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
+      : { handled: true, selStart: target, selEnd: target };
+
   const heading = inspectActiveHeadingPrefix(raw);
   if (!revealMarkSyntax && heading) {
-    if (delta < 0 && focus <= heading.prefixLen) {
-      return shift
-        ? { handled: true, selStart: Math.min(anchor, heading.prefixLen), selEnd: Math.max(anchor, heading.prefixLen) }
-        : { handled: true, selStart: heading.prefixLen, selEnd: heading.prefixLen };
-    }
-    if (delta > 0 && focus < heading.prefixLen) {
-      return shift
-        ? { handled: true, selStart: Math.min(anchor, heading.prefixLen), selEnd: Math.max(anchor, heading.prefixLen) }
-        : { handled: true, selStart: heading.prefixLen, selEnd: heading.prefixLen };
+    if ((delta < 0 && focus <= heading.prefixLen) || (delta > 0 && focus < heading.prefixLen)) {
+      return selectTo(heading.prefixLen);
     }
   }
-  const isQuoteBlock = Boolean(inspectActiveQuoteLinePrefix(raw, 0));
-  if (isQuoteBlock) {
+  const inspectGuardedPrefix = inspectActiveQuoteLinePrefix(raw, 0)
+    ? (pos: number) => inspectActiveQuoteLinePrefix(raw, pos)
+    : !revealMarkSyntax && inspectActiveListLinePrefix(raw, 0)
+      ? (pos: number) => inspectActiveListLinePrefix(raw, pos)
+      : null;
+  if (inspectGuardedPrefix) {
     const lineStart = focus > 0 ? raw.lastIndexOf('\n', focus - 1) + 1 : 0;
-    const quoteLine = inspectActiveQuoteLinePrefix(raw, lineStart);
-    if (quoteLine) {
-      const bodyStart = lineStart + quoteLine.prefixLen;
+    const linePrefix = inspectGuardedPrefix(lineStart);
+    if (linePrefix) {
+      const bodyStart = lineStart + linePrefix.prefixLen;
       if (delta < 0 && focus <= bodyStart) {
-        const target = lineStart > 0 ? lineStart - 1 : bodyStart;
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
-          : { handled: true, selStart: target, selEnd: target };
+        return selectTo(lineStart > 0 ? lineStart - 1 : bodyStart);
       }
       if (delta > 0 && focus < bodyStart) {
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, bodyStart), selEnd: Math.max(anchor, bodyStart) }
-          : { handled: true, selStart: bodyStart, selEnd: bodyStart };
+        return selectTo(bodyStart);
       }
     }
     if (delta > 0 && raw[focus] === '\n') {
-      const nextQuote = inspectActiveQuoteLinePrefix(raw, focus + 1);
-      if (nextQuote) {
-        const target = focus + 1 + nextQuote.prefixLen;
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
-          : { handled: true, selStart: target, selEnd: target };
-      }
-    }
-  }
-  if (!revealMarkSyntax && inspectActiveListLinePrefix(raw, 0)) {
-    const lineStart = focus > 0 ? raw.lastIndexOf('\n', focus - 1) + 1 : 0;
-    const listLine = inspectActiveListLinePrefix(raw, lineStart);
-    if (listLine) {
-      const bodyStart = lineStart + listLine.prefixLen;
-      if (delta < 0 && focus <= bodyStart) {
-        const target = lineStart > 0 ? lineStart - 1 : bodyStart;
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
-          : { handled: true, selStart: target, selEnd: target };
-      }
-      if (delta > 0 && focus < bodyStart) {
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, bodyStart), selEnd: Math.max(anchor, bodyStart) }
-          : { handled: true, selStart: bodyStart, selEnd: bodyStart };
-      }
-    }
-    if (delta > 0 && raw[focus] === '\n') {
-      const nextList = inspectActiveListLinePrefix(raw, focus + 1);
-      if (nextList) {
-        const target = focus + 1 + nextList.prefixLen;
-        return shift
-          ? { handled: true, selStart: Math.min(anchor, target), selEnd: Math.max(anchor, target) }
-          : { handled: true, selStart: target, selEnd: target };
-      }
+      const nextPrefix = inspectGuardedPrefix(focus + 1);
+      if (nextPrefix) return selectTo(focus + 1 + nextPrefix.prefixLen);
     }
   }
 
@@ -2545,74 +2476,38 @@ export function stepRawHorizontalArrow(
     }
     let pos = focus;
     let moved = false;
-    if (delta > 0) {
-      // Skip any hidden delimiter span starting right at focus before/after stepping 1 visible char!
+    const skipHidden = (inclusiveEdge: boolean) => {
       let progressed = true;
       while (progressed) {
         progressed = false;
         for (const sp of hiddenSpans) {
-          if (pos >= sp.start && pos < sp.end) {
-            pos = sp.end;
+          const hit =
+            delta > 0
+              ? (inclusiveEdge ? pos >= sp.start : pos > sp.start) && pos < sp.end
+              : pos > sp.start && (inclusiveEdge ? pos <= sp.end : pos < sp.end);
+          if (hit) {
+            pos = delta > 0 ? sp.end : sp.start;
             moved = true;
             progressed = true;
           }
         }
       }
-      if (!moved) {
-        pos = nextCharOffset(raw, pos);
-      }
-      let after = true;
-      while (after) {
-        after = false;
-        for (const sp of hiddenSpans) {
-          if (pos > sp.start && pos < sp.end) {
-            pos = sp.end;
-            moved = true;
-            after = true;
-          }
-        }
-      }
-    } else {
-      let progressed = true;
-      while (progressed) {
-        progressed = false;
-        for (const sp of hiddenSpans) {
-          if (pos > sp.start && pos <= sp.end) {
-            pos = sp.start;
-            moved = true;
-            progressed = true;
-          }
-        }
-      }
-      if (!moved) {
-        pos = prevCharOffset(raw, pos);
-      }
-      let after = true;
-      while (after) {
-        after = false;
-        for (const sp of hiddenSpans) {
-          if (pos > sp.start && pos < sp.end) {
-            pos = sp.start;
-            moved = true;
-            after = true;
-          }
-        }
-      }
+    };
+    skipHidden(true);
+    if (!moved) {
+      pos = delta > 0 ? nextCharOffset(raw, pos) : prevCharOffset(raw, pos);
     }
+    skipHidden(false);
     const touchesHidden = hiddenSpans.some(
       (sp) =>
-        focus === sp.start ||
-        focus === sp.end ||
-        (focus > sp.start && focus < sp.end) ||
+        (focus >= sp.start && focus <= sp.end) ||
         pos === sp.start ||
         pos === sp.end,
     );
     if (!moved && !touchesHidden) {
       return { handled: false, selStart: s, selEnd: e };
     }
-    return shift
-      ? { handled: true, selStart: Math.min(anchor, pos), selEnd: Math.max(anchor, pos) }
-      : { handled: true, selStart: pos, selEnd: pos };
+    return selectTo(pos);
   }
 
   const folded = collectFoldedIntervals(tokens, s, e);
@@ -2634,14 +2529,7 @@ export function stepRawHorizontalArrow(
   if (!touchesFolded && !touchesRevealedBoundary && !touchesHeadingPrefix) {
     return { handled: false, selStart: s, selEnd: e };
   }
-  if (shift) {
-    return {
-      handled: true,
-      selStart: Math.min(anchor, stepTarget),
-      selEnd: Math.max(anchor, stepTarget),
-    };
-  }
-  return { handled: true, selStart: stepTarget, selEnd: stepTarget };
+  return selectTo(stepTarget);
 }
 
 export type LiveUndoKind = 'typing' | 'boundary';

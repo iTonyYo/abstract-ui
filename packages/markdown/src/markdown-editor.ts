@@ -338,39 +338,38 @@ export function toggleQuote(state: MarkdownEditState): MarkdownEditState {
   });
 }
 
-export function toggleBulletList(state: MarkdownEditState): MarkdownEditState {
+function toggleUnorderedListKind(
+  state: MarkdownEditState,
+  marker: string,
+  matchesLine: (line: string) => boolean,
+): MarkdownEditState {
   return applyLineTransform(state, (lines) => {
-    const isSingleEmpty = lines.length === 1 && lines[0]!.trim().length === 0;
-    if (isSingleEmpty) return [`${lines[0]!}- `];
+    if (lines.length === 1 && lines[0]!.trim().length === 0) {
+      return [`${lines[0]!}${marker}`];
+    }
     const nonEmpty = lines.filter((l) => l.trim().length > 0);
-    const allBullet =
-      nonEmpty.length > 0 &&
-      nonEmpty.every((l) => /^\s*[-*+]\s+/.test(l) && !TODO_RE.test(l));
+    const allMatched = nonEmpty.length > 0 && nonEmpty.every(matchesLine);
     return lines.map((line) => {
       if (line.trim().length === 0) return line;
       const stripped = line.replace(LIST_RE, '$1');
-      return allBullet
+      return allMatched
         ? stripped
-        : `${stripped.match(/^\s*/)?.[0] ?? ''}- ${stripped.trimStart()}`;
+        : `${stripped.match(/^\s*/)?.[0] ?? ''}${marker}${stripped.trimStart()}`;
     });
   });
 }
 
+export function toggleBulletList(state: MarkdownEditState): MarkdownEditState {
+  return toggleUnorderedListKind(
+    state,
+    '- ',
+    (l) => /^\s*[-*+]\s+/.test(l) && !TODO_RE.test(l),
+  );
+}
+
 /** Bear 2 Todo checklist toggle (`- [ ] `, ⌘T). */
 export function toggleTodoList(state: MarkdownEditState): MarkdownEditState {
-  return applyLineTransform(state, (lines) => {
-    const isSingleEmpty = lines.length === 1 && lines[0]!.trim().length === 0;
-    if (isSingleEmpty) return [`${lines[0]!}- [ ] `];
-    const nonEmpty = lines.filter((l) => l.trim().length > 0);
-    const allTodo = nonEmpty.length > 0 && nonEmpty.every((l) => TODO_RE.test(l));
-    return lines.map((line) => {
-      if (line.trim().length === 0) return line;
-      const stripped = line.replace(LIST_RE, '$1');
-      return allTodo
-        ? stripped
-        : `${stripped.match(/^\s*/)?.[0] ?? ''}- [ ] ${stripped.trimStart()}`;
-    });
-  });
+  return toggleUnorderedListKind(state, '- [ ] ', (l) => TODO_RE.test(l));
 }
 
 export function toggleOrderedList(state: MarkdownEditState): MarkdownEditState {
@@ -542,11 +541,10 @@ export function insertUploadPlaceholder(
   );
 }
 
-export function resolveUploadPlaceholder(
+function replaceUploadPlaceholder(
   state: MarkdownEditState,
   markerId: string,
-  url: string,
-  alt: string,
+  replacement: string,
 ): MarkdownEditState {
   const needle = `(${UPLOAD_MARKER_PREFIX}${markerId})`;
   const idx = state.value.indexOf(needle);
@@ -554,8 +552,6 @@ export function resolveUploadPlaceholder(
   const start = state.value.lastIndexOf('![', idx);
   if (start < 0) return state;
   const end = idx + needle.length;
-  const safeAlt = alt.replace(/[\]\n]/g, ' ').trim() || 'image';
-  const replacement = `![${safeAlt}](${url})`;
   const nextValue =
     state.value.slice(0, start) + replacement + state.value.slice(end);
   const delta = replacement.length - (end - start);
@@ -572,23 +568,19 @@ export function resolveUploadPlaceholder(
   };
 }
 
+export function resolveUploadPlaceholder(
+  state: MarkdownEditState,
+  markerId: string,
+  url: string,
+  alt: string,
+): MarkdownEditState {
+  const safeAlt = alt.replace(/[\]\n]/g, ' ').trim() || 'image';
+  return replaceUploadPlaceholder(state, markerId, `![${safeAlt}](${url})`);
+}
+
 export function cancelUploadPlaceholder(
   state: MarkdownEditState,
   markerId: string,
 ): MarkdownEditState {
-  const needle = `(${UPLOAD_MARKER_PREFIX}${markerId})`;
-  const idx = state.value.indexOf(needle);
-  if (idx < 0) return state;
-  const start = state.value.lastIndexOf('![', idx);
-  if (start < 0) return state;
-  const end = idx + needle.length;
-  const nextValue = state.value.slice(0, start) + state.value.slice(end);
-  const delta = -(end - start);
-  const adjust = (pos: number) =>
-    pos <= start ? pos : pos >= end ? pos + delta : start;
-  return {
-    value: nextValue,
-    selectionStart: adjust(state.selectionStart),
-    selectionEnd: adjust(state.selectionEnd),
-  };
+  return replaceUploadPlaceholder(state, markerId, '');
 }
