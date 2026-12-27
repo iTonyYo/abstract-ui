@@ -95,35 +95,20 @@ function renderCellInlineNodes(
       case 'code':
         return <code key={key}>{raw.slice(node.innerStart, node.innerEnd)}</code>;
       case 'strong':
-        return (
-          <strong key={key}>
-            {renderCellInlineNodes(raw, node.children, opts, key)}
-          </strong>
-        );
       case 'em':
-        return (
-          <em key={key}>
-            {renderCellInlineNodes(raw, node.children, opts, key)}
-          </em>
-        );
       case 'u':
-        return (
-          <u key={key}>
-            {renderCellInlineNodes(raw, node.children, opts, key)}
-          </u>
-        );
       case 'del':
+      case 'mark': {
+        const Tag = node.type;
         return (
-          <del key={key}>
+          <Tag
+            key={key}
+            {...(node.type === 'mark' ? { 'data-highlight-color': node.color } : {})}
+          >
             {renderCellInlineNodes(raw, node.children, opts, key)}
-          </del>
+          </Tag>
         );
-      case 'mark':
-        return (
-          <mark key={key} data-highlight-color={node.color}>
-            {renderCellInlineNodes(raw, node.children, opts, key)}
-          </mark>
-        );
+      }
       case 'hashtag':
         return (
           <span
@@ -185,6 +170,65 @@ function renderCellInlineNodes(
         return null;
     }
   });
+}
+
+function startWindowPointerDrag(
+  gripEl: HTMLElement,
+  pointerId: number,
+  onMove: (ev: PointerEvent) => void,
+  onEnd: () => void,
+): void {
+  window.getSelection()?.removeAllRanges();
+  const prevBodySelect = document.body.style.userSelect;
+  document.body.style.userSelect = 'none';
+  try {
+    gripEl.setPointerCapture(pointerId);
+  } catch {
+    // ignore synthetic events without active pointerId
+  }
+  const finish = () => {
+    document.body.style.userSelect = prevBodySelect;
+    window.getSelection()?.removeAllRanges();
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', finish);
+    window.removeEventListener('pointercancel', finish);
+    try {
+      if (gripEl.hasPointerCapture?.(pointerId)) {
+        gripEl.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    onEnd();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+}
+
+function resolveAxisDropSlot(
+  spans: ReadonlyArray<{ start: number; size: number }>,
+  clientPos: number,
+  tableStart: number,
+  fromIndex: number,
+): { targetIndex: number; indicatorPx: number } {
+  const count = spans.length;
+  let slot = count;
+  for (let i = 0; i < count; i += 1) {
+    const s = spans[i]!;
+    if (clientPos < s.start + s.size / 2) {
+      slot = i;
+      break;
+    }
+  }
+  const targetIndex = slot <= fromIndex ? slot : Math.min(count - 1, slot - 1);
+  const line =
+    slot === 0
+      ? spans[0]!.start - tableStart
+      : slot >= count
+        ? spans[count - 1]!.start + spans[count - 1]!.size - tableStart - 2
+        : spans[slot]!.start - tableStart - 1;
+  return { targetIndex, indicatorPx: Math.max(0, Math.round(line)) };
 }
 
 function AutoSizeCellInput({
@@ -358,55 +402,30 @@ export function TableBlockEditor({
     if (readOnly || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const handleEl = ev.currentTarget;
-    const pointerId = ev.pointerId;
-    window.getSelection()?.removeAllRanges();
-    const prevBodySelect = document.body.style.userSelect;
-    document.body.style.userSelect = 'none';
-    try {
-      handleEl.setPointerCapture(pointerId);
-    } catch {
-      // ignore synthetic events without active pointerId
-    }
-
     const startX = ev.clientX;
     const startWidths = snapshotRenderedColWidths();
     let latestWidths = [...startWidths];
     setResizingCol(ci);
     setLiveWidths(latestWidths);
 
-    const onMove = (moveEv: PointerEvent) => {
-      const delta = moveEv.clientX - startX;
-      const nextW = Math.max(
-        MIN_COL_WIDTH,
-        Math.min(MAX_COL_WIDTH, Math.round(startWidths[ci]! + delta)),
-      );
-      if (nextW === latestWidths[ci]) return;
-      latestWidths = latestWidths.map((w, idx) => (idx === ci ? nextW : w));
-      setLiveWidths(latestWidths);
-    };
-
-    const finish = () => {
-      document.body.style.userSelect = prevBodySelect;
-      window.getSelection()?.removeAllRanges();
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      try {
-        if (handleEl.hasPointerCapture?.(pointerId)) {
-          handleEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      setResizingCol(null);
-      setLiveWidths(null);
-      onChange(serializePipeTable(setTableColumnWidths(table, latestWidths)));
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    startWindowPointerDrag(
+      ev.currentTarget,
+      ev.pointerId,
+      (moveEv) => {
+        const nextW = Math.max(
+          MIN_COL_WIDTH,
+          Math.min(MAX_COL_WIDTH, Math.round(startWidths[ci]! + (moveEv.clientX - startX))),
+        );
+        if (nextW === latestWidths[ci]) return;
+        latestWidths = latestWidths.map((w, idx) => (idx === ci ? nextW : w));
+        setLiveWidths(latestWidths);
+      },
+      () => {
+        setResizingCol(null);
+        setLiveWidths(null);
+        onChange(serializePipeTable(setTableColumnWidths(table, latestWidths)));
+      },
+    );
   };
 
   const handleResizeDoubleClick = (ci: number, ev: React.MouseEvent<HTMLDivElement>) => {
@@ -425,184 +444,89 @@ export function TableBlockEditor({
     if (readOnly || colCount <= 1 || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const gripEl = ev.currentTarget;
-    const pointerId = ev.pointerId;
-    window.getSelection()?.removeAllRanges();
-    const prevBodySelect = document.body.style.userSelect;
-    document.body.style.userSelect = 'none';
-    try {
-      gripEl.setPointerCapture(pointerId);
-    } catch {
-      // ignore synthetic events
-    }
-
     const startX = ev.clientX;
     let started = false;
     let currentTargetCol = fromCol;
 
-    const resolveColDrop = (clientX: number) => {
-      const tbl = tableRef.current;
-      const sc = scrollRef.current;
-      if (!tbl || !sc) return;
-
-      // Smooth horizontal auto-scroll near edges when table overflows!
-      const scRect = sc.getBoundingClientRect();
-      if (sc.scrollWidth > sc.clientWidth) {
-        if (clientX < scRect.left + 36) {
-          sc.scrollLeft = Math.max(0, sc.scrollLeft - 14);
-        } else if (clientX > scRect.right - 36) {
-          sc.scrollLeft = Math.min(sc.scrollWidth - sc.clientWidth, sc.scrollLeft + 14);
+    startWindowPointerDrag(
+      ev.currentTarget,
+      ev.pointerId,
+      (moveEv) => {
+        if (!started && Math.abs(moveEv.clientX - startX) < 4) return;
+        started = true;
+        const tbl = tableRef.current;
+        const sc = scrollRef.current;
+        if (!tbl || !sc) return;
+        const scRect = sc.getBoundingClientRect();
+        if (sc.scrollWidth > sc.clientWidth) {
+          if (moveEv.clientX < scRect.left + 36) {
+            sc.scrollLeft = Math.max(0, sc.scrollLeft - 14);
+          } else if (moveEv.clientX > scRect.right - 36) {
+            sc.scrollLeft = Math.min(sc.scrollWidth - sc.clientWidth, sc.scrollLeft + 14);
+          }
         }
-      }
-
-      const ths = Array.from(tbl.querySelectorAll<HTMLTableCellElement>('thead th'));
-      if (ths.length !== colCount) return;
-      const tblRect = tbl.getBoundingClientRect();
-
-      let slot = colCount;
-      for (let i = 0; i < ths.length; i += 1) {
-        const r = ths[i]!.getBoundingClientRect();
-        if (clientX < r.left + r.width / 2) {
-          slot = i;
-          break;
+        const ths = Array.from(tbl.querySelectorAll<HTMLTableCellElement>('thead th'));
+        if (ths.length !== colCount) return;
+        const { targetIndex, indicatorPx } = resolveAxisDropSlot(
+          ths.map((th) => {
+            const r = th.getBoundingClientRect();
+            return { start: r.left, size: r.width };
+          }),
+          moveEv.clientX,
+          tbl.getBoundingClientRect().left,
+          fromCol,
+        );
+        currentTargetCol = targetIndex;
+        setColDrag({ fromCol, targetCol: targetIndex, indicatorX: indicatorPx });
+      },
+      () => {
+        setColDrag(null);
+        if (started && currentTargetCol !== fromCol) {
+          setEditingCell(null);
+          onChange(serializePipeTable(moveTableColumn(table, fromCol, currentTargetCol)));
         }
-      }
-      const targetIdx =
-        slot <= fromCol ? slot : Math.min(colCount - 1, slot - 1);
-      currentTargetCol = targetIdx;
-
-      let lineX = 0;
-      if (slot === 0) {
-        lineX = ths[0]!.getBoundingClientRect().left - tblRect.left;
-      } else if (slot >= ths.length) {
-        const lastRect = ths[ths.length - 1]!.getBoundingClientRect();
-        lineX = lastRect.right - tblRect.left - 2;
-      } else {
-        lineX = ths[slot]!.getBoundingClientRect().left - tblRect.left - 1;
-      }
-
-      setColDrag({
-        fromCol,
-        targetCol: targetIdx,
-        indicatorX: Math.max(0, Math.round(lineX)),
-      });
-    };
-
-    const onMove = (moveEv: PointerEvent) => {
-      if (!started && Math.abs(moveEv.clientX - startX) < 4) return;
-      started = true;
-      resolveColDrop(moveEv.clientX);
-    };
-
-    const finish = () => {
-      document.body.style.userSelect = prevBodySelect;
-      window.getSelection()?.removeAllRanges();
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      try {
-        if (gripEl.hasPointerCapture?.(pointerId)) {
-          gripEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      setColDrag(null);
-      if (started && currentTargetCol !== fromCol) {
-        setEditingCell(null);
-        onChange(serializePipeTable(moveTableColumn(table, fromCol, currentTargetCol)));
-      }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+      },
+    );
   };
 
   const handleRowGripPointerDown = (fromRow: number, ev: React.PointerEvent<HTMLButtonElement>) => {
     if (readOnly || rowCount <= 1 || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const gripEl = ev.currentTarget;
-    const pointerId = ev.pointerId;
-    window.getSelection()?.removeAllRanges();
-    const prevBodySelect = document.body.style.userSelect;
-    document.body.style.userSelect = 'none';
-    try {
-      gripEl.setPointerCapture(pointerId);
-    } catch {
-      // ignore synthetic events
-    }
-
     const startY = ev.clientY;
     let started = false;
     let currentTargetRow = fromRow;
 
-    const resolveRowDrop = (clientY: number) => {
-      const tbl = tableRef.current;
-      if (!tbl) return;
-      const trs = Array.from(tbl.querySelectorAll<HTMLTableRowElement>('tbody tr'));
-      if (trs.length !== rowCount) return;
-      const tblRect = tbl.getBoundingClientRect();
-
-      let slot = rowCount;
-      for (let i = 0; i < trs.length; i += 1) {
-        const r = trs[i]!.getBoundingClientRect();
-        if (clientY < r.top + r.height / 2) {
-          slot = i;
-          break;
+    startWindowPointerDrag(
+      ev.currentTarget,
+      ev.pointerId,
+      (moveEv) => {
+        if (!started && Math.abs(moveEv.clientY - startY) < 4) return;
+        started = true;
+        const tbl = tableRef.current;
+        if (!tbl) return;
+        const trs = Array.from(tbl.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+        if (trs.length !== rowCount) return;
+        const { targetIndex, indicatorPx } = resolveAxisDropSlot(
+          trs.map((tr) => {
+            const r = tr.getBoundingClientRect();
+            return { start: r.top, size: r.height };
+          }),
+          moveEv.clientY,
+          tbl.getBoundingClientRect().top,
+          fromRow,
+        );
+        currentTargetRow = targetIndex;
+        setRowDrag({ fromRow, targetRow: targetIndex, indicatorY: indicatorPx });
+      },
+      () => {
+        setRowDrag(null);
+        if (started && currentTargetRow !== fromRow) {
+          setEditingCell(null);
+          onChange(serializePipeTable(moveTableRow(table, fromRow, currentTargetRow)));
         }
-      }
-      const targetIdx =
-        slot <= fromRow ? slot : Math.min(rowCount - 1, slot - 1);
-      currentTargetRow = targetIdx;
-
-      let lineY = 0;
-      if (slot === 0) {
-        lineY = trs[0]!.getBoundingClientRect().top - tblRect.top;
-      } else if (slot >= trs.length) {
-        const lastRect = trs[trs.length - 1]!.getBoundingClientRect();
-        lineY = lastRect.bottom - tblRect.top - 2;
-      } else {
-        lineY = trs[slot]!.getBoundingClientRect().top - tblRect.top - 1;
-      }
-
-      setRowDrag({
-        fromRow,
-        targetRow: targetIdx,
-        indicatorY: Math.max(0, Math.round(lineY)),
-      });
-    };
-
-    const onMove = (moveEv: PointerEvent) => {
-      if (!started && Math.abs(moveEv.clientY - startY) < 4) return;
-      started = true;
-      resolveRowDrop(moveEv.clientY);
-    };
-
-    const finish = () => {
-      document.body.style.userSelect = prevBodySelect;
-      window.getSelection()?.removeAllRanges();
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      try {
-        if (gripEl.hasPointerCapture?.(pointerId)) {
-          gripEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      setRowDrag(null);
-      if (started && currentTargetRow !== fromRow) {
-        setEditingCell(null);
-        onChange(serializePipeTable(moveTableRow(table, fromRow, currentTargetRow)));
-      }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+      },
+    );
   };
 
   const navigateFromCell = (curRow: number, curCol: number, dRow: number, dCol: number) => {
