@@ -19,6 +19,7 @@ import {
   TAXONOMY_MAX_TAGS_PER_GUIDE,
   type TagPathError,
 } from './tag-paths.ts';
+import { extractRawLeadingH1Body } from './markdown-title.ts';
 
 export interface MarkdownTagToken {
   raw: string;
@@ -270,6 +271,55 @@ function findBearClosingHashEnd(md: string, openIdx: number): number {
   return -1;
 }
 
+interface FenceScanState {
+  inFence: boolean;
+  fenceChar: string;
+  fenceLen: number;
+}
+
+function advanceFencedLineIfAny(
+  md: string,
+  i: number,
+  state: FenceScanState,
+  skipIndentedCode: boolean,
+): number | null {
+  let j = i;
+  let spaces = 0;
+  while (j < md.length && md[j] === ' ' && spaces < 4) {
+    j += 1;
+    spaces += 1;
+  }
+  const fc = md[j];
+  if (spaces <= 3 && (fc === '`' || fc === '~')) {
+    const len = runLength(md, j, fc);
+    if (len >= 3) {
+      if (!state.inFence) {
+        state.inFence = true;
+        state.fenceChar = fc;
+        state.fenceLen = len;
+        const nl = md.indexOf('\n', j);
+        return nl === -1 ? md.length : nl + 1;
+      }
+      if (fc === state.fenceChar && len >= state.fenceLen) {
+        const nl = md.indexOf('\n', j + len);
+        if (md.slice(j + len, nl === -1 ? md.length : nl).trim() === '') {
+          state.inFence = false;
+          return nl === -1 ? md.length : nl + 1;
+        }
+      }
+    }
+  }
+  if (!state.inFence && skipIndentedCode && (md[i] === '\t' || spaces === 4)) {
+    const nl = md.indexOf('\n', i);
+    return nl === -1 ? md.length : nl + 1;
+  }
+  if (state.inFence) {
+    const nl = md.indexOf('\n', i);
+    return nl === -1 ? md.length : nl + 1;
+  }
+  return null;
+}
+
 /** Parse all inline Bear 2 `#tag` and `#multi word#` tokens from Markdown. */
 export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
   const md = markdown ?? '';
@@ -282,58 +332,18 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
 
   let i = 0;
   let atLineStart = true;
-  let inFence = false;
-  let fenceChar = '`';
-  let fenceLen = 3;
+  const fenceState: FenceScanState = { inFence: false, fenceChar: '`', fenceLen: 3 };
 
   while (i < md.length) {
     const c = md[i]!;
 
-    if (atLineStart) {
-      let j = i;
-      let spaces = 0;
-      while (j < md.length && md[j] === ' ' && spaces < 4) {
-        j += 1;
-        spaces += 1;
-      }
-      const fenceCandidate = md[j];
-      if (spaces <= 3 && (fenceCandidate === '`' || fenceCandidate === '~')) {
-        const len = runLength(md, j, fenceCandidate);
-        if (len >= 3) {
-          if (!inFence) {
-            inFence = true;
-            fenceChar = fenceCandidate;
-            fenceLen = len;
-            const nl = md.indexOf('\n', j);
-            i = nl === -1 ? md.length : nl + 1;
-            atLineStart = true;
-            continue;
-          } else if (fenceCandidate === fenceChar && len >= fenceLen) {
-            const nl = md.indexOf('\n', j + len);
-            const rest = md.slice(j + len, nl === -1 ? md.length : nl);
-            if (rest.trim() === '') {
-              inFence = false;
-              i = nl === -1 ? md.length : nl + 1;
-              atLineStart = true;
-              continue;
-            }
-          }
-        }
-      }
-      // Indented code block line (4 spaces or leading tab) when not in a fence.
-      if (!inFence && (md[i] === '\t' || spaces === 4)) {
-        const nl = md.indexOf('\n', i);
-        i = nl === -1 ? md.length : nl + 1;
+    if (atLineStart || fenceState.inFence) {
+      const nextIdx = advanceFencedLineIfAny(md, i, fenceState, atLineStart);
+      if (nextIdx !== null) {
+        i = nextIdx;
         atLineStart = true;
         continue;
       }
-    }
-
-    if (inFence) {
-      const nl = md.indexOf('\n', i);
-      i = nl === -1 ? md.length : nl + 1;
-      atLineStart = true;
-      continue;
     }
 
     if (c === '\n') {
@@ -635,20 +645,13 @@ export function inspectMarkdownTitle(
   markdown: string,
   maxChars = 80,
 ): { present: boolean; title: string | null } {
-  const md = markdown ?? '';
-  const lines = md.split(/\r?\n/);
-  for (const line of lines) {
-    if (line.trim() === '') continue;
-    if (!/^ {0,3}#(?:[ \t]|$)/.test(line)) return { present: false, title: null };
-    let body = line.replace(/^ {0,3}#/, '').replace(/^[ \t]/, '').trim();
-    body = body.replace(/[ \t]+#+[ \t]*$/, '').trim();
-    if (!body) return { present: true, title: null };
-    return {
-      present: true,
-      title: Array.from(body).slice(0, Math.max(1, maxChars)).join(''),
-    };
-  }
-  return { present: false, title: null };
+  const raw = extractRawLeadingH1Body(markdown);
+  if (!raw.present) return { present: false, title: null };
+  if (!raw.body) return { present: true, title: null };
+  return {
+    present: true,
+    title: Array.from(raw.body).slice(0, Math.max(1, maxChars)).join(''),
+  };
 }
 
 export function extractMarkdownTitle(markdown: string, maxChars = 80): string | null {
@@ -713,49 +716,17 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
   const md = markdown ?? '';
   const urls: string[] = [];
   let i = 0;
-  let inFence = false;
-  let fenceChar = '`';
-  let fenceLen = 3;
   let atLineStart = true;
+  const fenceState: FenceScanState = { inFence: false, fenceChar: '`', fenceLen: 3 };
   while (i < md.length) {
     const c = md[i]!;
-    if (atLineStart) {
-      let j = i;
-      let spaces = 0;
-      while (j < md.length && md[j] === ' ' && spaces < 4) {
-        j += 1;
-        spaces += 1;
+    if (atLineStart || fenceState.inFence) {
+      const nextIdx = advanceFencedLineIfAny(md, i, fenceState, false);
+      if (nextIdx !== null) {
+        i = nextIdx;
+        atLineStart = true;
+        continue;
       }
-      const fc = md[j];
-      if (spaces <= 3 && (fc === '`' || fc === '~')) {
-        const len = runLength(md, j, fc);
-        if (len >= 3) {
-          if (!inFence) {
-            inFence = true;
-            fenceChar = fc;
-            fenceLen = len;
-            const nl = md.indexOf('\n', j);
-            i = nl === -1 ? md.length : nl + 1;
-            atLineStart = true;
-            continue;
-          } else if (fc === fenceChar && len >= fenceLen) {
-            const nl = md.indexOf('\n', j + len);
-            const rest = md.slice(j + len, nl === -1 ? md.length : nl);
-            if (rest.trim() === '') {
-              inFence = false;
-              i = nl === -1 ? md.length : nl + 1;
-              atLineStart = true;
-              continue;
-            }
-          }
-        }
-      }
-    }
-    if (inFence) {
-      const nl = md.indexOf('\n', i);
-      i = nl === -1 ? md.length : nl + 1;
-      atLineStart = true;
-      continue;
     }
     if (c === '\n') {
       i += 1;
@@ -801,17 +772,6 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
     i += 1;
   }
   return urls;
-}
-
-export function extractWikiLinkTargets(markdown: string): string[] {
-  const md = markdown ?? '';
-  const targets: string[] = [];
-  const re = /\[\[([^\]\n|]+?)(?:\|[^\]\n]+)?\]\]/g;
-  for (const m of md.matchAll(re)) {
-    const rawTarget = (m[1] ?? '').trim();
-    if (rawTarget) targets.push(rawTarget);
-  }
-  return targets;
 }
 
 export function markdownCharLength(markdown: string): number {

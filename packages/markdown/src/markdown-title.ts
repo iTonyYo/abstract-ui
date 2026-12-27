@@ -9,22 +9,32 @@ export type LeadingH1Inspection =
   | { kind: 'empty' }
   | { kind: 'none' };
 
-export function inspectLeadingH1(markdown: string): LeadingH1Inspection {
+export function extractRawLeadingH1Body(markdown: string): { present: boolean; body: string } {
   const lines = (markdown ?? '').replace(/\r\n?/g, '\n').split('\n');
   for (const line of lines) {
     if (line.trim() === '') continue;
-    if (!/^ {0,3}#(?:[ \t]|$)/.test(line)) return { kind: 'none' };
-    let body = line.replace(/^ {0,3}#/, '').replace(/^[ \t]/, '').trim();
-    body = body.replace(/[ \t]+#+[ \t]*$/, '').trim();
-    if (!body) return { kind: 'empty' };
-    const chars = Array.from(body);
-    return {
-      kind: 'title',
-      text: chars.slice(0, TITLE_MAX_CHARS).join(''),
-      clipped: chars.length > TITLE_MAX_CHARS,
-    };
+    if (!/^ {0,3}#(?:[ \t]|$)/.test(line)) return { present: false, body: '' };
+    const body = line
+      .replace(/^ {0,3}#/, '')
+      .replace(/^[ \t]/, '')
+      .trim()
+      .replace(/[ \t]+#+[ \t]*$/, '')
+      .trim();
+    return { present: true, body };
   }
-  return { kind: 'none' };
+  return { present: false, body: '' };
+}
+
+export function inspectLeadingH1(markdown: string): LeadingH1Inspection {
+  const raw = extractRawLeadingH1Body(markdown);
+  if (!raw.present) return { kind: 'none' };
+  if (!raw.body) return { kind: 'empty' };
+  const chars = Array.from(raw.body);
+  return {
+    kind: 'title',
+    text: chars.slice(0, TITLE_MAX_CHARS).join(''),
+    clipped: chars.length > TITLE_MAX_CHARS,
+  };
 }
 
 export interface OptimisticTitleResult {
