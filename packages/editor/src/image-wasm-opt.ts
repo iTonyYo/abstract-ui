@@ -90,19 +90,6 @@ export async function optimizeImageLosslessWasm(
   }
 }
 
-export async function buildLosslessUploadBlob(file: File): Promise<File | null> {
-  if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) return null;
-  if (file.size === 0 || file.size > MAX_CLIENT_WASM_BYTES) return null;
-  try {
-    const raw = new Uint8Array(await file.arrayBuffer());
-    const optimized = await optimizeImageLosslessWasm(raw);
-    if (!optimized || optimized.byteLength >= raw.byteLength) return null;
-    return new File([optimized], file.name, { type: file.type, lastModified: file.lastModified });
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Pure browser `<canvas>` fallback when `image_opt_core.wasm` is unavailable (e.g. WASM disabled).
  * Extracts natural dimensions and optionally produces a resized WebP thumbnail Blob.
@@ -149,8 +136,4 @@ export async function extractImageMetaAndThumbCanvas(
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
-}
-
-export function resetImageOptWasmForTests(): void {
-  wasmPromise = null;
 }

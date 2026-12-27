@@ -10,7 +10,7 @@
  */
 
 export const SMART_LAZY_IMAGE_THRESHOLD = 6;
-export const TRANSPARENT_IMAGE_PLACEHOLDER =
+const TRANSPARENT_IMAGE_PLACEHOLDER =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
 
 /**
@@ -53,7 +53,7 @@ export interface ProgressiveImageUrls {
   preferredPrefetchSrc: string;
 }
 
-export function buildImageVariantUrl(
+function buildImageVariantUrl(
   src: string,
   params: Record<string, string | number>,
 ): string {
@@ -63,13 +63,6 @@ export function buildImageVariantUrl(
   }
   const sep = src.includes('?') ? '&' : '?';
   return `${src}${sep}${qs.toString()}`;
-}
-
-export function formatBytesCompact(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 100 * 1024 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 /**
