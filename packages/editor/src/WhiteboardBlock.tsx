@@ -1913,31 +1913,6 @@ export function WhiteboardBlock({
     setPortalReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Lightweight remount tracker (silent on normal single mount; logs only if the same key remounts).
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const key = storageKey ?? '__anon__';
-    const w = window as unknown as {
-      __wbDiag?: {
-        mounts: Record<string, number>;
-        unmounts: Record<string, number>;
-        events: Array<{ t: number; ev: string; key: string; mode: string }>;
-      };
-    };
-    const diag = (w.__wbDiag ??= { mounts: {}, unmounts: {}, events: [] });
-    const count = (diag.mounts[key] = (diag.mounts[key] ?? 0) + 1);
-    diag.events.push({ t: Math.round(performance.now()), ev: 'mount', key, mode: viewMode });
-    if (diag.events.length > 40) diag.events.shift();
-    if (count > 1) {
-      console.warn('[wb-diag] remount detected', { key, count, mode: viewMode });
-    }
-    return () => {
-      diag.unmounts[key] = (diag.unmounts[key] ?? 0) + 1;
-      diag.events.push({ t: Math.round(performance.now()), ev: 'unmount', key, mode: viewMode });
-      if (diag.events.length > 40) diag.events.shift();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey]);
   const strokeBBoxCacheRef = useRef<WeakMap<WhiteboardStroke, BBox>>(new WeakMap());
   const textBoxCacheRef = useRef<Map<number, { w: number; h: number }>>(new Map());
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(globalWhiteboardImgCache);
