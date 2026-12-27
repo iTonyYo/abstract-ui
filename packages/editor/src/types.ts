@@ -8,14 +8,6 @@ export interface WikiLinkSuggestion {
   subtitle?: string;
 }
 
-export interface RemoteCursorIndicator {
-  actorId: string;
-  label: string;
-  color: string;
-  /** UTF-16 offset in the full document markdown. */
-  offset: number;
-}
-
 export type AnnotationTargetKind =
   | 'text'
   | 'image'

@@ -73,7 +73,7 @@ function isSupportedMediaMime(mime: string, name = ''): boolean {
   );
 }
 
-export function extractClipboardMediaFiles(dt: DataTransfer | null): File[] {
+function extractClipboardMediaFiles(dt: DataTransfer | null): File[] {
   if (!dt) return [];
   const out: File[] = [];
   if (dt.items && dt.items.length > 0) {

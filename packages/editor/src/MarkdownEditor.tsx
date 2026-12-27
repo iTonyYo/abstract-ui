@@ -17,6 +17,7 @@ import {
   parseInlineLiveTokens,
   parseMarkdownDocument,
   parseTodoLine,
+  removeBlock,
   replaceBlockRaw,
   serializeMarkdownDocument,
   setHeadingLevel,
@@ -198,21 +199,22 @@ const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
   { color: 'red', emoji: '🔴', label: '红色高亮', dot: '#f87171' },
 ];
 
-const BEAR_HIGHLIGHT_EMOJI_MAP: Record<BearHighlightColor, string> = {
-  yellow: '',
-  green: '🟢',
-  blue: '🔵',
-  purple: '🟣',
-  red: '🔴',
-};
-
-const BEAR_HIGHLIGHT_DOT_MAP: Record<BearHighlightColor, string> = {
-  yellow: '#facc15',
-  green: '#4ade80',
-  blue: '#60a5fa',
-  purple: '#c084fc',
-  red: '#f87171',
-};
+function setCustomHighlightRanges(name: string, ranges: Range[]): () => void {
+  const g = typeof globalThis !== 'undefined'
+    ? (globalThis as {
+        CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } };
+        Highlight?: new (...r: Range[]) => unknown;
+      })
+    : undefined;
+  const highlights = g?.CSS?.highlights;
+  const Ctor = g?.Highlight;
+  if (!highlights || !Ctor) return () => {};
+  if (ranges.length > 0) highlights.set(name, new Ctor(...ranges));
+  else highlights.delete(name);
+  return () => {
+    highlights.delete(name);
+  };
+}
 
 interface DocUndoCursor {
   activeIndex: number | null;
@@ -289,24 +291,6 @@ function applyFormatCommandToState(
       return applyWikiLink(state);
     case 'footnote':
       return insertFootnote(state, '1');
-  }
-}
-
-function applyInlineFormatCommand(
-  state: MarkdownEditState,
-  cmd: InlineFormatCommand,
-): MarkdownEditState {
-  switch (cmd) {
-    case 'bold':
-      return toggleBold(state);
-    case 'italic':
-      return toggleItalic(state);
-    case 'underline':
-      return toggleUnderline(state);
-    case 'strike':
-      return toggleStrikethrough(state);
-    case 'highlight':
-      return toggleHighlight(state);
   }
 }
 
@@ -481,38 +465,20 @@ function renderSafeInlineNodes(
           </code>
         );
       case 'strong':
-        return (
-          <strong key={key}>
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </strong>
-        );
       case 'em':
-        return (
-          <em key={key}>
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </em>
-        );
       case 'u':
-        return (
-          <u key={key}>
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </u>
-        );
       case 'del':
+      case 'mark': {
+        const Tag = node.type;
         return (
-          <del key={key}>
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </del>
-        );
-      case 'mark':
-        return (
-          <mark
+          <Tag
             key={key}
-            data-highlight-color={node.color}
+            {...(node.type === 'mark' ? { 'data-highlight-color': node.color } : {})}
           >
             {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </mark>
+          </Tag>
         );
+      }
       case 'link': {
         if (node.href.startsWith('#')) {
           return (
@@ -2033,39 +1999,23 @@ export function MarkdownEditor({
     [],
   );
 
-  const detectSelectionHighlightColor = useCallback(
-    (start: { index: number; offset: number }, end: { index: number; offset: number }): BearHighlightColor | null => {
-      let color: BearHighlightColor | null = null;
-      let anyText = false;
-      for (let idx = start.index; idx <= end.index; idx += 1) {
-        const b = doc.blocks[idx];
-        if (!b || b.kind === 'code' || b.kind === 'image' || b.kind === 'hr' || b.kind === 'comment' || b.kind === 'table') {
-          continue;
-        }
-        const prefixLen = getBlockContentStart(b);
-        const rawS = idx === start.index ? Math.max(prefixLen, start.offset) : prefixLen;
-        const rawE = idx === end.index ? Math.min(b.raw.length, end.offset) : b.raw.length;
-        const info = inspectBlockSliceFormats(b, rawS, rawE);
-        if (!info.hasText) continue;
-        anyText = true;
-        if (!info.formats.highlight || !info.highlightColor) return null;
-        if (color === null) color = info.highlightColor;
-        else if (color !== info.highlightColor) return null;
-      }
-      return anyText ? color : null;
-    },
-    [doc.blocks, inspectBlockSliceFormats],
-  );
-
-  const detectSelectionActiveFormats = useCallback(
-    (start: { index: number; offset: number }, end: { index: number; offset: number }): Record<InlineFormatCommand, boolean> => {
-      const result: Record<InlineFormatCommand, boolean> = {
+  const inspectSelectionFormats = useCallback(
+    (
+      start: { index: number; offset: number },
+      end: { index: number; offset: number },
+    ): {
+      formats: Record<InlineFormatCommand, boolean>;
+      highlightColor: BearHighlightColor | null;
+    } => {
+      const formats: Record<InlineFormatCommand, boolean> = {
         bold: true,
         italic: true,
         underline: true,
         strike: true,
         highlight: true,
       };
+      let color: BearHighlightColor | null = null;
+      let mixedColor = false;
       let anyText = false;
       for (let idx = start.index; idx <= end.index; idx += 1) {
         const b = doc.blocks[idx];
@@ -2079,13 +2029,22 @@ export function MarkdownEditor({
         if (!info.hasText) continue;
         anyText = true;
         for (const cmd of ['bold', 'italic', 'underline', 'strike', 'highlight'] as InlineFormatCommand[]) {
-          if (!info.formats[cmd]) result[cmd] = false;
+          if (!info.formats[cmd]) formats[cmd] = false;
         }
+        if (!info.formats.highlight || !info.highlightColor) mixedColor = true;
+        else if (color === null) color = info.highlightColor;
+        else if (color !== info.highlightColor) mixedColor = true;
       }
       if (!anyText) {
-        return { bold: false, italic: false, underline: false, strike: false, highlight: false };
+        return {
+          formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
+          highlightColor: null,
+        };
       }
-      return result;
+      return {
+        formats,
+        highlightColor: formats.highlight && !mixedColor ? color : null,
+      };
     },
     [doc.blocks, inspectBlockSliceFormats],
   );
@@ -2199,7 +2158,7 @@ export function MarkdownEditor({
       const openPrefix = openAlreadyActive
         ? ''
         : cmd === 'highlight' && highlightColor !== undefined
-          ? `${marker}${BEAR_HIGHLIGHT_EMOJI_MAP[highlightColor]}`
+          ? `${marker}${BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === highlightColor)?.emoji ?? ''}`
           : marker;
       const closeSuffix = closeAlreadyActive ? '' : marker;
       const nextBody =
@@ -2288,10 +2247,10 @@ export function MarkdownEditor({
       }
 
       const isExplicitHighlight = cmd === 'highlight' && highlightColor !== undefined;
+      const selInfo = inspectSelectionFormats(start, end);
       const shouldUnwrapAll = isExplicitHighlight
-        ? highlightColor === null ||
-          detectSelectionHighlightColor(start, end) === highlightColor
-        : detectSelectionActiveFormats(start, end)[cmd];
+        ? highlightColor === null || selInfo.highlightColor === highlightColor
+        : selInfo.formats[cmd];
       let nextStartOff = start.offset;
       let nextEndOff = end.offset;
       let changedAny = false;
@@ -2353,11 +2312,10 @@ export function MarkdownEditor({
     [
       activeIndex,
       applyAstInlineFormatToBlock,
-      detectSelectionActiveFormats,
-      detectSelectionHighlightColor,
       doc,
       emitLocalChange,
       inspectBlockSliceFormats,
+      inspectSelectionFormats,
       mode,
       readOnly,
       resolveBlockSelectionPoint,
@@ -2580,20 +2538,20 @@ export function MarkdownEditor({
         );
         const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
         const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
-        const activeFormats =
+        const orderedPts =
           p1 && p2
-            ? detectSelectionActiveFormats(
-                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p1 : p2,
-                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p2 : p1,
-              )
-            : { bold: false, italic: false, underline: false, strike: false, highlight: false };
-        const activeHighlightColor =
-          p1 && p2 && activeFormats.highlight
-            ? detectSelectionHighlightColor(
-                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p1 : p2,
-                p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? p2 : p1,
-              )
+            ? p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+              ? ([p1, p2] as const)
+              : ([p2, p1] as const)
             : null;
+        const selInfo = orderedPts
+          ? inspectSelectionFormats(orderedPts[0], orderedPts[1])
+          : {
+              formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
+              highlightColor: null,
+            };
+        const activeFormats = selInfo.formats;
+        const activeHighlightColor = selInfo.highlightColor;
         const built = !readOnly && onRequestTagSelection ? buildSelectionAnnotationDraft(true) : null;
         setSelectionFab((prev) => {
           if (!prev || prev.text !== selectedText) {
@@ -2754,9 +2712,8 @@ export function MarkdownEditor({
     };
   }, [
     buildSelectionAnnotationDraft,
-    detectSelectionActiveFormats,
-    detectSelectionHighlightColor,
     doc.blocks,
+    inspectSelectionFormats,
     locateDomPointInBlock,
     mode,
     onRequestTagSelection,
@@ -2854,31 +2811,19 @@ export function MarkdownEditor({
 
   // Non-invasive visual underlines for annotated text spans via CSS Custom Highlight API (zero DOM mutation).
   useEffect(() => {
-    const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
-    const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
-    if (!cssApi?.highlights || !HighlightCtor || mode !== 'live') return;
+    if (mode !== 'live') return;
     const root = editorRef.current;
     if (!root || !annotations || annotations.length === 0) {
-      cssApi.highlights.delete('qe-annotated');
-      return;
+      return setCustomHighlightRanges('qe-annotated', []);
     }
-    const { ranges } = locateAnnotationTargets(root, annotations);
-    if (ranges.length > 0) cssApi.highlights.set('qe-annotated', new HighlightCtor(...ranges));
-    else cssApi.highlights.delete('qe-annotated');
-    return () => {
-      cssApi.highlights?.delete('qe-annotated');
-    };
+    return setCustomHighlightRanges('qe-annotated', locateAnnotationTargets(root, annotations).ranges);
   }, [annotations, locateAnnotationTargets, mode]);
 
   // Preserve visual selection highlight while an external tagging PieceWindow steals input focus.
   useEffect(() => {
-    const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
-    const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
-    if (!cssApi?.highlights || !HighlightCtor) return;
     const root = editorRef.current;
     if (!root || !activeTagDraft || mode !== 'live') {
-      cssApi.highlights.delete('qe-pending-selection');
-      return;
+      return setCustomHighlightRanges('qe-pending-selection', []);
     }
     const { ranges } = locateAnnotationTargets(root, [
       {
@@ -2892,14 +2837,7 @@ export function MarkdownEditor({
         updatedAt: '',
       },
     ]);
-    if (ranges.length > 0) {
-      cssApi.highlights.set('qe-pending-selection', new HighlightCtor(...ranges));
-    } else {
-      cssApi.highlights.delete('qe-pending-selection');
-    }
-    return () => {
-      cssApi.highlights?.delete('qe-pending-selection');
-    };
+    return setCustomHighlightRanges('qe-pending-selection', ranges);
   }, [activeTagDraft, locateAnnotationTargets, mode]);
 
   // Jump-to-annotation: scroll the matched block into view and flash 3 gentle pulses.
@@ -2921,14 +2859,10 @@ export function MarkdownEditor({
         }
         setFlashBlockIndices(new Set(blockIndices));
       }
-      const cssApi = typeof globalThis !== 'undefined' ? (globalThis as { CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } } }).CSS : undefined;
-      const HighlightCtor = typeof globalThis !== 'undefined' ? (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight : undefined;
-      if (cssApi?.highlights && HighlightCtor && ranges.length > 0) {
-        cssApi.highlights.set('qe-annotated-flash', new HighlightCtor(...ranges));
-      }
+      const clearFlashHighlight = setCustomHighlightRanges('qe-annotated-flash', ranges);
       clearTimer = window.setTimeout(() => {
         setFlashBlockIndices(new Set());
-        cssApi?.highlights?.delete('qe-annotated-flash');
+        clearFlashHighlight();
       }, 2150);
     });
     return () => {
@@ -3128,50 +3062,7 @@ export function MarkdownEditor({
       const seed = applyFormatCommandToState({ value: '', selectionStart: 0, selectionEnd: 0 }, cmd);
       if (!seed.value) return;
       if (virtualEmptyIndex !== null) {
-        const insertAt = Math.max(0, Math.min(virtualEmptyIndex, curDoc.blocks.length));
-        const isTail = insertAt === curDoc.blocks.length;
-        const extraCount =
-          insertAt === 0
-            ? 0
-            : isTail
-              ? countExtraBlankLines(curDoc.tail)
-              : countExtraBlankLines(curDoc.blocks[insertAt]!.before);
-        const replacingSlot =
-          extraCount > 0 && virtualEmptySlot !== null
-            ? Math.max(0, Math.min(virtualEmptySlot, extraCount - 1))
-            : null;
-        const afterExtras = replacingSlot === null ? 0 : extraCount - 1 - replacingSlot;
-        const newBlock = {
-          kind: 'paragraph' as const,
-          raw: seed.value,
-          before:
-            insertAt === 0
-              ? ''
-              : replacingSlot !== null
-                ? `\n\n${'\n'.repeat(replacingSlot)}`
-                : '\n\n',
-        };
-        const nextBlocks = [
-          ...curDoc.blocks.slice(0, insertAt),
-          newBlock,
-          ...curDoc.blocks.slice(insertAt).map((b, i) =>
-            i === 0 ? { ...b, before: `\n\n${'\n'.repeat(afterExtras)}` } : b,
-          ),
-        ];
-        const nextTail = isTail
-          ? afterExtras > 0
-            ? `\n\n${'\n'.repeat(afterExtras)}`
-            : ''
-          : curDoc.tail;
-        setVirtualEmptyIndex(null);
-        setVirtualEmptySlot(null);
-        setActiveSel({ start: seed.selectionStart, end: seed.selectionEnd });
-        setActiveBlock({ index: insertAt, raw: seed.value });
-        emitLocalChange(
-          serializeMarkdownDocument({ blocks: nextBlocks, tail: nextTail }),
-          'boundary',
-          { activeIndex: insertAt, selStart: seed.selectionStart, selEnd: seed.selectionEnd, virtualEmptyIndex: null },
-        );
+        commitVirtualBlock(virtualEmptyIndex, seed.value, seed.selectionStart, seed.selectionEnd, 'boundary');
         return;
       }
       const nextIdx = curDoc.blocks.length;
@@ -3198,12 +3089,12 @@ export function MarkdownEditor({
       activeSel.end,
       activeSel.start,
       applyInlineFormatToRenderedSelection,
+      commitVirtualBlock,
       emitLocalChange,
       mode,
       readOnly,
       setActiveIndexAt,
       virtualEmptyIndex,
-      virtualEmptySlot,
     ],
   );
 
@@ -3354,7 +3245,7 @@ export function MarkdownEditor({
         setActiveIndexAt(idx, targetBlock.raw);
       }
     },
-    [activeIndex, doc.blocks, focusBottomCanvas, mode, readOnly, resolveBlockOffsetAtClientPoint, setActiveIndexAt],
+    [activeIndex, doc.blocks, focusBottomCanvas, mode, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
   );
 
   useEffect(() => {
@@ -3432,6 +3323,32 @@ export function MarkdownEditor({
     };
   }, [dragOverImage, onDragLeaveExternal]);
 
+  const fileDragHandlers = {
+    onDragEnter: (ev: React.DragEvent<HTMLDivElement>) => {
+      if (onDragOverExternal?.(ev)) return;
+      if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+        ev.preventDefault();
+        dragDepthRef.current += 1;
+        setDragOverImage(true);
+      }
+    },
+    onDragOver: (ev: React.DragEvent<HTMLDivElement>) => {
+      if (onDragOverExternal?.(ev)) return;
+      if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
+        ev.preventDefault();
+        setDragOverImage(true);
+      }
+    },
+    onDragLeave: (ev: React.DragEvent<HTMLDivElement>) => {
+      if (!isFileDragEvent(ev) && dragDepthRef.current === 0) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      const rel = ev.relatedTarget as Node | null;
+      if (dragDepthRef.current === 0 || !rel || !ev.currentTarget.contains(rel)) {
+        clearDragImage();
+      }
+    },
+  };
+
   if (mode === 'source') {
     return (
       <div
@@ -3439,29 +3356,7 @@ export function MarkdownEditor({
         data-color-scheme={colorScheme}
         data-editor-mode="source"
         style={measureStyle}
-        onDragEnter={(ev) => {
-          if (onDragOverExternal?.(ev)) return;
-          if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
-            ev.preventDefault();
-            dragDepthRef.current += 1;
-            setDragOverImage(true);
-          }
-        }}
-        onDragOver={(ev) => {
-          if (onDragOverExternal?.(ev)) return;
-          if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
-            ev.preventDefault();
-            setDragOverImage(true);
-          }
-        }}
-        onDragLeave={(ev) => {
-          if (!isFileDragEvent(ev) && dragDepthRef.current === 0) return;
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          const rel = ev.relatedTarget as Node | null;
-          if (dragDepthRef.current === 0 || !rel || !ev.currentTarget.contains(rel)) {
-            clearDragImage();
-          }
-        }}
+        {...fileDragHandlers}
         onDrop={(ev) => {
           clearDragImage();
           if (onDropExternal?.(ev, null)) return;
@@ -3507,7 +3402,7 @@ export function MarkdownEditor({
             if (!cmd) return;
             ev.preventDefault();
             const ta = ev.currentTarget;
-            const next = applyInlineFormatCommand(
+            const next = applyFormatCommandToState(
               {
                 value: ta.value,
                 selectionStart: ta.selectionStart,
@@ -3559,29 +3454,7 @@ export function MarkdownEditor({
           );
         }
       }}
-      onDragEnter={(ev) => {
-        if (onDragOverExternal?.(ev)) return;
-        if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
-          ev.preventDefault();
-          dragDepthRef.current += 1;
-          setDragOverImage(true);
-        }
-      }}
-      onDragOver={(ev) => {
-        if (onDragOverExternal?.(ev)) return;
-        if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
-          ev.preventDefault();
-          setDragOverImage(true);
-        }
-      }}
-      onDragLeave={(ev) => {
-        if (!isFileDragEvent(ev) && dragDepthRef.current === 0) return;
-        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-        const rel = ev.relatedTarget as Node | null;
-        if (dragDepthRef.current === 0 || !rel || !ev.currentTarget.contains(rel)) {
-          clearDragImage();
-        }
-      }}
+      {...fileDragHandlers}
       onDrop={(ev) => {
         clearDragImage();
         const dropTarget = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-block-index]');
@@ -3642,41 +3515,111 @@ export function MarkdownEditor({
 
       {(() => {
         const imgOccurrences = new Map<string, number>();
-        return doc.blocks.flatMap((block, index) => {
-        if (hiddenIndices.has(index)) return [];
-        const nodes: React.ReactNode[] = [];
-        if (index > 0) {
-          const extraBefore = countExtraBlankLines(block.before);
+        const deleteBlockAndReset = (idx: number, resetFocus = false) => {
+          const nextDoc = removeBlock(doc, idx);
+          if (resetFocus) {
+            setVirtualEmptyIndex(null);
+            setActiveIndexAt(null);
+          }
+          emitLocalChange(
+            serializeMarkdownDocument({
+              blocks: nextDoc.blocks,
+              tail: nextDoc.blocks.length === 0 ? '' : nextDoc.tail,
+            }),
+            'boundary',
+            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+            resetFocus ? { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null } : undefined,
+          );
+        };
+        const buildImageBlockProps = (opts: {
+          src: string | undefined;
+          alt: string;
+          rawSlice: string;
+          startOffset: number;
+          endOffset: number;
+          blockIndex: number;
+          occ: number;
+        }) => {
+          const matchedAnns =
+            opts.src && annotations
+              ? annotations.filter((a) =>
+                  a.selectors.some((sel) => sel.resourceRef === opts.src || sel.exact === opts.rawSlice),
+                )
+              : [];
+          const tagCount = new Set(matchedAnns.flatMap((a) => a.tags)).size;
+          const buildDraft = (): AnnotationDraft => ({
+            kind: 'image',
+            excerpt: opts.alt || '图片',
+            selectors: [
+              {
+                kind: 'image',
+                startOffset: opts.startOffset,
+                endOffset: opts.endOffset,
+                resourceRef: opts.src,
+                exact: opts.rawSlice,
+                blockKind: 'image',
+              },
+            ],
+          });
+          const openOrTag = (anchorEl: HTMLElement) => {
+            const r = anchorEl.getBoundingClientRect();
+            const rect: AnnotationAnchorRect = { top: r.top, left: r.left, width: r.width, height: r.height };
+            const existing = matchedAnns[0];
+            if (existing && onAnnotationClick) onAnnotationClick(existing, rect);
+            else if (onRequestTagSelection) onRequestTagSelection(buildDraft(), rect);
+          };
+          const gIdx = opts.src ? (galleryIndexByKey.get(`${opts.src}#${opts.occ}`) ?? 0) : 0;
+          return {
+            tagCount,
+            mediaMeta: opts.src ? imageMediaMeta?.[opts.src] : undefined,
+            onOpenGallery:
+              onOpenGallery && opts.src && !isVideoMediaUrl(opts.src) && !isRawPhotoUrl(opts.src)
+                ? () =>
+                    onOpenGallery({
+                      src: opts.src!,
+                      alt: opts.alt,
+                      blockIndex: opts.blockIndex,
+                      galleryIndex: gIdx,
+                    })
+                : undefined,
+            onTag: onRequestTagSelection ? openOrTag : undefined,
+            onTagBadgeClick: onAnnotationClick || onRequestTagSelection ? openOrTag : undefined,
+          };
+        };
+        const renderExtraBlankLines = (insertAt: number, extraCount: number, keyPrefix: string): React.ReactNode[] => {
           const activeSlot =
-            virtualEmptyIndex === index && !readOnly && extraBefore > 0 && virtualEmptySlot !== null
-              ? Math.min(virtualEmptySlot, extraBefore - 1)
+            virtualEmptyIndex === insertAt && !readOnly && extraCount > 0 && virtualEmptySlot !== null
+              ? Math.min(virtualEmptySlot, extraCount - 1)
               : null;
-          for (let k = 0; k < extraBefore; k += 1) {
-            const slotIndex = k;
-            if (activeSlot === slotIndex) {
-              // Replace the clicked blank line in place so existing content never shifts down.
-              nodes.push(renderVirtualEmptyRow(index));
-              continue;
-            }
-            nodes.push(
+          const out: React.ReactNode[] = Array.from({ length: extraCount }, (_, slotIndex) =>
+            activeSlot === slotIndex ? (
+              renderVirtualEmptyRow(insertAt)
+            ) : (
               <div
-                key={`sp-${index}-${slotIndex}`}
+                key={`${keyPrefix}-${slotIndex}`}
                 className="qe-block-row qe-blank-line"
                 data-md-blank-line=""
                 aria-hidden="true"
                 onClick={() => {
                   if (readOnly || hasActiveTextSelection()) return;
-                  setVirtualEmptyIndex(index);
+                  setVirtualEmptyIndex(insertAt);
                   setVirtualEmptySlot(slotIndex);
                   setActiveSel({ start: 0, end: 0 });
-                  setActiveBlock({ index, raw: '' });
+                  setActiveBlock({ index: insertAt, raw: '' });
                 }}
-              />,
-            );
+              />
+            ),
+          );
+          if (virtualEmptyIndex === insertAt && !readOnly && activeSlot === null) {
+            out.push(renderVirtualEmptyRow(insertAt));
           }
-          if (virtualEmptyIndex === index && !readOnly && activeSlot === null) {
-            nodes.push(renderVirtualEmptyRow(index));
-          }
+          return out;
+        };
+        const blockNodes = doc.blocks.flatMap((block, index) => {
+        if (hiddenIndices.has(index)) return [];
+        const nodes: React.ReactNode[] = [];
+        if (index > 0) {
+          nodes.push(...renderExtraBlankLines(index, countExtraBlankLines(block.before), `sp-${index}`));
         } else if (virtualEmptyIndex === index && !readOnly) {
           nodes.push(renderVirtualEmptyRow(index));
         }
@@ -3746,19 +3689,7 @@ export function MarkdownEditor({
                 exportMetaDefaults={exportMetaDefaults}
                 onUploadImage={onUploadImage}
                 onChange={(nextRaw) => commitBlock(index, nextRaw, 'boundary')}
-                onDelete={() => {
-                  const remaining = doc.blocks
-                    .filter((_, i) => i !== index)
-                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
-                  emitLocalChange(
-                    serializeMarkdownDocument({
-                      blocks: remaining,
-                      tail: remaining.length === 0 ? '' : doc.tail,
-                    }),
-                    'boundary',
-                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                  );
-                }}
+                onDelete={() => deleteBlockAndReset(index)}
               />
             </div>,
           );
@@ -3869,31 +3800,15 @@ export function MarkdownEditor({
                   const sliceRaw = block.raw.slice(imgNode.start, imgNode.end);
                   const occ = imgOccurrences.get(imgNode.src) ?? 0;
                   imgOccurrences.set(imgNode.src, occ + 1);
-                  const gIdx = galleryIndexByKey.get(`${imgNode.src}#${occ}`) ?? 0;
-                  const matchedRowAnns = annotations
-                    ? annotations.filter((a) =>
-                        a.selectors.some((sel) => sel.resourceRef === imgNode.src || sel.exact === sliceRaw),
-                      )
-                    : [];
-                  const rowTagCount = new Set(matchedRowAnns.flatMap((a) => a.tags)).size;
-                  const rowImgDraft = (): AnnotationDraft => ({
-                    kind: 'image',
-                    excerpt: imgNode.alt || '图片',
-                    selectors: [
-                      {
-                        kind: 'image',
-                        startOffset: (blockOffsets[index] ?? 0) + imgNode.start,
-                        endOffset: (blockOffsets[index] ?? 0) + imgNode.end,
-                        resourceRef: imgNode.src,
-                        exact: sliceRaw,
-                        blockKind: 'image',
-                      },
-                    ],
+                  const imgProps = buildImageBlockProps({
+                    src: imgNode.src,
+                    alt: imgNode.alt,
+                    rawSlice: sliceRaw,
+                    startOffset: (blockOffsets[index] ?? 0) + imgNode.start,
+                    endOffset: (blockOffsets[index] ?? 0) + imgNode.end,
+                    blockIndex: index,
+                    occ,
                   });
-                  const toRect = (el: HTMLElement): AnnotationAnchorRect => {
-                    const r = el.getBoundingClientRect();
-                    return { top: r.top, left: r.left, width: r.width, height: r.height };
-                  };
                   return (
                     <div key={`${imgNode.src}-${ri}`} className="qe-image-row-item">
                       <ImageBlock
@@ -3901,45 +3816,9 @@ export function MarkdownEditor({
                         readOnly={readOnly}
                         snapWidths={allImageWidths}
                         imageDims={imageDims}
-                        mediaMeta={imageMediaMeta?.[imgNode.src]}
                         deferOffscreen={smartLazyImages}
                         labels={labels}
-                        tagCount={rowTagCount}
-                        onOpenGallery={
-                          onOpenGallery && !isVideoMediaUrl(imgNode.src) && !isRawPhotoUrl(imgNode.src)
-                            ? () =>
-                                onOpenGallery({
-                                  src: imgNode.src,
-                                  alt: imgNode.alt,
-                                  blockIndex: index,
-                                  galleryIndex: gIdx,
-                                })
-                            : undefined
-                        }
-                        onTag={
-                          onRequestTagSelection
-                            ? (anchorEl) => {
-                                const existing = matchedRowAnns[0];
-                                if (existing && onAnnotationClick) {
-                                  onAnnotationClick(existing, toRect(anchorEl));
-                                } else {
-                                  onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
-                                }
-                              }
-                            : undefined
-                        }
-                        onTagBadgeClick={
-                          onAnnotationClick || onRequestTagSelection
-                            ? (anchorEl) => {
-                                const existing = matchedRowAnns[0];
-                                if (existing && onAnnotationClick) {
-                                  onAnnotationClick(existing, toRect(anchorEl));
-                                } else if (onRequestTagSelection) {
-                                  onRequestTagSelection(rowImgDraft(), toRect(anchorEl));
-                                }
-                              }
-                            : undefined
-                        }
+                        {...imgProps}
                         onChange={(nextSlice) => {
                           const nextRaw =
                             block.raw.slice(0, imgNode.start) + nextSlice + block.raw.slice(imgNode.end);
@@ -3949,21 +3828,8 @@ export function MarkdownEditor({
                           const nextRaw = (
                             block.raw.slice(0, imgNode.start) + block.raw.slice(imgNode.end)
                           ).trim();
-                          if (!nextRaw) {
-                            const remaining = doc.blocks
-                              .filter((_, i) => i !== index)
-                              .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
-                            emitLocalChange(
-                              serializeMarkdownDocument({
-                                blocks: remaining,
-                                tail: remaining.length === 0 ? '' : doc.tail,
-                              }),
-                              'boundary',
-                              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                            );
-                          } else {
-                            commitBlock(index, nextRaw);
-                          }
+                          if (!nextRaw) deleteBlockAndReset(index);
+                          else commitBlock(index, nextRaw);
                         }}
                       />
                     </div>
@@ -3977,32 +3843,15 @@ export function MarkdownEditor({
 
         if (block.kind === 'image') {
           const parsedImg = parseBearImageLine(block.raw);
-          const matchedImgAnns = parsedImg && annotations
-            ? annotations.filter((a) =>
-                a.selectors.some((sel) => sel.resourceRef === parsedImg.src || sel.exact === block.raw),
-              )
-            : [];
-          const imageTagCount = new Set(matchedImgAnns.flatMap((a) => a.tags)).size;
-          const buildImgDraft = (): AnnotationDraft => ({
-            kind: 'image',
-            excerpt: parsedImg?.alt || '图片',
-            selectors: [
-              {
-                kind: 'image',
-                startOffset: blockOffsets[index] ?? 0,
-                endOffset: (blockOffsets[index] ?? 0) + block.raw.length,
-                resourceRef: parsedImg?.src,
-                exact: block.raw,
-                blockKind: 'image',
-              },
-            ],
+          const imgProps = buildImageBlockProps({
+            src: parsedImg?.src,
+            alt: parsedImg?.alt ?? '',
+            rawSlice: block.raw,
+            startOffset: blockOffsets[index] ?? 0,
+            endOffset: (blockOffsets[index] ?? 0) + block.raw.length,
+            blockIndex: index,
+            occ: standaloneImgOcc,
           });
-          const toRect = (el: HTMLElement): AnnotationAnchorRect => {
-            const r = el.getBoundingClientRect();
-            return { top: r.top, left: r.left, width: r.width, height: r.height };
-          };
-          const galleryKey = parsedImg ? `${parsedImg.src}#${standaloneImgOcc}` : '';
-          const galleryIdx = galleryIndexByKey.get(galleryKey) ?? 0;
           nodes.push(
             <div key={renderKey} className={`qe-block-row${flashCls}`} data-kind="image" data-block-index={index} data-md-flash={flashAttr}>
               <ImageBlock
@@ -4010,63 +3859,11 @@ export function MarkdownEditor({
                 readOnly={readOnly}
                 snapWidths={allImageWidths}
                 imageDims={imageDims}
-                mediaMeta={parsedImg ? imageMediaMeta?.[parsedImg.src] : undefined}
                 deferOffscreen={smartLazyImages}
                 labels={labels}
-                tagCount={imageTagCount}
-                onOpenGallery={
-                  onOpenGallery && parsedImg && !isVideoMediaUrl(parsedImg.src) && !isRawPhotoUrl(parsedImg.src)
-                    ? () =>
-                        onOpenGallery({
-                          src: parsedImg.src,
-                          alt: parsedImg.alt,
-                          blockIndex: index,
-                          galleryIndex: galleryIdx,
-                        })
-                    : undefined
-                }
-                onTag={
-                  onRequestTagSelection
-                    ? (anchorEl) => {
-                        const existing = matchedImgAnns[0];
-                        if (existing && onAnnotationClick) {
-                          onAnnotationClick(existing, toRect(anchorEl));
-                        } else {
-                          onRequestTagSelection(buildImgDraft(), toRect(anchorEl));
-                        }
-                      }
-                    : undefined
-                }
-                onTagBadgeClick={
-                  onAnnotationClick || onRequestTagSelection
-                    ? (anchorEl) => {
-                        const existing = matchedImgAnns[0];
-                        if (existing && onAnnotationClick) {
-                          onAnnotationClick(existing, toRect(anchorEl));
-                        } else if (onRequestTagSelection) {
-                          onRequestTagSelection(buildImgDraft(), toRect(anchorEl));
-                        }
-                      }
-                    : undefined
-                }
+                {...imgProps}
                 onChange={(nextRaw) => commitBlock(index, nextRaw)}
-                onDelete={() => {
-                  const remaining = doc.blocks
-                    .filter((_, i) => i !== index)
-                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
-                  const nextMarkdown = serializeMarkdownDocument({
-                    blocks: remaining,
-                    tail: remaining.length === 0 ? '' : doc.tail,
-                  });
-                  setVirtualEmptyIndex(null);
-                  setActiveIndexAt(null);
-                  emitLocalChange(
-                    nextMarkdown,
-                    'boundary',
-                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                    { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                  );
-                }}
+                onDelete={() => deleteBlockAndReset(index, true)}
               />
             </div>,
           );
@@ -4130,39 +3927,26 @@ export function MarkdownEditor({
               onChange={(nextRaw, s, e, undoKind) => {
                 const prevSel = { start: activeSel.start, end: activeSel.end };
                 if (nextRaw.length === 0) {
-                  const remaining = doc.blocks
-                    .filter((_, i) => i !== index)
-                    .map((b, i) => (i === 0 ? { ...b, before: '' } : b));
+                  const remaining = removeBlock(doc, index).blocks;
                   const nextMarkdown = serializeMarkdownDocument({
                     blocks: remaining,
                     tail: remaining.length === 0 ? '' : doc.tail,
                   });
                   const safeIdx = Math.max(0, Math.min(index, remaining.length));
-                  if (remaining.length === 0) {
-                    setVirtualEmptyIndex(null);
-                    setVirtualEmptySlot(null);
-                    setActiveSel({ start: 0, end: 0 });
-                    setActiveBlock({ index: 0, raw: '' });
-                    setSyncRev((r) => r + 1);
-                    emitLocalChange(
-                      nextMarkdown,
-                      'boundary',
-                      { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                      { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
-                    );
-                  } else {
-                    setVirtualEmptyIndex(safeIdx);
-                    setVirtualEmptySlot(null);
-                    setActiveSel({ start: 0, end: 0 });
-                    setActiveBlock({ index: safeIdx, raw: '' });
-                    setSyncRev((r) => r + 1);
-                    emitLocalChange(
-                      nextMarkdown,
-                      'boundary',
-                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: safeIdx },
-                      { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
-                    );
-                  }
+                  const isEmptyDoc = remaining.length === 0;
+                  setVirtualEmptyIndex(isEmptyDoc ? null : safeIdx);
+                  setVirtualEmptySlot(null);
+                  setActiveSel({ start: 0, end: 0 });
+                  setActiveBlock({ index: isEmptyDoc ? 0 : safeIdx, raw: '' });
+                  setSyncRev((r) => r + 1);
+                  emitLocalChange(
+                    nextMarkdown,
+                    'boundary',
+                    isEmptyDoc
+                      ? { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null }
+                      : { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: safeIdx },
+                    { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                  );
                   return;
                 }
                 const parsedNext = parseMarkdownDocument(nextRaw);
@@ -4642,45 +4426,12 @@ export function MarkdownEditor({
         );
         return nodes;
       });
-      })()}
-      {(() => {
-        const extraTail = doc.blocks.length > 0 ? countExtraBlankLines(doc.tail) : 0;
-        const activeTailSlot =
-          doc.blocks.length > 0 &&
-          virtualEmptyIndex === doc.blocks.length &&
-          !readOnly &&
-          extraTail > 0 &&
-          virtualEmptySlot !== null
-            ? Math.min(virtualEmptySlot, extraTail - 1)
-            : null;
-        return (
-          <>
-            {Array.from({ length: extraTail }).map((_, k) =>
-              activeTailSlot === k ? (
-                renderVirtualEmptyRow(doc.blocks.length)
-              ) : (
-                <div
-                  key={`tail-sp-${k}`}
-                  className="qe-block-row qe-blank-line"
-                  data-md-blank-line=""
-                  aria-hidden="true"
-                  onClick={() => {
-                    if (readOnly || hasActiveTextSelection()) return;
-                    setVirtualEmptyIndex(doc.blocks.length);
-                    setVirtualEmptySlot(k);
-                    setActiveSel({ start: 0, end: 0 });
-                    setActiveBlock({ index: doc.blocks.length, raw: '' });
-                  }}
-                />
-              ),
-            )}
-            {doc.blocks.length > 0 &&
-              virtualEmptyIndex === doc.blocks.length &&
-              !readOnly &&
-              activeTailSlot === null &&
-              renderVirtualEmptyRow(doc.blocks.length)}
-          </>
-        );
+        return [
+          ...blockNodes,
+          ...(doc.blocks.length > 0
+            ? renderExtraBlankLines(doc.blocks.length, countExtraBlankLines(doc.tail), 'tail-sp')
+            : []),
+        ];
       })()}
       {!readOnly && (
         <div
@@ -4702,73 +4453,65 @@ export function MarkdownEditor({
         >
           {!readOnly && (
             <>
-              <button
-                type="button"
-                className={`qe-sel-btn${selectionFab.activeFormats.bold ? ' is-active' : ''}`}
-                data-md-sel-action="bold"
-                aria-label="加粗"
-                aria-pressed={selectionFab.activeFormats.bold}
-                title="加粗 (⌘B)"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  applyInlineFormatToRenderedSelection('bold');
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4.5 2.5h4.2a2.6 2.6 0 0 1 0 5.2H4.5z" />
-                  <path d="M4.5 7.7h4.9a2.9 2.9 0 0 1 0 5.8H4.5z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className={`qe-sel-btn${selectionFab.activeFormats.italic ? ' is-active' : ''}`}
-                data-md-sel-action="italic"
-                aria-label="斜体"
-                aria-pressed={selectionFab.activeFormats.italic}
-                title="斜体 (⌘I)"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  applyInlineFormatToRenderedSelection('italic');
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M10.5 2.5h-3M8.5 13.5h-3M9.5 2.5l-3 11" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className={`qe-sel-btn${selectionFab.activeFormats.underline ? ' is-active' : ''}`}
-                data-md-sel-action="underline"
-                aria-label="下划线"
-                aria-pressed={selectionFab.activeFormats.underline}
-                title="下划线 (⌘U)"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  applyInlineFormatToRenderedSelection('underline');
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4.5 2.5v4.6a3.5 3.5 0 0 0 7 0V2.5M3.5 13.5h9" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className={`qe-sel-btn${selectionFab.activeFormats.strike ? ' is-active' : ''}`}
-                data-md-sel-action="strike"
-                aria-label="删除线"
-                aria-pressed={selectionFab.activeFormats.strike}
-                title="删除线 (⇧⌘U)"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  applyInlineFormatToRenderedSelection('strike');
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M2.5 8h11" />
-                  <path d="M10.8 5c-.3-1.2-1.4-2-2.9-2-1.7 0-2.9.9-2.9 2.2 0 1.4 1.1 2 2.9 2.5" />
-                  <path d="M5.1 11.1c.4 1.2 1.5 1.9 3 1.9 1.7 0 2.9-.9 2.9-2.2 0-.6-.2-1.1-.6-1.5" />
-                </svg>
-              </button>
+              {(
+                [
+                  {
+                    cmd: 'bold' as const,
+                    label: '加粗',
+                    title: '加粗 (⌘B)',
+                    sw: 2.1,
+                    icon: (<><path d="M4.5 2.5h4.2a2.6 2.6 0 0 1 0 5.2H4.5z" /><path d="M4.5 7.7h4.9a2.9 2.9 0 0 1 0 5.8H4.5z" /></>),
+                  },
+                  {
+                    cmd: 'italic' as const,
+                    label: '斜体',
+                    title: '斜体 (⌘I)',
+                    sw: 1.75,
+                    icon: <path d="M10.5 2.5h-3M8.5 13.5h-3M9.5 2.5l-3 11" />,
+                  },
+                  {
+                    cmd: 'underline' as const,
+                    label: '下划线',
+                    title: '下划线 (⌘U)',
+                    sw: 1.75,
+                    icon: <path d="M4.5 2.5v4.6a3.5 3.5 0 0 0 7 0V2.5M3.5 13.5h9" />,
+                  },
+                  {
+                    cmd: 'strike' as const,
+                    label: '删除线',
+                    title: '删除线 (⇧⌘U)',
+                    sw: 1.65,
+                    icon: (
+                      <>
+                        <path d="M2.5 8h11" />
+                        <path d="M10.8 5c-.3-1.2-1.4-2-2.9-2-1.7 0-2.9.9-2.9 2.2 0 1.4 1.1 2 2.9 2.5" />
+                        <path d="M5.1 11.1c.4 1.2 1.5 1.9 3 1.9 1.7 0 2.9-.9 2.9-2.2 0-.6-.2-1.1-.6-1.5" />
+                      </>
+                    ),
+                  },
+                ] as const
+              ).map((item) => {
+                const active = selectionFab.activeFormats[item.cmd];
+                return (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    className={`qe-sel-btn${active ? ' is-active' : ''}`}
+                    data-md-sel-action={item.cmd}
+                    aria-label={item.label}
+                    aria-pressed={active}
+                    title={item.title}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      applyInlineFormatToRenderedSelection(item.cmd);
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={item.sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {item.icon}
+                    </svg>
+                  </button>
+                );
+              })}
               <div className="qe-sel-hl-wrap">
                 <button
                   type="button"
@@ -4790,7 +4533,7 @@ export function MarkdownEditor({
                       d="M3 13.5h10"
                       stroke={
                         selectionFab.activeHighlightColor
-                          ? BEAR_HIGHLIGHT_DOT_MAP[selectionFab.activeHighlightColor]
+                          ? (BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === selectionFab.activeHighlightColor)?.dot ?? 'currentColor')
                           : 'currentColor'
                       }
                       strokeWidth={selectionFab.activeHighlightColor ? 2.2 : 1.6}

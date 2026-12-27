@@ -244,6 +244,46 @@ export function EditorFormatBar({
     setMenu(null);
   };
   const openMenuDown = Boolean(pos && pos.y < 200);
+  const renderDropdown = (cfg: {
+    id: 'heading' | 'list' | 'inline' | 'more';
+    ariaLabel: string;
+    title: string;
+    wide?: boolean;
+    menuEnd?: boolean;
+    trigger: React.ReactNode;
+    items: ReadonlyArray<readonly [MarkdownFormatCommand, string, string]>;
+    footer?: React.ReactNode;
+  }) => (
+    <div className="qe-fmt-anchor">
+      <button
+        type="button"
+        className={`qe-fmt-btn${cfg.wide ? ' qe-fmt-btn--wide' : ''}${menu === cfg.id ? ' is-active' : ''}`}
+        aria-label={cfg.ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={menu === cfg.id}
+        title={cfg.title}
+        onMouseDown={keepFocus}
+        onClick={() => setMenu((cur) => (cur === cfg.id ? null : cfg.id))}
+      >
+        {cfg.trigger}
+        {cfg.wide && (
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m3 4.5 3 3 3-3" />
+          </svg>
+        )}
+      </button>
+      {menu === cfg.id && (
+        <div className={`qe-fmt-menu${cfg.menuEnd ? ' qe-fmt-menu--end' : ''}`} role="menu">
+          {cfg.items.map(([cmd, tag, label]) => (
+            <button key={cmd} type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd(cmd)}>
+              <span className="qe-fmt-menu-tag">{tag}</span><span>{label}</span>
+            </button>
+          ))}
+          {cfg.footer}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -282,39 +322,19 @@ export function EditorFormatBar({
 
       {canEdit && (
         <>
-          <div className="qe-fmt-anchor">
-            <button
-              type="button"
-              className={`qe-fmt-btn qe-fmt-btn--wide${menu === 'heading' ? ' is-active' : ''}`}
-              aria-label="标题与引用"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'heading'}
-              title="标题与引用"
-              onMouseDown={keepFocus}
-              onClick={() => setMenu((cur) => (cur === 'heading' ? null : 'heading'))}
-            >
-              <span className="qe-fmt-glyph">H</span>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m3 4.5 3 3 3-3" />
-              </svg>
-            </button>
-            {menu === 'heading' && (
-              <div className="qe-fmt-menu" role="menu">
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('h1')}>
-                  <span className="qe-fmt-menu-tag">H1</span><span>一级标题</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('h2')}>
-                  <span className="qe-fmt-menu-tag">H2</span><span>二级标题</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('h3')}>
-                  <span className="qe-fmt-menu-tag">H3</span><span>三级标题</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('quote')}>
-                  <span className="qe-fmt-menu-tag">&gt;</span><span>引用块</span>
-                </button>
-              </div>
-            )}
-          </div>
+          {renderDropdown({
+            id: 'heading',
+            wide: true,
+            ariaLabel: '标题与引用',
+            title: '标题与引用',
+            trigger: <span className="qe-fmt-glyph">H</span>,
+            items: [
+              ['h1', 'H1', '一级标题'],
+              ['h2', 'H2', '二级标题'],
+              ['h3', 'H3', '三级标题'],
+              ['quote', '>', '引用块'],
+            ],
+          })}
 
           <button
             type="button"
@@ -330,41 +350,25 @@ export function EditorFormatBar({
             </svg>
           </button>
 
-          <div className="qe-fmt-anchor">
-            <button
-              type="button"
-              className={`qe-fmt-btn qe-fmt-btn--wide${menu === 'list' ? ' is-active' : ''}`}
-              aria-label="列表与分割线"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'list'}
-              title="列表与分割线"
-              onMouseDown={keepFocus}
-              onClick={() => setMenu((cur) => (cur === 'list' ? null : 'list'))}
-            >
+          {renderDropdown({
+            id: 'list',
+            wide: true,
+            ariaLabel: '列表与分割线',
+            title: '列表与分割线',
+            trigger: (
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true">
                 <circle cx="5" cy="7" r="1.2" fill="currentColor" stroke="none" />
                 <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
                 <circle cx="5" cy="17" r="1.2" fill="currentColor" stroke="none" />
                 <path d="M9.5 7h10M9.5 12h10M9.5 17h10" />
               </svg>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m3 4.5 3 3 3-3" />
-              </svg>
-            </button>
-            {menu === 'list' && (
-              <div className="qe-fmt-menu" role="menu">
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('list')}>
-                  <span className="qe-fmt-menu-tag">•</span><span>无序列表</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('ol')}>
-                  <span className="qe-fmt-menu-tag">1.</span><span>有序列表</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('hr')}>
-                  <span className="qe-fmt-menu-tag">—</span><span>分割线</span>
-                </button>
-              </div>
-            )}
-          </div>
+            ),
+            items: [
+              ['list', '•', '无序列表'],
+              ['ol', '1.', '有序列表'],
+              ['hr', '—', '分割线'],
+            ],
+          })}
 
           <span className="qe-fmt-sep" aria-hidden="true" />
 
@@ -389,42 +393,24 @@ export function EditorFormatBar({
             <span className="qe-fmt-glyph qe-fmt-glyph--italic">I</span>
           </button>
 
-          <div className="qe-fmt-anchor">
-            <button
-              type="button"
-              className={`qe-fmt-btn qe-fmt-btn--wide${menu === 'inline' ? ' is-active' : ''}`}
-              aria-label="标记与行内样式"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'inline'}
-              title="高亮 / 下划线 / 删除线 / 代码"
-              onMouseDown={keepFocus}
-              onClick={() => setMenu((cur) => (cur === 'inline' ? null : 'inline'))}
-            >
+          {renderDropdown({
+            id: 'inline',
+            wide: true,
+            ariaLabel: '标记与行内样式',
+            title: '高亮 / 下划线 / 删除线 / 代码',
+            trigger: (
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="m9 11-6 6v3h9l3-3" />
                 <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
               </svg>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m3 4.5 3 3 3-3" />
-              </svg>
-            </button>
-            {menu === 'inline' && (
-              <div className="qe-fmt-menu" role="menu">
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('highlight')}>
-                  <span className="qe-fmt-menu-tag">==</span><span>高亮马克笔 (⇧⌘M)</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('underline')}>
-                  <span className="qe-fmt-menu-tag">U</span><span>下划线 (⌘U)</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('strike')}>
-                  <span className="qe-fmt-menu-tag">S</span><span>删除线 (⇧⌘U)</span>
-                </button>
-                <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('code')}>
-                  <span className="qe-fmt-menu-tag">` `</span><span>行内代码</span>
-                </button>
-              </div>
-            )}
-          </div>
+            ),
+            items: [
+              ['highlight', '==', '高亮马克笔 (⇧⌘M)'],
+              ['underline', 'U', '下划线 (⌘U)'],
+              ['strike', 'S', '删除线 (⇧⌘U)'],
+              ['code', '` `', '行内代码'],
+            ],
+          })}
 
           <span className="qe-fmt-sep" aria-hidden="true" />
 
@@ -535,56 +521,42 @@ export function EditorFormatBar({
         </>
       )}
 
-      {canEdit && (
-        <div className="qe-fmt-anchor">
-          <button
-            type="button"
-            className={`qe-fmt-btn${menu === 'more' ? ' is-active' : ''}`}
-            aria-label="更多插入选项"
-            aria-haspopup="menu"
-            aria-expanded={menu === 'more'}
-            title="更多"
-            onMouseDown={keepFocus}
-            onClick={() => setMenu((cur) => (cur === 'more' ? null : 'more'))}
-          >
+      {canEdit &&
+        renderDropdown({
+          id: 'more',
+          menuEnd: true,
+          ariaLabel: '更多插入选项',
+          title: '更多',
+          trigger: (
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <circle cx="12" cy="5.5" r="1.6" />
               <circle cx="12" cy="12" r="1.6" />
               <circle cx="12" cy="18.5" r="1.6" />
             </svg>
-          </button>
-          {menu === 'more' && (
-            <div className="qe-fmt-menu qe-fmt-menu--end" role="menu">
-              <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('codeBlock')}>
-                <span className="qe-fmt-menu-tag">{'{}'}</span><span>代码块</span>
+          ),
+          items: [
+            ['codeBlock', '{}', '代码块'],
+            ['wikilink', '[[', '笔记双链'],
+            ['footnote', '[^]', '插入脚注'],
+          ],
+          footer: onClose && (
+            <>
+              <div className="qe-fmt-menu-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="qe-fmt-menu-item"
+                onMouseDown={keepFocus}
+                onClick={() => {
+                  setMenu(null);
+                  onClose();
+                }}
+              >
+                <span className="qe-fmt-menu-tag">×</span><span>收起工具栏</span>
               </button>
-              <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('wikilink')}>
-                <span className="qe-fmt-menu-tag">[[</span><span>笔记双链</span>
-              </button>
-              <button type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd('footnote')}>
-                <span className="qe-fmt-menu-tag">[^]</span><span>插入脚注</span>
-              </button>
-              {onClose && (
-                <>
-                  <div className="qe-fmt-menu-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="qe-fmt-menu-item"
-                    onMouseDown={keepFocus}
-                    onClick={() => {
-                      setMenu(null);
-                      onClose();
-                    }}
-                  >
-                    <span className="qe-fmt-menu-tag">×</span><span>收起工具栏</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+            </>
+          ),
+        })}
     </div>
   );
 }
