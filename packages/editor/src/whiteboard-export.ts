@@ -74,7 +74,7 @@ export function hasAnyExportMetadata(meta: ImageExportMetadata | undefined): boo
 }
 
 /** Builds an Adobe XMP RDF packet readable by macOS Finder, Preview, Photos, Lightroom, and ExifTool. */
-export function buildXmpPacket(meta: ImageExportMetadata, createdIso?: string): string {
+function buildXmpPacket(meta: ImageExportMetadata, createdIso?: string): string {
   const descAttrs: string[] = [
     'rdf:about=""',
     'xmlns:dc="http://purl.org/dc/elements/1.1/"',
@@ -432,7 +432,7 @@ export function buildExportFilename(
   return `${base}-${stamp}.${format}`;
 }
 
-export function mimeForExportFormat(format: WhiteboardExportFormat): string {
+function mimeForExportFormat(format: WhiteboardExportFormat): string {
   switch (format) {
     case 'jpg':
       return 'image/jpeg';

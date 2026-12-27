@@ -177,15 +177,9 @@ type DragAction =
   | { kind: 'mosaic'; startX: number; startY: number; x: number; y: number; w: number; h: number }
   | { kind: 'erase'; dirty: boolean }
   | { kind: 'move-multi'; startX: number; startY: number; origScene: WhiteboardScene; items: NonNullSelectedItem[]; moved: boolean }
-  | { kind: 'move-shape'; id: number; startX: number; startY: number; orig: WhiteboardShape; moved: boolean }
-  | { kind: 'move-stroke'; index: number; startX: number; startY: number; orig: WhiteboardStroke; moved: boolean }
   | { kind: 'resize-shape'; id: number; corner: ShapeCorner; anchorX: number; anchorY: number; orig: WhiteboardShape; moved: boolean }
   | { kind: 'drag-arrow-handle'; id: number; handle: ArrowHandle; orig: WhiteboardShape; moved: boolean }
-  | { kind: 'move-image'; id: number; startX: number; startY: number; orig: WhiteboardImage; moved: boolean }
-  | { kind: 'resize-image'; id: number; startX: number; orig: WhiteboardImage; ratio: number; moved: boolean }
-  | { kind: 'move-counter'; id: number; startX: number; startY: number; orig: WhiteboardCounter; moved: boolean }
-  | { kind: 'move-text'; id: number; startX: number; startY: number; orig: WhiteboardText; moved: boolean }
-  | { kind: 'move-mosaic'; id: number; startX: number; startY: number; orig: WhiteboardMosaic; moved: boolean };
+  | { kind: 'resize-image'; id: number; startX: number; orig: WhiteboardImage; ratio: number; moved: boolean };
 
 export const EMPTY_WHITEBOARD_BLOCK = '```whiteboard\n{"v":1,"h":300,"strokes":[]}\n```';
 
@@ -992,12 +986,7 @@ function drawStroke(
 }
 
 function distanceToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
-  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  return projectPointToSegment(px, py, x1, y1, x2, y2).dist;
 }
 
 function distanceToStroke(stroke: WhiteboardStroke, x: number, y: number): number {
@@ -1442,6 +1431,32 @@ function sameSelectedItem(a: NonNullSelectedItem, b: NonNullSelectedItem): boole
   return a.kind !== 'stroke' && b.kind !== 'stroke' && a.id === b.id;
 }
 
+function getTextDims(
+  t: WhiteboardText,
+  textCache: Map<number, { w: number; h: number }>,
+): { w: number; h: number } {
+  const fs = t.fs ?? 16;
+  return textCache.get(t.id) ?? { w: Math.max(24, t.text.length * fs), h: fs * 1.4 };
+}
+
+function partitionSelectedItems(items: ReadonlyArray<NonNullSelectedItem>) {
+  const shapeIds = new Set<number>();
+  const strokeIdxs = new Set<number>();
+  const imageIds = new Set<number>();
+  const counterIds = new Set<number>();
+  const textIds = new Set<number>();
+  const mosaicIds = new Set<number>();
+  for (const it of items) {
+    if (it.kind === 'shape') shapeIds.add(it.id);
+    else if (it.kind === 'stroke') strokeIdxs.add(it.index);
+    else if (it.kind === 'image') imageIds.add(it.id);
+    else if (it.kind === 'counter') counterIds.add(it.id);
+    else if (it.kind === 'text') textIds.add(it.id);
+    else mosaicIds.add(it.id);
+  }
+  return { shapeIds, strokeIdxs, imageIds, counterIds, textIds, mosaicIds };
+}
+
 function getSelectedItemBBox(
   scene: WhiteboardScene,
   item: NonNullSelectedItem,
@@ -1469,10 +1484,7 @@ function getSelectedItemBBox(
   if (item.kind === 'text') {
     const t = scene.texts.find((x) => x.id === item.id);
     if (!t) return null;
-    const dims = textCache.get(t.id) ?? {
-      w: Math.max(24, t.text.length * (t.fs ?? 16)),
-      h: (t.fs ?? 16) * 1.4,
-    };
+    const dims = getTextDims(t, textCache);
     return [t.x - 4, t.y - 3, t.x + dims.w + 4, t.y + dims.h + 3];
   }
   const m = scene.mosaics.find((x) => x.id === item.id);
@@ -1513,39 +1525,10 @@ function collectItemsInRect(
   const minY = Math.min(ry1, ry2);
   const maxX = Math.max(rx1, rx2);
   const maxY = Math.max(ry1, ry2);
-  const out: NonNullSelectedItem[] = [];
-  for (const sh of scene.shapes) {
-    if (bboxIntersects(getTightShapeBBox(sh), minX, minY, maxX, maxY)) out.push({ kind: 'shape', id: sh.id });
-  }
-  for (let i = 0; i < scene.strokes.length; i += 1) {
-    if (bboxIntersects(getStrokeBBox(scene.strokes[i]!, strokeCache), minX, minY, maxX, maxY)) {
-      out.push({ kind: 'stroke', index: i });
-    }
-  }
-  for (const im of scene.images) {
-    if (bboxIntersects(getTightImageBBox(im), minX, minY, maxX, maxY)) out.push({ kind: 'image', id: im.id });
-  }
-  for (const ct of scene.counters) {
-    const r = (ct.r ?? 15) + 3;
-    if (bboxIntersects([ct.x - r, ct.y - r, ct.x + r, ct.y + r], minX, minY, maxX, maxY)) {
-      out.push({ kind: 'counter', id: ct.id });
-    }
-  }
-  for (const t of scene.texts) {
-    const dims = textCache.get(t.id) ?? {
-      w: Math.max(24, t.text.length * (t.fs ?? 16)),
-      h: (t.fs ?? 16) * 1.4,
-    };
-    if (bboxIntersects([t.x - 4, t.y - 3, t.x + dims.w + 4, t.y + dims.h + 3], minX, minY, maxX, maxY)) {
-      out.push({ kind: 'text', id: t.id });
-    }
-  }
-  for (const m of scene.mosaics) {
-    if (bboxIntersects([m.x, m.y, m.x + m.w, m.y + m.h], minX, minY, maxX, maxY)) {
-      out.push({ kind: 'mosaic', id: m.id });
-    }
-  }
-  return out;
+  return collectAllSceneItems(scene).filter((it) => {
+    const b = getSelectedItemBBox(scene, it, strokeCache, textCache);
+    return b !== null && bboxIntersects(b, minX, minY, maxX, maxY);
+  });
 }
 
 function collectAllSceneItems(scene: WhiteboardScene): NonNullSelectedItem[] {
@@ -1559,6 +1542,57 @@ function collectAllSceneItems(scene: WhiteboardScene): NonNullSelectedItem[] {
   return out;
 }
 
+function hitTestSelectTarget(
+  scene: WhiteboardScene,
+  x: number,
+  y: number,
+  currentSelected: SelectedItem,
+  strokeCache: WeakMap<WhiteboardStroke, BBox>,
+  textCache: Map<number, { w: number; h: number }>,
+): { item: NonNullSelectedItem; arrowCurveShape?: WhiteboardShape } | null {
+  for (let i = scene.counters.length - 1; i >= 0; i -= 1) {
+    const ct = scene.counters[i]!;
+    if (Math.hypot(x - ct.x, y - ct.y) <= (ct.r ?? 15) + 6) return { item: { kind: 'counter', id: ct.id } };
+  }
+  for (let i = scene.texts.length - 1; i >= 0; i -= 1) {
+    const t = scene.texts[i]!;
+    const dims = getTextDims(t, textCache);
+    if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
+      return { item: { kind: 'text', id: t.id } };
+    }
+  }
+  for (let i = scene.shapes.length - 1; i >= 0; i -= 1) {
+    const sh = scene.shapes[i]!;
+    if (sh.k === 'arrow') {
+      const [mx, my] = getArrowMidpoint(sh);
+      if (Math.hypot(x - mx, y - my) <= 12) {
+        return { item: { kind: 'shape', id: sh.id }, arrowCurveShape: sh };
+      }
+    }
+    if (hitTestShape(sh, x, y, 12)) return { item: { kind: 'shape', id: sh.id } };
+  }
+  for (let i = scene.strokes.length - 1; i >= 0; i -= 1) {
+    const st = scene.strokes[i]!;
+    const box = getStrokeBBox(st, strokeCache);
+    if (x < box[0] - 18 || x > box[2] + 18 || y < box[1] - 18 || y > box[3] + 18) continue;
+    const tol = st.t === 'highlighter' ? Math.max(18, st.w * 2.5) : Math.max(12, st.w * 2 + 6);
+    if (distanceToStroke(st, x, y) <= tol) return { item: { kind: 'stroke', index: i } };
+  }
+  if (currentSelected?.kind === 'shape') {
+    const selShape = scene.shapes.find((sh) => sh.id === currentSelected.id);
+    if (selShape && hitTestShapeInterior(selShape, x, y)) return { item: currentSelected };
+  }
+  for (let i = scene.mosaics.length - 1; i >= 0; i -= 1) {
+    const m = scene.mosaics[i]!;
+    if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) return { item: { kind: 'mosaic', id: m.id } };
+  }
+  for (let i = scene.images.length - 1; i >= 0; i -= 1) {
+    const im = scene.images[i]!;
+    if (hitTestImage(im, x, y)) return { item: { kind: 'image', id: im.id } };
+  }
+  return null;
+}
+
 function hitTestTopItem(
   scene: WhiteboardScene,
   x: number,
@@ -1566,41 +1600,7 @@ function hitTestTopItem(
   strokeCache: WeakMap<WhiteboardStroke, BBox>,
   textCache: Map<number, { w: number; h: number }>,
 ): NonNullSelectedItem | null {
-  for (let i = scene.counters.length - 1; i >= 0; i -= 1) {
-    const ct = scene.counters[i]!;
-    if (Math.hypot(x - ct.x, y - ct.y) <= (ct.r ?? 15) + 6) return { kind: 'counter', id: ct.id };
-  }
-  for (let i = scene.texts.length - 1; i >= 0; i -= 1) {
-    const t = scene.texts[i]!;
-    const dims = textCache.get(t.id) ?? { w: Math.max(24, t.text.length * (t.fs ?? 16)), h: (t.fs ?? 16) * 1.4 };
-    if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
-      return { kind: 'text', id: t.id };
-    }
-  }
-  for (let i = scene.shapes.length - 1; i >= 0; i -= 1) {
-    const sh = scene.shapes[i]!;
-    if (sh.k === 'arrow') {
-      const [mx, my] = getArrowMidpoint(sh);
-      if (Math.hypot(x - mx, y - my) <= 12) return { kind: 'shape', id: sh.id };
-    }
-    if (hitTestShape(sh, x, y, 12)) return { kind: 'shape', id: sh.id };
-  }
-  for (let i = scene.strokes.length - 1; i >= 0; i -= 1) {
-    const st = scene.strokes[i]!;
-    const box = getStrokeBBox(st, strokeCache);
-    if (x < box[0] - 18 || x > box[2] + 18 || y < box[1] - 18 || y > box[3] + 18) continue;
-    const tol = st.t === 'highlighter' ? Math.max(18, st.w * 2.5) : Math.max(12, st.w * 2 + 6);
-    if (distanceToStroke(st, x, y) <= tol) return { kind: 'stroke', index: i };
-  }
-  for (let i = scene.mosaics.length - 1; i >= 0; i -= 1) {
-    const m = scene.mosaics[i]!;
-    if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) return { kind: 'mosaic', id: m.id };
-  }
-  for (let i = scene.images.length - 1; i >= 0; i -= 1) {
-    const im = scene.images[i]!;
-    if (hitTestImage(im, x, y)) return { kind: 'image', id: im.id };
-  }
-  return null;
+  return hitTestSelectTarget(scene, x, y, null, strokeCache, textCache)?.item ?? null;
 }
 
 function translateSelectedItems(
@@ -1609,20 +1609,8 @@ function translateSelectedItems(
   dx: number,
   dy: number,
 ): WhiteboardScene {
-  const shapeIds = new Set<number>();
-  const strokeIdxs = new Set<number>();
-  const imageIds = new Set<number>();
-  const counterIds = new Set<number>();
-  const textIds = new Set<number>();
-  const mosaicIds = new Set<number>();
-  for (const it of items) {
-    if (it.kind === 'shape') shapeIds.add(it.id);
-    else if (it.kind === 'stroke') strokeIdxs.add(it.index);
-    else if (it.kind === 'image') imageIds.add(it.id);
-    else if (it.kind === 'counter') counterIds.add(it.id);
-    else if (it.kind === 'text') textIds.add(it.id);
-    else mosaicIds.add(it.id);
-  }
+  const { shapeIds, strokeIdxs, imageIds, counterIds, textIds, mosaicIds } =
+    partitionSelectedItems(items);
   const hasBindingTarget = (b: WhiteboardSnapBinding | undefined) => {
     if (!b) return false;
     if (b.k === 's') return shapeIds.has(b.id);
@@ -2530,7 +2518,6 @@ export function WhiteboardBlock({
           const uploaded = await onUploadImage(file);
           if (!uploaded?.url || !isSafeLiveUrl(uploaded.url)) continue;
           let measureUrl = uploaded.url;
-          let revokeMeasure: (() => void) | undefined;
           if (
             resolveAssetUrl &&
             (uploaded.url.startsWith('/api/uploads/files/') ||
@@ -2541,11 +2528,9 @@ export function WhiteboardBlock({
               const entry = typeof res === 'string' ? { url: res } : res;
               resolvedBlobMapRef.current.set(uploaded.url, entry);
               measureUrl = entry.url;
-              revokeMeasure = undefined;
             }
           }
           const dim = await measureImageDimensions(measureUrl);
-          if (revokeMeasure) revokeMeasure();
           const maxW = Math.min(260, stageW * 0.62);
           const scale = Math.min(1, maxW / Math.max(1, dim.w));
           const w = round1(Math.max(48, dim.w * scale));
@@ -2606,7 +2591,7 @@ export function WhiteboardBlock({
     const nextImages = cur.images.filter((im) => !hitTestImage(im, wx, wy));
     const nextCounters = cur.counters.filter((ct) => Math.hypot(wx - ct.x, wy - ct.y) > (ct.r ?? 15) + 6);
     const nextTexts = cur.texts.filter((t) => {
-      const dims = textBoxCacheRef.current.get(t.id) ?? { w: Math.max(24, t.text.length * (t.fs ?? 16)), h: (t.fs ?? 16) * 1.4 };
+      const dims = getTextDims(t, textBoxCacheRef.current);
       return !(wx >= t.x - 6 && wx <= t.x + dims.w + 6 && wy >= t.y - 4 && wy <= t.y + dims.h + 4);
     });
     const nextMosaics = cur.mosaics.filter((m) => !(wx >= m.x && wx <= m.x + m.w && wy >= m.y && wy <= m.y + m.h));
@@ -2770,117 +2755,38 @@ export function WhiteboardBlock({
           return;
         }
       }
-      for (let i = cur.counters.length - 1; i >= 0; i -= 1) {
-        const ct = cur.counters[i]!;
-        if (Math.hypot(x - ct.x, y - ct.y) <= (ct.r ?? 15) + 6) {
-          setSingleSelected({ kind: 'counter', id: ct.id });
-          setDragging(true);
-          actionRef.current = { kind: 'move-counter', id: ct.id, startX: x, startY: y, orig: ct, moved: false };
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.texts.length - 1; i >= 0; i -= 1) {
-        const t = cur.texts[i]!;
-        const dims = textBoxCacheRef.current.get(t.id) ?? { w: Math.max(24, t.text.length * (t.fs ?? 16)), h: (t.fs ?? 16) * 1.4 };
-        if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
-          setSingleSelected({ kind: 'text', id: t.id });
-          setDragging(true);
-          actionRef.current = { kind: 'move-text', id: t.id, startX: x, startY: y, orig: t, moved: false };
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.shapes.length - 1; i >= 0; i -= 1) {
-        const sh = cur.shapes[i]!;
-        if (sh.k === 'arrow') {
-          const [mx, my] = getArrowMidpoint(sh);
-          if (Math.hypot(x - mx, y - my) <= 12) {
-            setSingleSelected({ kind: 'shape', id: sh.id });
-            setDragging(true);
-            actionRef.current = {
-              kind: 'drag-arrow-handle',
-              id: sh.id,
-              handle: 'curve',
-              orig: sh,
-              moved: false,
-            };
-            setCanvasCursor('grabbing');
-            return;
-          }
-        }
-        if (hitTestShape(sh, x, y, 12)) {
-          setSingleSelected({ kind: 'shape', id: sh.id });
-          setDragging(true);
+      const hitTarget = hitTestSelectTarget(
+        cur,
+        x,
+        y,
+        curSingle,
+        strokeBBoxCacheRef.current,
+        textBoxCacheRef.current,
+      );
+      if (hitTarget) {
+        setSingleSelected(hitTarget.item);
+        setDragging(true);
+        if (hitTarget.arrowCurveShape) {
           actionRef.current = {
-            kind: 'move-shape',
-            id: sh.id,
+            kind: 'drag-arrow-handle',
+            id: hitTarget.arrowCurveShape.id,
+            handle: 'curve',
+            orig: hitTarget.arrowCurveShape,
+            moved: false,
+          };
+          setCanvasCursor('grabbing');
+        } else {
+          actionRef.current = {
+            kind: 'move-multi',
             startX: x,
             startY: y,
-            orig: sh,
+            origScene: cur,
+            items: [hitTarget.item],
             moved: false,
           };
           setCanvasCursor('move');
-          return;
         }
-      }
-      for (let i = cur.strokes.length - 1; i >= 0; i -= 1) {
-        const st = cur.strokes[i]!;
-        const box = getStrokeBBox(st, strokeBBoxCacheRef.current);
-        if (x < box[0] - 18 || x > box[2] + 18 || y < box[1] - 18 || y > box[3] + 18) {
-          continue;
-        }
-        const tol = st.t === 'highlighter' ? Math.max(18, st.w * 2.5) : Math.max(12, st.w * 2 + 6);
-        if (distanceToStroke(st, x, y) <= tol) {
-          setSingleSelected({ kind: 'stroke', index: i });
-          setDragging(true);
-          actionRef.current = { kind: 'move-stroke', index: i, startX: x, startY: y, orig: st, moved: false };
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      if (curSingle?.kind === 'shape') {
-        const selShape = cur.shapes.find((sh) => sh.id === curSingle.id);
-        if (selShape && hitTestShapeInterior(selShape, x, y)) {
-          setDragging(true);
-          actionRef.current = {
-            kind: 'move-shape',
-            id: selShape.id,
-            startX: x,
-            startY: y,
-            orig: selShape,
-            moved: false,
-          };
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.mosaics.length - 1; i >= 0; i -= 1) {
-        const m = cur.mosaics[i]!;
-        if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) {
-          setSingleSelected({ kind: 'mosaic', id: m.id });
-          setDragging(true);
-          actionRef.current = { kind: 'move-mosaic', id: m.id, startX: x, startY: y, orig: m, moved: false };
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.images.length - 1; i >= 0; i -= 1) {
-        const im = cur.images[i]!;
-        if (hitTestImage(im, x, y)) {
-          setSingleSelected({ kind: 'image', id: im.id });
-          setDragging(true);
-          actionRef.current = {
-            kind: 'move-image',
-            id: im.id,
-            startX: x,
-            startY: y,
-            orig: im,
-            moved: false,
-          };
-          setCanvasCursor('move');
-          return;
-        }
+        return;
       }
       applySelection([]);
       setDragging(true);
@@ -3023,76 +2929,18 @@ export function WhiteboardBlock({
           return;
         }
       }
-      for (let i = cur.counters.length - 1; i >= 0; i -= 1) {
-        const ct = cur.counters[i]!;
-        if (Math.hypot(x - ct.x, y - ct.y) <= (ct.r ?? 15) + 6) {
-          if (hovered?.kind !== 'counter' || hovered.id !== ct.id) setHovered({ kind: 'counter', id: ct.id });
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.texts.length - 1; i >= 0; i -= 1) {
-        const t = cur.texts[i]!;
-        const dims = textBoxCacheRef.current.get(t.id) ?? { w: Math.max(24, t.text.length * (t.fs ?? 16)), h: (t.fs ?? 16) * 1.4 };
-        if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
-          if (hovered?.kind !== 'text' || hovered.id !== t.id) setHovered({ kind: 'text', id: t.id });
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.shapes.length - 1; i >= 0; i -= 1) {
-        const sh = cur.shapes[i]!;
-        if (sh.k === 'arrow') {
-          const [mx, my] = getArrowMidpoint(sh);
-          if (Math.hypot(x - mx, y - my) <= 12) {
-            if (hovered?.kind !== 'shape' || hovered.id !== sh.id) setHovered({ kind: 'shape', id: sh.id });
-            setCanvasCursor('grab');
-            return;
-          }
-        }
-        if (hitTestShape(sh, x, y, 12)) {
-          if (hovered?.kind !== 'shape' || hovered.id !== sh.id) setHovered({ kind: 'shape', id: sh.id });
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.strokes.length - 1; i >= 0; i -= 1) {
-        const st = cur.strokes[i]!;
-        const box = getStrokeBBox(st, strokeBBoxCacheRef.current);
-        if (x < box[0] - 18 || x > box[2] + 18 || y < box[1] - 18 || y > box[3] + 18) {
-          continue;
-        }
-        const tol = st.t === 'highlighter' ? Math.max(18, st.w * 2.5) : Math.max(12, st.w * 2 + 6);
-        if (distanceToStroke(st, x, y) <= tol) {
-          if (hovered?.kind !== 'stroke' || hovered.index !== i) setHovered({ kind: 'stroke', index: i });
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      const curHoverSel = selectedRef.current;
-      if (curHoverSel?.kind === 'shape') {
-        const selShape = cur.shapes.find((sh) => sh.id === curHoverSel.id);
-        if (selShape && hitTestShapeInterior(selShape, x, y)) {
-          if (hovered?.kind !== 'shape' || hovered.id !== selShape.id) setHovered(curHoverSel);
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.mosaics.length - 1; i >= 0; i -= 1) {
-        const m = cur.mosaics[i]!;
-        if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) {
-          if (hovered?.kind !== 'mosaic' || hovered.id !== m.id) setHovered({ kind: 'mosaic', id: m.id });
-          setCanvasCursor('move');
-          return;
-        }
-      }
-      for (let i = cur.images.length - 1; i >= 0; i -= 1) {
-        const im = cur.images[i]!;
-        if (hitTestImage(im, x, y)) {
-          if (hovered?.kind !== 'image' || hovered.id !== im.id) setHovered({ kind: 'image', id: im.id });
-          setCanvasCursor('move');
-          return;
-        }
+      const hoverHit = hitTestSelectTarget(
+        cur,
+        x,
+        y,
+        selectedRef.current,
+        strokeBBoxCacheRef.current,
+        textBoxCacheRef.current,
+      );
+      if (hoverHit) {
+        if (!hovered || !sameSelectedItem(hovered, hoverHit.item)) setHovered(hoverHit.item);
+        setCanvasCursor(hoverHit.arrowCurveShape ? 'grab' : 'move');
+        return;
       }
       if (hovered) setHovered(null);
       if (canvasCursor) setCanvasCursor('');
@@ -3101,7 +2949,7 @@ export function WhiteboardBlock({
 
     ev.preventDefault();
 
-    if (act.kind === 'marquee') {
+    if (act.kind === 'marquee' || act.kind === 'mosaic') {
       act.x = round1(Math.min(act.startX, x));
       act.y = round1(Math.min(act.startY, y));
       act.w = round1(Math.abs(x - act.startX));
@@ -3114,59 +2962,6 @@ export function WhiteboardBlock({
       const dy = y - act.startY;
       if (Math.hypot(dx, dy) > 1.5) act.moved = true;
       const next = translateSelectedItems(act.origScene, act.items, dx, dy);
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
-    if (act.kind === 'mosaic') {
-      act.x = round1(Math.min(act.startX, x));
-      act.y = round1(Math.min(act.startY, y));
-      act.w = round1(Math.abs(x - act.startX));
-      act.h = round1(Math.abs(y - act.startY));
-      schedulePaint(latestSceneRef.current, act);
-      return;
-    }
-    if (act.kind === 'move-counter') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const cur = latestSceneRef.current;
-      const next = syncBoundArrows({
-        ...cur,
-        counters: cur.counters.map((ct) =>
-          ct.id === act.id ? { ...ct, x: round1(act.orig.x + dx), y: round1(act.orig.y + dy) } : ct,
-        ),
-      });
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
-    if (act.kind === 'move-text') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const cur = latestSceneRef.current;
-      const next: WhiteboardScene = {
-        ...cur,
-        texts: cur.texts.map((t) =>
-          t.id === act.id ? { ...t, x: round1(act.orig.x + dx), y: round1(act.orig.y + dy) } : t,
-        ),
-      };
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
-    if (act.kind === 'move-mosaic') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const cur = latestSceneRef.current;
-      const next = syncBoundArrows({
-        ...cur,
-        mosaics: cur.mosaics.map((m) =>
-          m.id === act.id ? { ...m, x: round1(act.orig.x + dx), y: round1(act.orig.y + dy) } : m,
-        ),
-      });
       latestSceneRef.current = next;
       schedulePaint(next);
       return;
@@ -3211,56 +3006,6 @@ export function WhiteboardBlock({
       schedulePaint(latestSceneRef.current, act);
       return;
     }
-    if (act.kind === 'move-stroke') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const movedPts = act.orig.p.map((val, idx) => round1(val + (idx % 2 === 0 ? dx : dy)));
-      const cur = latestSceneRef.current;
-      const next: WhiteboardScene = {
-        ...cur,
-        strokes: cur.strokes.map((st, idx) =>
-          idx === act.index ? { ...st, p: movedPts } : st,
-        ),
-      };
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
-    if (act.kind === 'move-shape') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const hasCtrl = typeof act.orig.cx === 'number' && typeof act.orig.cy === 'number';
-      const cur = latestSceneRef.current;
-      const next = syncBoundArrows({
-        ...cur,
-        shapes: cur.shapes.map((sh) => {
-          if (sh.id !== act.id) return sh;
-          const moved: WhiteboardShape = {
-            ...sh,
-            x1: round1(act.orig.x1 + dx),
-            y1: round1(act.orig.y1 + dy),
-            x2: round1(act.orig.x2 + dx),
-            y2: round1(act.orig.y2 + dy),
-            ...(hasCtrl
-              ? {
-                  cx: round1((act.orig.cx as number) + dx),
-                  cy: round1((act.orig.cy as number) + dy),
-                }
-              : {}),
-          };
-          if (moved.k === 'arrow') {
-            delete moved.from;
-            delete moved.to;
-          }
-          return moved;
-        }),
-      });
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
     if (act.kind === 'resize-shape') {
       act.moved = true;
       const [nx, ny] = constrainShapePoint(act.orig.k, act.anchorX, act.anchorY, x, y, ev.shiftKey);
@@ -3293,67 +3038,35 @@ export function WhiteboardBlock({
               cy: round1(2 * y - 0.5 * (act.orig.y1 + act.orig.y2)),
             };
           }
-          if (act.handle === 'start') {
-            const snap = findNearestSnapAnchor(cur, x, y, sh.id);
-            snapIndicatorRef.current = snap ? { x: snap.x, y: snap.y } : null;
-            const [tx, ty] = snap
-              ? [snap.x, snap.y]
-              : constrainShapePoint('arrow', act.orig.x2, act.orig.y2, x, y, ev.shiftKey);
-            const hasCtrl = typeof act.orig.cx === 'number' && typeof act.orig.cy === 'number';
-            const updated: WhiteboardShape = {
-              ...sh,
-              x1: tx,
-              y1: ty,
-              ...(hasCtrl
-                ? {
-                    cx: round1((act.orig.cx as number) + (tx - act.orig.x1) * 0.5),
-                    cy: round1((act.orig.cy as number) + (ty - act.orig.y1) * 0.5),
-                  }
-                : {}),
-            };
-            if (snap) updated.from = snap.binding;
-            else delete updated.from;
-            return updated;
-          }
+          const isStart = act.handle === 'start';
           const snap = findNearestSnapAnchor(cur, x, y, sh.id);
           snapIndicatorRef.current = snap ? { x: snap.x, y: snap.y } : null;
+          const [ax, ay] = isStart ? [act.orig.x2, act.orig.y2] : [act.orig.x1, act.orig.y1];
+          const [ox, oy] = isStart ? [act.orig.x1, act.orig.y1] : [act.orig.x2, act.orig.y2];
           const [tx, ty] = snap
             ? [snap.x, snap.y]
-            : constrainShapePoint('arrow', act.orig.x1, act.orig.y1, x, y, ev.shiftKey);
+            : constrainShapePoint('arrow', ax, ay, x, y, ev.shiftKey);
           const hasCtrl = typeof act.orig.cx === 'number' && typeof act.orig.cy === 'number';
           const updated: WhiteboardShape = {
             ...sh,
-            x2: tx,
-            y2: ty,
+            ...(isStart ? { x1: tx, y1: ty } : { x2: tx, y2: ty }),
             ...(hasCtrl
               ? {
-                  cx: round1((act.orig.cx as number) + (tx - act.orig.x2) * 0.5),
-                  cy: round1((act.orig.cy as number) + (ty - act.orig.y2) * 0.5),
+                  cx: round1((act.orig.cx as number) + (tx - ox) * 0.5),
+                  cy: round1((act.orig.cy as number) + (ty - oy) * 0.5),
                 }
               : {}),
           };
-          if (snap) updated.to = snap.binding;
-          else delete updated.to;
+          if (isStart) {
+            if (snap) updated.from = snap.binding;
+            else delete updated.from;
+          } else {
+            if (snap) updated.to = snap.binding;
+            else delete updated.to;
+          }
           return updated;
         }),
       };
-      latestSceneRef.current = next;
-      schedulePaint(next);
-      return;
-    }
-    if (act.kind === 'move-image') {
-      const dx = x - act.startX;
-      const dy = y - act.startY;
-      if (Math.hypot(dx, dy) > 1.5) act.moved = true;
-      const cur = latestSceneRef.current;
-      const next = syncBoundArrows({
-        ...cur,
-        images: cur.images.map((im) =>
-          im.id === act.id
-            ? { ...im, x: round1(act.orig.x + dx), y: round1(act.orig.y + dy) }
-            : im,
-        ),
-      });
       latestSceneRef.current = next;
       schedulePaint(next);
       return;
@@ -3472,15 +3185,9 @@ export function WhiteboardBlock({
       return;
     }
     if (
-      (act.kind === 'move-shape' ||
-        act.kind === 'move-stroke' ||
-        act.kind === 'resize-shape' ||
+      (act.kind === 'resize-shape' ||
         act.kind === 'drag-arrow-handle' ||
-        act.kind === 'move-image' ||
-        act.kind === 'resize-image' ||
-        act.kind === 'move-counter' ||
-        act.kind === 'move-text' ||
-        act.kind === 'move-mosaic') &&
+        act.kind === 'resize-image') &&
       act.moved
     ) {
       commitScene(latestSceneRef.current, true);
@@ -3496,7 +3203,7 @@ export function WhiteboardBlock({
     const cur = latestSceneRef.current;
     for (let i = cur.texts.length - 1; i >= 0; i -= 1) {
       const t = cur.texts[i]!;
-      const dims = textBoxCacheRef.current.get(t.id) ?? { w: Math.max(24, t.text.length * (t.fs ?? 16)), h: (t.fs ?? 16) * 1.4 };
+      const dims = getTextDims(t, textBoxCacheRef.current);
       if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
         setSingleSelected({ kind: 'text', id: t.id });
         setTextDraft({ id: t.id, wx: t.x, wy: t.y, value: t.text, c: t.c, fs: t.fs ?? 16 });
@@ -3613,18 +3320,7 @@ export function WhiteboardBlock({
   const updateMultiColor = (c: string) => {
     const items = multiSelectedRef.current;
     if (items.length < 2) return;
-    const shapeIds = new Set<number>();
-    const strokeIdxs = new Set<number>();
-    const imageIds = new Set<number>();
-    const counterIds = new Set<number>();
-    const textIds = new Set<number>();
-    for (const it of items) {
-      if (it.kind === 'shape') shapeIds.add(it.id);
-      else if (it.kind === 'stroke') strokeIdxs.add(it.index);
-      else if (it.kind === 'image') imageIds.add(it.id);
-      else if (it.kind === 'counter') counterIds.add(it.id);
-      else if (it.kind === 'text') textIds.add(it.id);
-    }
+    const { shapeIds, strokeIdxs, imageIds, counterIds, textIds } = partitionSelectedItems(items);
     const cur = latestSceneRef.current;
     commitScene({
       ...cur,
@@ -3641,12 +3337,7 @@ export function WhiteboardBlock({
   const updateMultiWidth = (w: number) => {
     const items = multiSelectedRef.current;
     if (items.length < 2) return;
-    const shapeIds = new Set<number>();
-    const strokeIdxs = new Set<number>();
-    for (const it of items) {
-      if (it.kind === 'shape') shapeIds.add(it.id);
-      else if (it.kind === 'stroke') strokeIdxs.add(it.index);
-    }
+    const { shapeIds, strokeIdxs } = partitionSelectedItems(items);
     const cur = latestSceneRef.current;
     commitScene({
       ...cur,
@@ -3657,45 +3348,24 @@ export function WhiteboardBlock({
 
   const deleteSelected = () => {
     const curMulti = multiSelectedRef.current;
-    if (curMulti.length >= 2) {
-      const shapeIds = new Set<number>();
-      const strokeIdxs = new Set<number>();
-      const imageIds = new Set<number>();
-      const counterIds = new Set<number>();
-      const textIds = new Set<number>();
-      const mosaicIds = new Set<number>();
-      for (const it of curMulti) {
-        if (it.kind === 'shape') shapeIds.add(it.id);
-        else if (it.kind === 'stroke') strokeIdxs.add(it.index);
-        else if (it.kind === 'image') imageIds.add(it.id);
-        else if (it.kind === 'counter') counterIds.add(it.id);
-        else if (it.kind === 'text') textIds.add(it.id);
-        else mosaicIds.add(it.id);
-      }
-      const cur = latestSceneRef.current;
-      const next: WhiteboardScene = {
-        shapes: cur.shapes.filter((s) => !shapeIds.has(s.id)),
-        strokes: cur.strokes.filter((_, idx) => !strokeIdxs.has(idx)),
-        images: cur.images.filter((im) => !imageIds.has(im.id)),
-        counters: cur.counters.filter((c) => !counterIds.has(c.id)),
-        texts: cur.texts.filter((t) => !textIds.has(t.id)),
-        mosaics: cur.mosaics.filter((m) => !mosaicIds.has(m.id)),
-      };
-      commitScene(syncBoundArrows(next, true));
-      applySelection([]);
-      return;
-    }
-    const curSel = selectedRef.current;
-    if (!curSel) return;
+    const items = curMulti.length >= 2 ? curMulti : selectedRef.current ? [selectedRef.current] : [];
+    if (items.length === 0) return;
+    const { shapeIds, strokeIdxs, imageIds, counterIds, textIds, mosaicIds } =
+      partitionSelectedItems(items);
     const cur = latestSceneRef.current;
-    let next: WhiteboardScene = cur;
-    if (curSel.kind === 'shape') next = { ...cur, shapes: cur.shapes.filter((s) => s.id !== curSel.id) };
-    else if (curSel.kind === 'stroke') next = { ...cur, strokes: cur.strokes.filter((_, idx) => idx !== curSel.index) };
-    else if (curSel.kind === 'image') next = { ...cur, images: cur.images.filter((im) => im.id !== curSel.id) };
-    else if (curSel.kind === 'counter') next = { ...cur, counters: cur.counters.filter((c) => c.id !== curSel.id) };
-    else if (curSel.kind === 'text') next = { ...cur, texts: cur.texts.filter((t) => t.id !== curSel.id) };
-    else next = { ...cur, mosaics: cur.mosaics.filter((m) => m.id !== curSel.id) };
-    commitScene(syncBoundArrows(next, true));
+    commitScene(
+      syncBoundArrows(
+        {
+          shapes: cur.shapes.filter((s) => !shapeIds.has(s.id)),
+          strokes: cur.strokes.filter((_, idx) => !strokeIdxs.has(idx)),
+          images: cur.images.filter((im) => !imageIds.has(im.id)),
+          counters: cur.counters.filter((c) => !counterIds.has(c.id)),
+          texts: cur.texts.filter((t) => !textIds.has(t.id)),
+          mosaics: cur.mosaics.filter((m) => !mosaicIds.has(m.id)),
+        },
+        true,
+      ),
+    );
     applySelection([]);
   };
 
@@ -3801,24 +3471,12 @@ export function WhiteboardBlock({
   // Screen-space anchor for element-side contextual micro-bar (snug 8px gap from tight visual edge)
   const inlineBarStyle = (() => {
     if (readOnly || dragging || textDraft) return null;
-    let box: BBox | null = null;
-    if (multiSelected.length >= 2) {
-      box = computeMultiBBox(scene, multiSelected, strokeBBoxCacheRef.current, textBoxCacheRef.current);
-    } else if (selectedShape) box = getTightShapeBBox(selectedShape);
-    else if (selectedStroke) box = getStrokeBBox(selectedStroke, strokeBBoxCacheRef.current);
-    else if (selectedImage) box = getTightImageBBox(selectedImage);
-    else if (selectedCounter) {
-      const r = (selectedCounter.r ?? 15) + 3;
-      box = [selectedCounter.x - r, selectedCounter.y - r, selectedCounter.x + r, selectedCounter.y + r];
-    } else if (selectedText) {
-      const dims = textBoxCacheRef.current.get(selectedText.id) ?? {
-        w: Math.max(24, selectedText.text.length * (selectedText.fs ?? 16)),
-        h: (selectedText.fs ?? 16) * 1.4,
-      };
-      box = [selectedText.x - 4, selectedText.y - 3, selectedText.x + dims.w + 4, selectedText.y + dims.h + 3];
-    } else if (selectedMosaic) {
-      box = [selectedMosaic.x, selectedMosaic.y, selectedMosaic.x + selectedMosaic.w, selectedMosaic.y + selectedMosaic.h];
-    }
+    const box =
+      multiSelected.length >= 2
+        ? computeMultiBBox(scene, multiSelected, strokeBBoxCacheRef.current, textBoxCacheRef.current)
+        : selected
+          ? getSelectedItemBBox(scene, selected, strokeBBoxCacheRef.current, textBoxCacheRef.current)
+          : null;
     if (!box) return null;
     const { vx, vy } = camera;
     const sLeft = box[0] - vx;
@@ -3862,8 +3520,7 @@ export function WhiteboardBlock({
         expand([ct.x - r, ct.y - r, ct.x + r, ct.y + r]);
       }
       for (const t of cur.texts) {
-        const fs = t.fs ?? 16;
-        const dims = textBoxCacheRef.current.get(t.id) ?? { w: Math.max(24, t.text.length * fs), h: fs * 1.4 };
+        const dims = getTextDims(t, textBoxCacheRef.current);
         expand([t.x - 8, t.y - 6, t.x + dims.w + 8, t.y + dims.h + 6]);
       }
       for (const m of cur.mosaics) expand([m.x, m.y, m.x + m.w, m.y + m.h]);
@@ -4001,6 +3658,31 @@ export function WhiteboardBlock({
     scene.mosaics.length > 0;
   const isEmpty = !hasContent && actionRef.current.kind === 'none';
   const isPanned = Math.hypot(camera.vx, camera.vy) > 12;
+
+  const renderColorSwatches = (opts: {
+    small?: boolean;
+    activeId?: string;
+    labelPrefix: string;
+    withTitle?: boolean;
+    withPressed?: boolean;
+    onPick: (id: string) => void;
+  }) =>
+    COLOR_SWATCHES.map((sw) => {
+      const isActive = opts.activeId === sw.id;
+      return (
+        <button
+          key={sw.id}
+          type="button"
+          className={`qe-wb-swatch${opts.small ? ' qe-wb-swatch--sm' : ''}${isActive ? ' is-active' : ''}`}
+          aria-label={`${opts.labelPrefix}${sw.label}`}
+          aria-pressed={opts.withPressed ? isActive : undefined}
+          title={opts.withTitle ? sw.label : undefined}
+          onClick={() => opts.onPick(sw.id)}
+        >
+          <span style={{ background: colorScheme === 'light' ? sw.light : sw.dark }} />
+        </button>
+      );
+    });
 
   const whiteboardContent = (
     <div
@@ -4180,94 +3862,79 @@ export function WhiteboardBlock({
             </>
           )}
 
-          <button
-            type="button"
-            className={`qe-wb-btn${tool === 'counter' ? ' is-active' : ''}`}
-            data-wb-tool="counter"
-            aria-label="序号步骤贴纸"
-            aria-pressed={tool === 'counter'}
-            title="序号步骤贴纸（点击落点自动 +1，参考 snap）"
-            onClick={() => setTool('counter')}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M10.5 9.5 12 8v8" />
-              <path d="M10 16h4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`qe-wb-btn${tool === 'text' ? ' is-active' : ''}`}
-            data-wb-tool="text"
-            aria-label="文字标注"
-            aria-pressed={tool === 'text'}
-            title="文字标注（点击输入，双击修改，参考 snap）"
-            onClick={() => setTool('text')}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 7V4h16v3" />
-              <path d="M9 20h6" />
-              <path d="M12 4v16" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`qe-wb-btn${tool === 'mosaic' ? ' is-active' : ''}`}
-            data-wb-tool="mosaic"
-            aria-label="马赛克打码"
-            aria-pressed={tool === 'mosaic'}
-            title="马赛克打码（拖拽遮盖敏感内容，参考 snap）"
-            onClick={() => setTool('mosaic')}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <rect x="4" y="4" width="16" height="16" rx="2" />
-              <rect x="4" y="4" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
-              <rect x="14.7" y="4" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
-              <rect x="9.3" y="9.3" width="5.4" height="5.4" fill="currentColor" opacity="0.5" stroke="none" />
-              <rect x="4" y="14.7" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
-              <rect x="14.7" y="14.7" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`qe-wb-btn${tool === 'eraser' ? ' is-active' : ''}`}
-            data-wb-tool="eraser"
-            aria-label="橡皮擦（触碰清除）"
-            aria-pressed={tool === 'eraser'}
-            title="橡皮擦（触碰清除笔迹 / 线框 / 贴图）"
-            onClick={() => setTool('eraser')}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-              <path d="M22 21H7" />
-            </svg>
-          </button>
+          {(
+            [
+              {
+                key: 'counter' as const,
+                label: '序号步骤贴纸',
+                title: '序号步骤贴纸（点击落点自动 +1，参考 snap）',
+                sw: 1.85,
+                icon: (<><circle cx="12" cy="12" r="9" /><path d="M10.5 9.5 12 8v8" /><path d="M10 16h4" /></>),
+              },
+              {
+                key: 'text' as const,
+                label: '文字标注',
+                title: '文字标注（点击输入，双击修改，参考 snap）',
+                sw: 1.9,
+                icon: (<><path d="M4 7V4h16v3" /><path d="M9 20h6" /><path d="M12 4v16" /></>),
+              },
+              {
+                key: 'mosaic' as const,
+                label: '马赛克打码',
+                title: '马赛克打码（拖拽遮盖敏感内容，参考 snap）',
+                sw: 1.7,
+                icon: (
+                  <>
+                    <rect x="4" y="4" width="16" height="16" rx="2" />
+                    <rect x="4" y="4" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
+                    <rect x="14.7" y="4" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
+                    <rect x="9.3" y="9.3" width="5.4" height="5.4" fill="currentColor" opacity="0.5" stroke="none" />
+                    <rect x="4" y="14.7" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
+                    <rect x="14.7" y="14.7" width="5.3" height="5.3" fill="currentColor" opacity="0.5" stroke="none" />
+                  </>
+                ),
+              },
+              {
+                key: 'eraser' as const,
+                label: '橡皮擦（触碰清除）',
+                title: '橡皮擦（触碰清除笔迹 / 线框 / 贴图）',
+                sw: 1.9,
+                icon: (<><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" /><path d="M22 21H7" /></>),
+              },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`qe-wb-btn${tool === item.key ? ' is-active' : ''}`}
+              data-wb-tool={item.key}
+              aria-label={item.label}
+              aria-pressed={tool === item.key}
+              title={item.title}
+              onClick={() => setTool(item.key)}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={item.sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {item.icon}
+              </svg>
+            </button>
+          ))}
 
           <span className="qe-wb-sep" aria-hidden="true" />
 
-          {COLOR_SWATCHES.map((sw) => {
-            const fill = colorScheme === 'light' ? sw.light : sw.dark;
-            return (
-              <button
-                key={sw.id}
-                type="button"
-                className={`qe-wb-swatch${activeColor === sw.id ? ' is-active' : ''}`}
-                aria-label={`颜色：${sw.label}`}
-                aria-pressed={activeColor === sw.id}
-                title={sw.label}
-                onClick={() => {
-                  setColor(sw.id);
-                  if (multiSelectedRef.current.length >= 2) updateMultiColor(sw.id);
-                  else if (selected?.kind === 'shape') updateSelectedShape({ c: sw.id });
-                  else if (selected?.kind === 'stroke') updateSelectedStroke({ c: sw.id });
-                  else if (selected?.kind === 'counter') updateSelectedCounter({ c: sw.id });
-                  else if (selected?.kind === 'text') updateSelectedText({ c: sw.id });
-                  else if (tool === 'eraser' || tool === 'select' || tool === 'pan') setTool('pen');
-                }}
-              >
-                <span style={{ background: fill }} />
-              </button>
-            );
+          {renderColorSwatches({
+            activeId: activeColor,
+            labelPrefix: '颜色：',
+            withTitle: true,
+            withPressed: true,
+            onPick: (id) => {
+              setColor(id);
+              if (multiSelectedRef.current.length >= 2) updateMultiColor(id);
+              else if (selected?.kind === 'shape') updateSelectedShape({ c: id });
+              else if (selected?.kind === 'stroke') updateSelectedStroke({ c: id });
+              else if (selected?.kind === 'counter') updateSelectedCounter({ c: id });
+              else if (selected?.kind === 'text') updateSelectedText({ c: id });
+              else if (tool === 'eraser' || tool === 'select' || tool === 'pan') setTool('pen');
+            },
           })}
 
           <span className="qe-wb-sep" aria-hidden="true" />
@@ -4482,22 +4149,13 @@ export function WhiteboardBlock({
                   已选 {multiSelected.length} 项
                 </span>
                 <span className="qe-wb-sep" aria-hidden="true" />
-                {COLOR_SWATCHES.map((sw) => {
-                  const fill = colorScheme === 'light' ? sw.light : sw.dark;
-                  return (
-                    <button
-                      key={sw.id}
-                      type="button"
-                      className="qe-wb-swatch qe-wb-swatch--sm"
-                      aria-label={`全部改为${sw.label}`}
-                      onClick={() => {
-                        setColor(sw.id);
-                        updateMultiColor(sw.id);
-                      }}
-                    >
-                      <span style={{ background: fill }} />
-                    </button>
-                  );
+                {renderColorSwatches({
+                  small: true,
+                  labelPrefix: '全部改为',
+                  onPick: (id) => {
+                    setColor(id);
+                    updateMultiColor(id);
+                  },
                 })}
               </>
             )}
@@ -4552,46 +4210,30 @@ export function WhiteboardBlock({
                   );
                 })}
                 <span className="qe-wb-sep" aria-hidden="true" />
-                {COLOR_SWATCHES.map((sw) => {
-                  const fill = colorScheme === 'light' ? sw.light : sw.dark;
-                  return (
-                    <button
-                      key={sw.id}
-                      type="button"
-                      className={`qe-wb-swatch qe-wb-swatch--sm${selectedShape.c === sw.id ? ' is-active' : ''}`}
-                      aria-label={`改为${sw.label}`}
-                      aria-pressed={selectedShape.c === sw.id}
-                      onClick={() => {
-                        setColor(sw.id);
-                        updateSelectedShape({ c: sw.id });
-                      }}
-                    >
-                      <span style={{ background: fill }} />
-                    </button>
-                  );
+                {renderColorSwatches({
+                  small: true,
+                  activeId: selectedShape.c,
+                  labelPrefix: '改为',
+                  withPressed: true,
+                  onPick: (id) => {
+                    setColor(id);
+                    updateSelectedShape({ c: id });
+                  },
                 })}
               </>
             )}
 
             {selectedStroke && (
               <>
-                {COLOR_SWATCHES.map((sw) => {
-                  const fill = colorScheme === 'light' ? sw.light : sw.dark;
-                  return (
-                    <button
-                      key={sw.id}
-                      type="button"
-                      className={`qe-wb-swatch qe-wb-swatch--sm${selectedStroke.c === sw.id ? ' is-active' : ''}`}
-                      aria-label={`改为${sw.label}`}
-                      aria-pressed={selectedStroke.c === sw.id}
-                      onClick={() => {
-                        setColor(sw.id);
-                        updateSelectedStroke({ c: sw.id });
-                      }}
-                    >
-                      <span style={{ background: fill }} />
-                    </button>
-                  );
+                {renderColorSwatches({
+                  small: true,
+                  activeId: selectedStroke.c,
+                  labelPrefix: '改为',
+                  withPressed: true,
+                  onPick: (id) => {
+                    setColor(id);
+                    updateSelectedStroke({ c: id });
+                  },
                 })}
               </>
             )}
@@ -4616,19 +4258,11 @@ export function WhiteboardBlock({
                 {(selectedImage.frame ?? 'none') !== 'none' && (
                   <>
                     <span className="qe-wb-sep" aria-hidden="true" />
-                    {COLOR_SWATCHES.map((sw) => {
-                      const fill = colorScheme === 'light' ? sw.light : sw.dark;
-                      return (
-                        <button
-                          key={sw.id}
-                          type="button"
-                          className={`qe-wb-swatch qe-wb-swatch--sm${(selectedImage.fc ?? 'ink') === sw.id ? ' is-active' : ''}`}
-                          aria-label={`边框色：${sw.label}`}
-                          onClick={() => updateSelectedImage({ fc: sw.id })}
-                        >
-                          <span style={{ background: fill }} />
-                        </button>
-                      );
+                    {renderColorSwatches({
+                      small: true,
+                      activeId: selectedImage.fc ?? 'ink',
+                      labelPrefix: '边框色：',
+                      onPick: (id) => updateSelectedImage({ fc: id }),
                     })}
                   </>
                 )}
@@ -4655,17 +4289,12 @@ export function WhiteboardBlock({
                   +
                 </button>
                 <span className="qe-wb-sep" aria-hidden="true" />
-                {COLOR_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.id}
-                    type="button"
-                    className={`qe-wb-swatch qe-wb-swatch--sm${selectedCounter.c === sw.id ? ' is-active' : ''}`}
-                    aria-label={`序号色：${sw.label}`}
-                    onClick={() => updateSelectedCounter({ c: sw.id })}
-                  >
-                    <span style={{ background: colorScheme === 'light' ? sw.light : sw.dark }} />
-                  </button>
-                ))}
+                {renderColorSwatches({
+                  small: true,
+                  activeId: selectedCounter.c,
+                  labelPrefix: '序号色：',
+                  onPick: (id) => updateSelectedCounter({ c: id }),
+                })}
               </>
             )}
 
@@ -4703,17 +4332,12 @@ export function WhiteboardBlock({
                   编辑
                 </button>
                 <span className="qe-wb-sep" aria-hidden="true" />
-                {COLOR_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.id}
-                    type="button"
-                    className={`qe-wb-swatch qe-wb-swatch--sm${selectedText.c === sw.id ? ' is-active' : ''}`}
-                    aria-label={`文字色：${sw.label}`}
-                    onClick={() => updateSelectedText({ c: sw.id })}
-                  >
-                    <span style={{ background: colorScheme === 'light' ? sw.light : sw.dark }} />
-                  </button>
-                ))}
+                {renderColorSwatches({
+                  small: true,
+                  activeId: selectedText.c,
+                  labelPrefix: '文字色：',
+                  onPick: (id) => updateSelectedText({ c: id }),
+                })}
               </>
             )}
 
@@ -4993,35 +4617,15 @@ export function WhiteboardBlock({
     </div>
   );
 
-  if (viewMode === 'fullscreen') {
+  if (viewMode === 'fullscreen' || viewMode === 'editor') {
+    const isFull = viewMode === 'fullscreen';
     const overlay = (
       <div
-        className="qe-wb-fullscreen-backdrop qe-root qe-wb-portal"
+        className={`${isFull ? 'qe-wb-fullscreen-backdrop' : 'qe-wb-editor-backdrop'} qe-root qe-wb-portal`}
         data-color-scheme={colorScheme}
-        data-wb-fullscreen-overlay=""
-      >
-        <div className="qe-wb-backdrop-glass" aria-hidden="true" />
-        {whiteboardContent}
-      </div>
-    );
-    return (
-      <div ref={rootAnchorRef}>
-        <div className="qe-wb-placeholder" style={{ height: `${height}px` }} aria-hidden="true">
-          白板已在全屏展开（Esc 退出）
-        </div>
-        {portalReady && typeof document !== 'undefined' ? createPortal(overlay, document.body) : overlay}
-      </div>
-    );
-  }
-
-  if (viewMode === 'editor') {
-    const overlay = (
-      <div
-        className="qe-wb-editor-backdrop qe-root qe-wb-portal"
-        data-color-scheme={colorScheme}
-        data-wb-editor-overlay=""
+        {...(isFull ? { 'data-wb-fullscreen-overlay': '' } : { 'data-wb-editor-overlay': '' })}
         style={
-          portalReady && editorPaneRect
+          !isFull && portalReady && editorPaneRect
             ? {
                 top: `${editorPaneRect.top}px`,
                 left: `${editorPaneRect.left}px`,
@@ -5038,7 +4642,7 @@ export function WhiteboardBlock({
     return (
       <div ref={rootAnchorRef}>
         <div className="qe-wb-placeholder" style={{ height: `${height}px` }} aria-hidden="true">
-          白板已在编辑器区域展开（Esc 退出）
+          {isFull ? '白板已在全屏展开（Esc 退出）' : '白板已在编辑器区域展开（Esc 退出）'}
         </div>
         {portalReady && typeof document !== 'undefined' ? createPortal(overlay, document.body) : overlay}
       </div>
