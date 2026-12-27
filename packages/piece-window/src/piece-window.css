@@ -57,10 +57,6 @@
   visibility: visible;
 }
 
-.qpw-window[data-qpw-no-fade="true"] {
-  transition: box-shadow 160ms ease;
-}
-
 .qpw-window[data-qpw-top="false"] {
   box-shadow:
     0 0.5px 1.5px rgba(0, 0, 0, 0.12),
@@ -160,12 +156,6 @@
 
 .qpw-titlebar:last-child {
   border-radius: 13px;
-}
-
-[data-theme="light"] .qpw-titlebar {
-  background: var(--qpw-header-bg);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
 }
 
 .qpw-titlebar:active {

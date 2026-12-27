@@ -31,8 +31,6 @@ export interface UsePieceStackResult {
   topId: string | null;
 }
 
-export type PieceStackController = UsePieceStackResult;
-
 /**
  * Lightweight multi-window z-order & focus stack manager inspired by qipao.world `runningPieces`.
  */
