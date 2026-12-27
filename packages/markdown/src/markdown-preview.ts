@@ -5,11 +5,6 @@
  */
 
 import {
-  isBearImageLine,
-  isFootnoteDefStart,
-  isHtmlCommentBlockStart,
-  isPipeTableMetaCommentLine,
-  isPipeTableStart,
   parseBearImageLine,
   parseFootnoteDefLine,
   parsePipeTable,
@@ -17,6 +12,7 @@ import {
   type BearImageAlign,
   type ParsedPipeTable,
 } from './bear-syntax.ts';
+import { parseMarkdownDocument } from './markdown-blocks.ts';
 import {
   isSafeLiveUrl,
   parseInlineLiveTokens,
@@ -209,177 +205,87 @@ function mapLiveNodes(
   return out;
 }
 
-export function parseInlineMarkdown(src: string, baseOffset = 0): InlineNode[] {
+function parseInlineMarkdown(src: string, baseOffset = 0): InlineNode[] {
   const liveNodes = parseInlineLiveTokens(src, baseOffset, { tagPills: [] });
   return mapLiveNodes(liveNodes, src, baseOffset);
 }
 
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/;
-const INDENTED_CODE_RE = /^(?: {4}|\t)/;
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*)$/;
-const HR_RE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const UL_RE = /^\s{0,3}[-*+]\s+(.*)$/;
 const OL_RE = /^\s{0,3}(\d+)[.)]\s+(.*)$/;
 const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
 
 export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   const src = (markdown ?? '').replace(/\r\n?/g, '\n');
-  const lines = src.split('\n');
-  const lineStarts: number[] = [];
-  let offset = 0;
-  for (const line of lines) {
-    lineStarts.push(offset);
-    offset += line.length + 1;
-  }
+  const doc = parseMarkdownDocument(src);
   const blocks: MarkdownBlock[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const start = lineStarts[i]!;
-    if (line.trim().length === 0) {
-      i += 1;
-      continue;
-    }
-
-    // Fenced code
-    const fence = FENCE_RE.exec(line);
-    if (fence) {
-      const marker = fence[1]!;
-      const lang = fence[2] ?? '';
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length) {
-        const l = lines[i]!;
-        if (
-          new RegExp(
-            `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
-          ).test(l)
-        ) {
-          i += 1;
-          break;
-        }
-        codeLines.push(l);
-        i += 1;
+  let cursor = 0;
+  for (const b of doc.blocks) {
+    const start = cursor + b.before.length;
+    cursor = start + b.raw.length;
+    if (b.kind === 'code') {
+      const rawLines = b.raw.split('\n');
+      const fence = FENCE_RE.exec(rawLines[0] ?? '');
+      if (fence) {
+        const marker = fence[1]!;
+        const closeRe = new RegExp(
+          `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
+        );
+        const endIdx =
+          rawLines.length > 1 && closeRe.test(rawLines[rawLines.length - 1]!)
+            ? rawLines.length - 1
+            : rawLines.length;
+        blocks.push({
+          type: 'code',
+          text: rawLines.slice(1, endIdx).join('\n'),
+          lang: fence[2] ?? '',
+          start,
+        });
+      } else {
+        blocks.push({
+          type: 'code',
+          text: rawLines.map((l) => l.replace(/^(?: {4}|\t)/, '')).join('\n'),
+          lang: '',
+          indented: true,
+          start,
+        });
       }
-      blocks.push({ type: 'code', text: codeLines.join('\n'), lang, start });
-      continue;
-    }
-
-    // HTML comment block
-    if (isHtmlCommentBlockStart(line)) {
-      const rawLines: string[] = [];
-      let closed = line.includes('-->');
-      rawLines.push(line);
-      i += 1;
-      while (!closed && i < lines.length) {
-        const l = lines[i]!;
-        rawLines.push(l);
-        if (l.includes('-->')) closed = true;
-        i += 1;
-      }
-      blocks.push({ type: 'comment', raw: rawLines.join('\n'), start });
-      continue;
-    }
-
-    // Footnote definition
-    if (isFootnoteDefStart(line)) {
-      const def = parseFootnoteDefLine(line)!;
-      const bodyParts = [def.body];
-      i += 1;
-      while (
-        i < lines.length &&
-        lines[i]!.trim().length > 0 &&
-        !isFootnoteDefStart(lines[i]!) &&
-        /^(?: {2,}|\t)/.test(lines[i]!)
-      ) {
-        bodyParts.push(lines[i]!.replace(/^(?: {2,4}|\t)/, ''));
-        i += 1;
-      }
-      const joined = bodyParts.join('\n');
+    } else if (b.kind === 'comment') {
+      blocks.push({ type: 'comment', raw: b.raw, start });
+    } else if (b.kind === 'footnote') {
+      const rawLines = b.raw.split('\n');
+      const def = parseFootnoteDefLine(rawLines[0]!)!;
+      const joined = [
+        def.body,
+        ...rawLines.slice(1).map((l) => l.replace(/^(?: {2,4}|\t)/, '')),
+      ].join('\n');
       blocks.push({
         type: 'footnote',
         id: def.id,
         children: parseInlineMarkdown(joined, start),
         start,
       });
-      continue;
-    }
-
-    // Pipe table (with optional trailing `<!-- {"colWidths":[...]} -->`)
-    if (isPipeTableStart(lines, i)) {
-      const tableLines: string[] = [lines[i]!, lines[i + 1]!];
-      i += 2;
-      while (i < lines.length && lines[i]!.trim().length > 0 && lines[i]!.includes('|')) {
-        tableLines.push(lines[i]!);
-        i += 1;
-      }
-      if (i < lines.length && isPipeTableMetaCommentLine(lines[i]!)) {
-        tableLines.push(lines[i]!);
-        i += 1;
-      }
-      const table = parsePipeTable(tableLines.join('\n'));
+    } else if (b.kind === 'table') {
+      const table = parsePipeTable(b.raw);
       if (table) {
         blocks.push({ type: 'table', table, start });
-        continue;
+      } else {
+        blocks.push({ type: 'paragraph', children: parseInlineMarkdown(b.raw, start), start });
       }
-    }
-
-    // Indented code block
-    if (INDENTED_CODE_RE.test(line)) {
-      const codeLines: string[] = [];
-      while (i < lines.length) {
-        const l = lines[i]!;
-        if (INDENTED_CODE_RE.test(l)) {
-          codeLines.push(l.replace(/^(?: {4}|\t)/, ''));
-          i += 1;
-          continue;
-        }
-        if (l.trim().length === 0) {
-          let look = i + 1;
-          while (look < lines.length && lines[look]!.trim().length === 0) look += 1;
-          if (look < lines.length && INDENTED_CODE_RE.test(lines[look]!)) {
-            codeLines.push('');
-            i += 1;
-            continue;
-          }
-        }
-        break;
-      }
-      blocks.push({
-        type: 'code',
-        text: codeLines.join('\n'),
-        lang: '',
-        indented: true,
-        start,
-      });
-      continue;
-    }
-
-    // Heading
-    const heading = HEADING_RE.exec(line);
-    if (heading) {
-      const level = heading[1]!.length;
-      const text = heading[2]!;
-      const textStart = start + line.indexOf(text);
+    } else if (b.kind === 'heading') {
+      const m = HEADING_RE.exec(b.raw)!;
+      const text = m[2]!;
       blocks.push({
         type: 'heading',
-        level,
-        children: parseInlineMarkdown(text, textStart),
+        level: b.level ?? m[1]!.length,
+        children: parseInlineMarkdown(text, start + b.raw.indexOf(text)),
         start,
       });
-      i += 1;
-      continue;
-    }
-
-    if (HR_RE.test(line)) {
+    } else if (b.kind === 'hr') {
       blocks.push({ type: 'hr', start });
-      i += 1;
-      continue;
-    }
-
-    // Standalone image block with optional Bear 2 width metadata
-    if (isBearImageLine(line)) {
-      const img = parseBearImageLine(line);
+    } else if (b.kind === 'image') {
+      const img = parseBearImageLine(b.raw);
       if (img && isSafeMarkdownUrl(img.src)) {
         blocks.push({
           type: 'image',
@@ -390,84 +296,56 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
           ...(img.fullWidth !== undefined ? { fullWidth: img.fullWidth } : {}),
           start,
         });
-        i += 1;
-        continue;
+      } else {
+        blocks.push({ type: 'paragraph', children: parseInlineMarkdown(b.raw, start), start });
       }
-    }
-
-    // Quote
-    const quote = QUOTE_RE.exec(line);
-    if (quote) {
-      const parts: string[] = [];
-      const firstTextStart = start + line.indexOf(quote[1]!);
-      while (i < lines.length && QUOTE_RE.test(lines[i]!)) {
-        const m = QUOTE_RE.exec(lines[i]!)!;
-        parts.push(m[1]!);
-        i += 1;
-      }
+    } else if (b.kind === 'quote') {
+      const rawLines = b.raw.split('\n');
+      const firstBody = QUOTE_RE.exec(rawLines[0] ?? '')?.[1] ?? '';
+      const firstTextStart = start + (rawLines[0] ?? '').indexOf(firstBody);
+      const joined = rawLines.map((l) => QUOTE_RE.exec(l)?.[1] ?? l).join('\n');
       blocks.push({
         type: 'quote',
-        children: parseInlineMarkdown(parts.join('\n'), firstTextStart),
+        children: parseInlineMarkdown(joined, firstTextStart),
         start,
       });
-      continue;
-    }
-
-    // List (bullet, ordered, todo)
-    const ul = UL_RE.exec(line);
-    const ol = OL_RE.exec(line);
-    if (ul || ol) {
-      const ordered = Boolean(ol);
-      const startNumber = ordered ? Number.parseInt(ol![1]!, 10) : 1;
+    } else if (b.kind === 'list') {
+      const rawLines = b.raw.split('\n');
+      const firstOl = OL_RE.exec(rawLines[0] ?? '');
+      const ordered = Boolean(firstOl);
+      const startNumber = ordered ? Number.parseInt(firstOl![1]!, 10) : 1;
       const items: ListItemNode[] = [];
+      let lineStart = start;
       let lineIdx = 0;
-      while (i < lines.length) {
-        const l = lines[i]!;
+      for (const l of rawLines) {
         const m = ordered ? OL_RE.exec(l) : UL_RE.exec(l);
-        if (!m) break;
-        const todo = !ordered ? parseTodoLine(l) : null;
-        const body = todo ? todo.body.trimStart() : ordered ? m[2]! : m[1]!;
-        const bodyStart = lineStarts[i]! + (l.length - body.length);
-        items.push({
-          children: parseInlineMarkdown(body, bodyStart),
-          ...(todo ? { todo: true, checked: todo.checked } : {}),
-          lineIndex: lineIdx,
-        });
-        lineIdx += 1;
-        i += 1;
+        if (m) {
+          const todo = !ordered ? parseTodoLine(l) : null;
+          const body = todo ? todo.body.trimStart() : ordered ? m[2]! : m[1]!;
+          const bodyStart = lineStart + (l.length - body.length);
+          items.push({
+            children: parseInlineMarkdown(body, bodyStart),
+            ...(todo ? { todo: true, checked: todo.checked } : {}),
+            lineIndex: lineIdx++,
+          });
+        } else if (items.length > 0) {
+          const cont = l.replace(/^ {2,}/, '');
+          const contStart = lineStart + (l.length - cont.length);
+          items[items.length - 1]!.children.push(
+            { type: 'text', text: '\n', start: lineStart - 1, end: lineStart },
+            ...parseInlineMarkdown(cont, contStart),
+          );
+        }
+        lineStart += l.length + 1;
       }
       blocks.push({ type: 'list', ordered, startNumber, items, start });
-      continue;
+    } else {
+      blocks.push({
+        type: 'paragraph',
+        children: parseInlineMarkdown(b.raw, start),
+        start,
+      });
     }
-
-    // Paragraph
-    const paraLines: string[] = [];
-    const paraStart = start;
-    while (i < lines.length) {
-      const l = lines[i]!;
-      if (
-        l.trim().length === 0 ||
-        FENCE_RE.test(l) ||
-        HEADING_RE.test(l) ||
-        HR_RE.test(l) ||
-        QUOTE_RE.test(l) ||
-        UL_RE.test(l) ||
-        OL_RE.test(l) ||
-        isBearImageLine(l) ||
-        isFootnoteDefStart(l) ||
-        isHtmlCommentBlockStart(l) ||
-        isPipeTableStart(lines, i)
-      ) {
-        break;
-      }
-      paraLines.push(l);
-      i += 1;
-    }
-    blocks.push({
-      type: 'paragraph',
-      children: parseInlineMarkdown(paraLines.join('\n'), paraStart),
-      start,
-    });
   }
   return blocks;
 }

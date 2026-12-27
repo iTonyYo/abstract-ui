@@ -278,15 +278,10 @@ function parseTableColWidthsComment(
   try {
     const parsed = JSON.parse(m[1]) as { colWidths?: unknown };
     if (!Array.isArray(parsed.colWidths)) return undefined;
-    const rawArr: unknown[] = parsed.colWidths;
-    const normalized = Array.from({ length: colCount }, (_, idx) => {
-      const v = rawArr[idx];
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 48) {
-        return Math.round(Math.min(1600, v));
-      }
-      return null;
-    });
-    return normalized.some((w) => w !== null) ? normalized : undefined;
+    return normalizeColWidths(
+      parsed.colWidths as ReadonlyArray<number | null | undefined>,
+      colCount,
+    );
   } catch {
     return undefined;
   }
@@ -320,7 +315,7 @@ function splitPipeRow(line: string): string[] {
 
 const TABLE_SEP_CELL_RE = /^:?-{1,}:?$/;
 
-export function isPipeTableDelimiterLine(line: string): boolean {
+function isPipeTableDelimiterLine(line: string): boolean {
   const trimmed = (line ?? '').trim();
   if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
   const cells = splitPipeRow(trimmed);
@@ -485,23 +480,6 @@ export function setTableColumnWidths(
   };
   if (nextWidths) copy.colWidths = nextWidths;
   return copy;
-}
-
-export function setTableColumnWidth(
-  table: ParsedPipeTable,
-  colIndex: number,
-  widthPx: number | null,
-): ParsedPipeTable {
-  if (colIndex < 0 || colIndex >= table.headers.length) return table;
-  const base = Array.from(
-    { length: table.headers.length },
-    (_, idx) => table.colWidths?.[idx] ?? null,
-  );
-  base[colIndex] =
-    typeof widthPx === 'number' && Number.isFinite(widthPx) && widthPx >= 48
-      ? Math.round(Math.min(1600, widthPx))
-      : null;
-  return setTableColumnWidths(table, base);
 }
 
 function reorderItem<T>(arr: ReadonlyArray<T>, fromIndex: number, toIndex: number): T[] {
