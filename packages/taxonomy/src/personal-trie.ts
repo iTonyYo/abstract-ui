@@ -25,9 +25,6 @@ export const EDITOR_SYS_TRIE_PATHS = {
   TRASH: '__sys__/trash',
 } as const;
 
-export type EditorSysTriePath =
-  (typeof EDITOR_SYS_TRIE_PATHS)[keyof typeof EDITOR_SYS_TRIE_PATHS];
-
 export function encodeResourceHandle(kind: PersonalResourceKind, id: string): string {
   const trimmed = id.trim();
   if (!trimmed) throw new Error('Resource handle id must not be empty');
@@ -225,7 +222,7 @@ function mergeOutermostRoots<T extends { pathKey: string }>(entries: ReadonlyArr
   return kept;
 }
 
-export function maskEmailHint(email?: string): string | undefined {
+function maskEmailHint(email?: string): string | undefined {
   if (!email) return undefined;
   const trimmed = email.trim();
   const at = trimmed.indexOf('@');
