@@ -13,6 +13,8 @@ import {
   applyLiveDeleteWordForward,
   applyWikiLink,
   compileActiveBlockSegments,
+  continueListOnEnter,
+  indentMarkdown,
   insertFootnote,
   inspectActiveCodeFenceBounds,
   inspectActiveHeadingPrefix,
@@ -48,9 +50,9 @@ export interface ActiveLiveBlockProps {
   onChange: (nextRaw: string, selStart: number, selEnd: number, undoKind?: 'typing' | 'boundary') => void;
   onUndo?: () => boolean;
   onRedo?: () => boolean;
-  onSplitBlock?: (leftRaw: string, rightRaw: string) => void;
+  onSplitBlock?: (leftRaw: string, rightRaw: string, kind?: 'paragraph' | 'block') => void;
   onMergeWithPrev?: (tailRaw: string) => void;
-  onNavigateBlock?: (dir: -1 | 1) => void;
+  onNavigateBlock?: (dir: -1 | 1, caretX?: number) => void;
   onExit?: () => void;
   onWikiQuery?: (query: string | null) => void;
   onHeadingLevelDetected?: (level: 1 | 2 | 3 | 4 | 5 | 6 | null) => void;
@@ -420,6 +422,46 @@ export function scrollToHeadingSlug(anchorEl: HTMLElement, rawHash: string): boo
     }
   }
   return false;
+}
+
+function isCaretOnVisualLineEdge(
+  el: HTMLElement | null,
+  edge: 'first' | 'last',
+): { measured: boolean; onEdge: boolean; caretX?: number } {
+  if (!el || typeof window === 'undefined') return { measured: false, onEdge: false };
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return { measured: false, onEdge: false };
+  const range = selection.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
+    return { measured: false, onEdge: false };
+  }
+  const caretRects = range.getClientRects();
+  const caretRect = caretRects.length > 0 ? caretRects[0]! : range.getBoundingClientRect();
+  if (!caretRect || (caretRect.width === 0 && caretRect.height === 0 && caretRect.top === 0 && caretRect.bottom === 0)) {
+    return { measured: false, onEdge: false };
+  }
+  let minTop = Infinity;
+  let maxBottom = -Infinity;
+  const leaves = el.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+  for (const leaf of leaves) {
+    if (leaf.hasAttribute('data-md-decor')) continue;
+    const rects = leaf.getClientRects();
+    for (let i = 0; i < rects.length; i += 1) {
+      const r = rects[i]!;
+      if (r.height <= 0) continue;
+      if (r.top < minTop) minTop = r.top;
+      if (r.bottom > maxBottom) maxBottom = r.bottom;
+    }
+  }
+  if (!Number.isFinite(minTop) || !Number.isFinite(maxBottom)) {
+    return { measured: false, onEdge: false };
+  }
+  const threshold = Math.max(4, caretRect.height * 0.45);
+  const onEdge =
+    edge === 'first'
+      ? caretRect.top <= minTop + threshold
+      : caretRect.bottom >= maxBottom - threshold;
+  return { measured: true, onEdge, caretX: caretRect.left };
 }
 
 export function ActiveLiveBlock({
@@ -918,9 +960,10 @@ export function ActiveLiveBlock({
     const firstQuote = inspectActiveQuoteLinePrefix(curRaw, 0);
     const fenceBounds = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(curRaw) : null;
     const headingPrefix = !revealHighlightSyntax ? inspectActiveHeadingPrefix(curRaw) : null;
-    if (
-      ev.key === 'ArrowUp' &&
-      ((start === 0 && end === 0) ||
+    if (ev.key === 'ArrowUp') {
+      const visualUp = isCaretOnVisualLineEdge(elRef.current, 'first');
+      const atStartOffset =
+        (start === 0 && end === 0) ||
         (fenceBounds !== null &&
           start <= fenceBounds.bodyStart &&
           end <= fenceBounds.bodyStart) ||
@@ -929,22 +972,42 @@ export function ActiveLiveBlock({
           end <= headingPrefix.prefixLen) ||
         (firstQuote !== null &&
           start <= firstQuote.prefixLen &&
-          end <= firstQuote.prefixLen))
-    ) {
-      ev.preventDefault();
-      onNavigateBlock?.(-1);
-      return;
+          end <= firstQuote.prefixLen);
+      if (visualUp.measured ? visualUp.onEdge : atStartOffset) {
+        ev.preventDefault();
+        onNavigateBlock?.(-1, visualUp.caretX);
+        return;
+      }
     }
-    if (
-      ev.key === 'ArrowDown' &&
-      (end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd))
-    ) {
-      ev.preventDefault();
-      onNavigateBlock?.(1);
-      return;
+    if (ev.key === 'ArrowDown') {
+      const visualDown = isCaretOnVisualLineEdge(elRef.current, 'last');
+      const atEndOffset =
+        end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd);
+      if (visualDown.measured ? visualDown.onEdge : atEndOffset) {
+        ev.preventDefault();
+        onNavigateBlock?.(1, visualDown.caretX);
+        return;
+      }
     }
 
     if (readOnly) return;
+
+    if (ev.key === 'Tab' && !mod && !ev.altKey) {
+      const indented = indentMarkdown(
+        { value: curRaw, selectionStart: start, selectionEnd: end },
+        ev.shiftKey,
+      );
+      if (indented.handled) {
+        ev.preventDefault();
+        applyEdit(
+          indented.state.value,
+          indented.state.selectionStart,
+          indented.state.selectionEnd,
+          'boundary',
+        );
+        return;
+      }
+    }
 
     if (ev.key === 'Backspace') {
       ev.preventDefault();
@@ -990,6 +1053,7 @@ export function ActiveLiveBlock({
       return;
     }
 
+    const isListCls = cls === 'list' || cls === 'ol' || cls === 'todo';
     if (ev.key === 'Enter' && ev.shiftKey) {
       ev.preventDefault();
       if (inspectActiveQuoteLinePrefix(curRaw, 0)) {
@@ -1003,18 +1067,45 @@ export function ActiveLiveBlock({
         onSplitBlock(curRaw.slice(0, start), curRaw.slice(end));
         return;
       }
-      const insertion = cls === 'list' ? '\n  ' : '\n';
+      const insertion = isListCls ? '\n  ' : '\n';
       const nextRaw = curRaw.slice(0, start) + insertion + curRaw.slice(end);
       const caret = start + insertion.length;
       applyEdit(nextRaw, caret, caret, 'boundary');
       return;
     }
 
+    if (ev.key === 'Enter' && !ev.shiftKey && isListCls && start === end) {
+      const cont = continueListOnEnter({ value: curRaw, selectionStart: start, selectionEnd: end });
+      if (cont.handled) {
+        ev.preventDefault();
+        // Exiting an empty list item (value shrinks) leaves the list cleanly instead of keeping a trailing newline.
+        if (cont.state.value.length < curRaw.length) {
+          const lineStart = curRaw.lastIndexOf('\n', start - 1) + 1;
+          let lineEnd = curRaw.indexOf('\n', start);
+          if (lineEnd < 0) lineEnd = curRaw.length;
+          const before = curRaw.slice(0, lineStart).replace(/\n$/, '');
+          const after = curRaw.slice(lineEnd).replace(/^\n/, '');
+          if (before.length === 0 && after.length === 0) {
+            applyEdit('', 0, 0, 'boundary');
+          } else if (before.length === 0) {
+            applyEdit(after, 0, 0, 'boundary');
+          } else if (onSplitBlock) {
+            onSplitBlock(before, after);
+          } else {
+            applyEdit(cont.state.value, cont.state.selectionStart, cont.state.selectionEnd, 'boundary');
+          }
+          return;
+        }
+        applyEdit(cont.state.value, cont.state.selectionStart, cont.state.selectionEnd, 'boundary');
+        return;
+      }
+    }
+
     if (ev.key === 'Enter' && !ev.shiftKey && onSplitBlock) {
       ev.preventDefault();
       const left = curRaw.slice(0, start);
       const right = curRaw.slice(end);
-      onSplitBlock(left, right);
+      onSplitBlock(left, right, cls === null ? 'paragraph' : 'block');
     }
   };
 

@@ -3516,4 +3516,412 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.click(resetBtn);
     expect(latest).not.toContain('colWidths');
   });
+
+  test('Bear 2 paragraph Enter inserts single newline, double Enter splits paragraphs, and never doubles blank lines above a table', () => {
+    let latest = '# 新笔记\n\n我现在要写点东西。\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    // 1. Single Enter at end of paragraph before table -> tight `\n` virtual row (data-soft-next), 0 extra blank lines
+    const pRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
+    fireEvent.click(pRow);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(leaf, leaf.textContent!.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+
+    expect(latest).toBe('# 新笔记\n\n我现在要写点东西。\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBe('true');
+
+    // Typing merges onto the same paragraph with a single `\n` (Bear 2 tight line break)
+    const vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vInput.textContent = '[发反反复复]()';
+    fireEvent.input(vInput);
+    sync();
+    expect(latest).toBe(
+      '# 新笔记\n\n我现在要写点东西。\n[发反反复复]()\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |',
+    );
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    // 2. Pressing Enter right after an existing `\n` splits into a true `\n\n` paragraph break
+    const mergedActive = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const nlLeaf = Array.from(mergedActive.querySelectorAll<HTMLElement>('span[data-rs]')).find((el) =>
+      el.textContent?.includes('[发反反复复]()'),
+    )!.firstChild!;
+    const rAfterNl = document.createRange();
+    rAfterNl.setStart(nlLeaf, 0);
+    rAfterNl.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rAfterNl);
+    fireEvent.mouseUp(mergedActive);
+    fireEvent.keyDown(mergedActive, { key: 'Enter' });
+    sync();
+    expect(latest).toBe(
+      '# 新笔记\n\n我现在要写点东西。\n\n[发反反复复]()\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |',
+    );
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    // 3. Symmetric check: Enter at offset 0 of a non-first paragraph adds 1 blank line (`\n\n\n`), not `\n\n\n\n`
+    const firstText = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const startLeaf = firstText.querySelector('span[data-rs]')!.firstChild!;
+    const rStart = document.createRange();
+    rStart.setStart(startLeaf, 0);
+    rStart.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rStart);
+    fireEvent.mouseUp(firstText);
+    fireEvent.keyDown(firstText, { key: 'Enter' });
+    sync();
+    expect(latest).toBe(
+      '# 新笔记\n\n我现在要写点东西。\n\n\n[发反反复复]()\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |',
+    );
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    sel.removeAllRanges();
+  });
+
+  test('Bear 2 trailing paragraph Enter supports single newline, double Enter paragraph upgrade, Escape cleanup, and structural promotion', () => {
+    let latest = '第一行';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    const focusEndAndEnter = () => {
+      const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(leaf, leaf.textContent!.length);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      fireEvent.mouseUp(active);
+      fireEvent.keyDown(active, { key: 'Enter' });
+      sync();
+    };
+
+    // Single Enter at EOF writes `\n` and Escape strips unused trailing `\n`
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    focusEndAndEnter();
+    expect(latest).toBe('第一行\n');
+    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBe('true');
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, {
+      key: 'Escape',
+    });
+    sync();
+    expect(latest).toBe('第一行');
+
+    // Single Enter + type plain text -> tight `\n` inside same paragraph block
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    focusEndAndEnter();
+    let vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vInput.textContent = '第二行';
+    fireEvent.input(vInput);
+    sync();
+    expect(latest).toBe('第一行\n第二行');
+    expect(container.querySelectorAll('.qe-block-row[data-kind="paragraph"]').length).toBe(1);
+
+    // Mid-line Enter inside paragraph inserts single `\n`
+    const pActive = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const pText = pActive.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const rMid = document.createRange();
+    rMid.setStart(pText, 1);
+    rMid.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rMid);
+    fireEvent.mouseUp(pActive);
+    fireEvent.keyDown(pActive, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('第\n一行\n第二行');
+
+    // Double Enter at EOF upgrades `\n` -> `\n\n` (true paragraph break)
+    latest = '段落A';
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    focusEndAndEnter();
+    expect(latest).toBe('段落A\n');
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('段落A\n\n');
+    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBeNull();
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vInput.textContent = '段落B';
+    fireEvent.input(vInput);
+    sync();
+    expect(latest).toBe('段落A\n\n段落B');
+
+    // Structural input (e.g. `- 项`) after single Enter promotes separator to `\n\n`
+    latest = '前言';
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    focusEndAndEnter();
+    expect(latest).toBe('前言\n');
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    vInput.textContent = '- 列表项';
+    fireEvent.input(vInput);
+    sync();
+    expect(latest).toBe('前言\n\n- 列表项');
+    sel.removeAllRanges();
+  });
+
+  test('pressing Enter at end of last block above existing trailing blank lines does not double tail newlines', () => {
+    let latest = '末尾段落\n\n\n';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(leaf, leaf.textContent!.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+
+    expect(latest).toBe('末尾段落\n\n\n');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    sel.removeAllRanges();
+  });
+
+  test('continues bullet, ordered, and todo lists on Enter, exits empty item cleanly, and handles Tab indent/outdent', () => {
+    const placeCaretAtEnd = (activeEl: HTMLElement) => {
+      const leaves = activeEl.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+      const last = Array.from(leaves)
+        .reverse()
+        .find((el) => !el.hasAttribute('data-md-decor') && el.firstChild?.nodeType === Node.TEXT_NODE);
+      const node = last?.firstChild;
+      if (!node) return;
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.setStart(node, node.textContent?.length ?? 0);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      fireEvent.mouseUp(activeEl);
+    };
+
+    // 1. Bullet list continuation + Tab/Shift+Tab + Enter exit above a following block
+    let latest = '- 第一项\n\n后文';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="list"]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('- 第一项\n- \n\n后文');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    // Tab indents only the current list item, Shift+Tab outdents it back
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(active, { key: 'Tab' });
+    sync();
+    expect(latest).toBe('- 第一项\n  - \n\n后文');
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(active, { key: 'Tab', shiftKey: true });
+    sync();
+    expect(latest).toBe('- 第一项\n- \n\n后文');
+
+    // Enter on empty trailing list item exits into a virtual empty line with zero extra blank lines
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('- 第一项\n\n后文');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+
+    // 2. Ordered list increments numbering cleanly
+    latest = '1. 步骤一';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="list"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('1. 步骤一\n2. ');
+
+    // 3. Checked todo list continues with an unchecked checkbox
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '- [x] 已完成';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-todo-text')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('- [x] 已完成\n- [ ] ');
+    window.getSelection()?.removeAllRanges();
+  });
+
+  test('blank lines and virtual empty rows zero out margin-bottom in editor.css', async () => {
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    expect(css).toMatch(
+      /\.qe-blank-line,\s*\.qe-block-row\[data-md-virtual-empty\],\s*\.qe-block-row\[data-soft-next="true"\]\s*\{[^}]*margin-bottom:\s*0;/,
+    );
+  });
+
+  test('ArrowUp and ArrowDown cross blocks from mid-line when visual rects place caret on edge line', () => {
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const win = window as unknown as {
+      Range: { prototype: Record<string, unknown> };
+      Element: { prototype: Record<string, unknown> };
+    };
+    const origRangeGetClientRectsDesc = Object.getOwnPropertyDescriptor(win.Range.prototype, 'getClientRects');
+    const origElGetClientRectsDesc = Object.getOwnPropertyDescriptor(win.Element.prototype, 'getClientRects');
+    const origCaretFromPointDesc = Object.getOwnPropertyDescriptor(document, 'caretRangeFromPoint');
+    try {
+      const { container } = render(
+        <MarkdownEditor value={'第一行文本\n\n第二行文本'} onChange={() => {}} />,
+      );
+      const rows = container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"]');
+      expect(rows.length).toBe(2);
+
+      // Click first paragraph and mock single-line visual geometry
+      fireEvent.click(rows[0]!);
+      const active1 = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      const leaf1 = active1.querySelector<HTMLElement>('span[data-rs]')!;
+      const textNode1 = leaf1.firstChild!;
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(textNode1, 2); // Middle of line (offset 2, NOT raw.length!)
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      fireEvent.mouseUp(active1);
+
+      Object.defineProperty(win.Range.prototype, 'getClientRects', {
+        configurable: true,
+        value(this: Range) {
+          if (this.collapsed) return [mkRect(140, 20, 141, 40)] as unknown as DOMRectList;
+          return [mkRect(100, 56, 200, 76)] as unknown as DOMRectList;
+        },
+      });
+      Object.defineProperty(win.Element.prototype, 'getClientRects', {
+        configurable: true,
+        value(this: Element) {
+          if (this.hasAttribute('data-rs')) return [mkRect(100, 20, 200, 40)] as unknown as DOMRectList;
+          return [] as unknown as DOMRectList;
+        },
+      });
+      rows[1]!.getBoundingClientRect = () => mkRect(100, 56, 200, 76);
+      Object.defineProperty(document, 'caretRangeFromPoint', {
+        configurable: true,
+        value: () => {
+          const targetLeaf = rows[1]!.querySelector('span[data-rs]')?.firstChild;
+          if (!targetLeaf) return null;
+          const out = document.createRange();
+          out.setStart(targetLeaf, 2);
+          out.collapse(true);
+          return out;
+        },
+      });
+
+      // Pressing ArrowDown from mid-line on single-line block jumps to block 2 preserving X column
+      fireEvent.keyDown(active1, { key: 'ArrowDown' });
+      const activeBlock2 = container.querySelector<HTMLElement>('[data-active-block-index="1"]');
+      expect(activeBlock2).not.toBeNull();
+      expect(activeBlock2!.textContent?.replaceAll('\u200B', '')).toBe('第二行文本');
+      // Also verify caret landed at offset 2 (not clamped to 0) when X column matched
+      const selAfter = window.getSelection();
+      expect(selAfter?.anchorOffset).toBe(2);
+      sel.removeAllRanges();
+    } finally {
+      if (origRangeGetClientRectsDesc) Object.defineProperty(win.Range.prototype, 'getClientRects', origRangeGetClientRectsDesc);
+      else delete win.Range.prototype.getClientRects;
+      if (origElGetClientRectsDesc) Object.defineProperty(win.Element.prototype, 'getClientRects', origElGetClientRectsDesc);
+      else delete win.Element.prototype.getClientRects;
+      if (origCaretFromPointDesc) Object.defineProperty(document, 'caretRangeFromPoint', origCaretFromPointDesc);
+      else Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    }
+  });
 });

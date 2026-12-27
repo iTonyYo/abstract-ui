@@ -100,7 +100,14 @@
   box-sizing: border-box;
 }
 
-.qe-blank-line {
+.qe-blank-line,
+.qe-block-row[data-md-virtual-empty],
+.qe-block-row[data-soft-next="true"] {
+  margin-bottom: 0;
+}
+
+.qe-blank-line,
+.qe-block-row[data-md-virtual-empty] {
   min-height: calc(var(--qe-line-height) * 1em);
   cursor: text;
 }

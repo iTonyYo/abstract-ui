@@ -5,6 +5,7 @@ import {
   applyLink,
   applyWikiLink,
   buildBearAttachmentLine,
+  classifyBlock,
   computeHeadingFoldRanges,
   insertFootnote,
   insertHorizontalRule,
@@ -795,6 +796,7 @@ export function MarkdownEditor({
   const [activeBlock, setActiveBlock] = useState<{ index: number; raw: string } | null>(null);
   const [virtualEmptyIndex, setVirtualEmptyIndex] = useState<number | null>(null);
   const [virtualEmptySlot, setVirtualEmptySlot] = useState<number | null>(null);
+  const [virtualEmptyJoin, setVirtualEmptyJoin] = useState<'\n' | '\n\n'>('\n\n');
   const [activeSel, setActiveSel] = useState<{
     start: number;
     end: number;
@@ -870,6 +872,7 @@ export function MarkdownEditor({
     (index: number | null, raw = '') => {
       setVirtualEmptyIndex(null);
       setVirtualEmptySlot(null);
+      setVirtualEmptyJoin('\n\n');
       setActiveBlock(index === null ? null : { index, raw });
     },
     [],
@@ -1045,6 +1048,35 @@ export function MarkdownEditor({
       if (nextRaw.length === 0) return;
       const clampedAt = Math.max(0, Math.min(insertAt, doc.blocks.length));
       const isTail = clampedAt === doc.blocks.length;
+      const canSoftJoinPrev =
+        virtualEmptyJoin === '\n' &&
+        clampedAt > 0 &&
+        doc.blocks[clampedAt - 1]?.kind === 'paragraph' &&
+        classifyBlock(nextRaw).kind === 'paragraph' &&
+        !nextRaw.trimStart().startsWith('#');
+      if (canSoftJoinPrev) {
+        const prevIdx = clampedAt - 1;
+        const prevRaw = doc.blocks[prevIdx]!.raw;
+        const mergedRaw = `${prevRaw}\n${nextRaw}`;
+        const nextSelStart = prevRaw.length + 1 + selStart;
+        const nextSelEnd = prevRaw.length + 1 + selEnd;
+        const nextBlocks = doc.blocks.map((b, i) =>
+          i === prevIdx ? { ...classifyBlock(mergedRaw), raw: mergedRaw, before: b.before } : b,
+        );
+        const nextTail = isTail && doc.tail === '\n' ? '' : doc.tail;
+        setVirtualEmptyIndex(null);
+        setVirtualEmptySlot(null);
+        setVirtualEmptyJoin('\n\n');
+        setActiveSel({ start: nextSelStart, end: nextSelEnd });
+        setActiveBlock({ index: prevIdx, raw: mergedRaw });
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: nextTail }),
+          undoKind,
+          { activeIndex: prevIdx, selStart: nextSelStart, selEnd: nextSelEnd, virtualEmptyIndex: null },
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+        );
+        return;
+      }
       const extraCount =
         clampedAt === 0
           ? 0
@@ -1069,7 +1101,7 @@ export function MarkdownEditor({
                 ? doc.blocks[clampedAt]!.before
                 : '\n\n';
       const newBlock = {
-        kind: 'paragraph' as const,
+        ...classifyBlock(nextRaw),
         raw: nextRaw,
         before: newBefore,
       };
@@ -1087,6 +1119,7 @@ export function MarkdownEditor({
         : doc.tail;
       setVirtualEmptyIndex(null);
       setVirtualEmptySlot(null);
+      setVirtualEmptyJoin('\n\n');
       setActiveSel({ start: selStart, end: selEnd });
       setActiveBlock({ index: clampedAt, raw: nextRaw });
       emitLocalChange(
@@ -1096,7 +1129,7 @@ export function MarkdownEditor({
         { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
       );
     },
-    [doc, emitLocalChange, virtualEmptySlot],
+    [doc, emitLocalChange, virtualEmptyJoin, virtualEmptySlot],
   );
 
   const renderVirtualEmptyRow = (insertAt: number) => (
@@ -1119,12 +1152,39 @@ export function MarkdownEditor({
         onRedo={handleRedo}
         onSplitBlock={(left, right) => {
           if (left.length > 0) {
+            const isTail = insertAt === doc.blocks.length;
+            const extraCount =
+              insertAt === 0
+                ? 0
+                : isTail
+                  ? countExtraBlankLines(doc.tail)
+                  : countExtraBlankLines(doc.blocks[insertAt]!.before);
+            const replacingSlot =
+              extraCount > 0 && virtualEmptySlot !== null
+                ? Math.max(0, Math.min(virtualEmptySlot, extraCount - 1))
+                : null;
+            const remainingAfter = replacingSlot === null ? 0 : extraCount - 1 - replacingSlot;
             commitVirtualBlock(insertAt, left, left.length, left.length, 'boundary');
             if (right.length === 0) {
               setVirtualEmptyIndex(insertAt + 1);
-              setVirtualEmptySlot(null);
+              setVirtualEmptySlot(remainingAfter > 0 ? 0 : null);
+              setVirtualEmptyJoin('\n\n');
               setActiveSel({ start: 0, end: 0 });
               setActiveBlock({ index: insertAt + 1, raw: '' });
+            }
+            return;
+          }
+          // Bear 2 mode: second Enter on a pending single-`\n` paragraph line upgrades it to a true paragraph break (`\n\n`).
+          if (virtualEmptyJoin === '\n') {
+            setVirtualEmptyJoin('\n\n');
+            setSyncRev((r) => r + 1);
+            if (insertAt === doc.blocks.length && doc.tail === '\n') {
+              emitLocalChange(
+                serializeMarkdownDocument({ blocks: doc.blocks, tail: '\n\n' }),
+                'boundary',
+                { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+              );
             }
             return;
           }
@@ -1221,7 +1281,17 @@ export function MarkdownEditor({
             setActiveIndexAt(insertAt, doc.blocks[insertAt]?.raw ?? '');
           }
         }}
-        onExit={() => setActiveIndexAt(null)}
+        onExit={() => {
+          if (insertAt === doc.blocks.length && virtualEmptyJoin === '\n' && doc.tail === '\n') {
+            emitLocalChange(
+              serializeMarkdownDocument({ blocks: doc.blocks, tail: '' }),
+              'boundary',
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+            );
+          }
+          setActiveIndexAt(null);
+        }}
         onWikiQuery={setWikiQuery}
       />
     </div>
@@ -3982,7 +4052,163 @@ export function MarkdownEditor({
               }}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              onSplitBlock={(left, right) => {
+              onSplitBlock={(left, right, splitKind = 'block') => {
+                // Bear 2 paragraph mode: single Enter inside/at-end of a plain paragraph inserts a tight `\n`
+                // line break instead of `\n\n`, while a second Enter on an empty break upgrades to `\n\n`.
+                if (splitKind === 'paragraph' && block.kind === 'paragraph') {
+                  if (left.length > 0 && right.length > 0) {
+                    if (left.endsWith('\n') || right.startsWith('\n')) {
+                      const cleanLeft = left.replace(/\n$/, '');
+                      const cleanRight = right.replace(/^\n/, '');
+                      const nextDoc = splitBlock(doc, index, cleanLeft, cleanRight);
+                      setActiveSel({ start: 0, end: 0 });
+                      setVirtualEmptyIndex(null);
+                      setVirtualEmptySlot(null);
+                      setVirtualEmptyJoin('\n\n');
+                      setActiveBlock({ index: index + 1, raw: cleanRight });
+                      emitLocalChange(
+                        serializeMarkdownDocument(nextDoc),
+                        'boundary',
+                        { activeIndex: index + 1, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                        {
+                          activeIndex: index,
+                          selStart: activeSel.start,
+                          selEnd: activeSel.end,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                      return;
+                    }
+                    const merged = `${left}\n${right}`;
+                    const nextPos = left.length + 1;
+                    setActiveSel({ start: nextPos, end: nextPos });
+                    setActiveIndexAt(index, merged);
+                    commitBlock(
+                      index,
+                      merged,
+                      'boundary',
+                      { start: nextPos, end: nextPos },
+                      { start: activeSel.start, end: activeSel.end },
+                    );
+                    return;
+                  }
+                  if (left.length > 0 && right.length === 0) {
+                    const nextIdx = index + 1;
+                    const isTailBlock = nextIdx === doc.blocks.length;
+                    const sep = isTailBlock ? doc.tail : doc.blocks[nextIdx]!.before;
+                    const existingExtras = sep.length >= 2 ? countExtraBlankLines(sep) : 0;
+                    const useSoftJoin = sep.length === 0 || (sep.length >= 2 && existingExtras === 0);
+                    setActiveSel({ start: 0, end: 0 });
+                    setVirtualEmptyIndex(nextIdx);
+                    setVirtualEmptySlot(existingExtras > 0 ? 0 : null);
+                    setVirtualEmptyJoin(useSoftJoin ? '\n' : '\n\n');
+                    setActiveBlock({ index: nextIdx, raw: '' });
+                    if (isTailBlock && sep.length < 2) {
+                      const updated = left !== block.raw ? replaceBlockRaw(doc, index, left) : doc;
+                      emitLocalChange(
+                        serializeMarkdownDocument({ blocks: updated.blocks, tail: '\n' }),
+                        'boundary',
+                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                        {
+                          activeIndex: index,
+                          selStart: activeSel.start,
+                          selEnd: activeSel.end,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                    } else if (left !== block.raw || (!isTailBlock && sep.length < 2)) {
+                      const safeSep = sep.length >= 2 ? sep : '\n\n';
+                      const updated = replaceBlockRaw(doc, index, left);
+                      const nextBlocks = isTailBlock
+                        ? updated.blocks
+                        : updated.blocks.map((b, i) =>
+                            i === nextIdx ? { ...b, before: safeSep } : b,
+                          );
+                      emitLocalChange(
+                        serializeMarkdownDocument({
+                          blocks: nextBlocks,
+                          tail: isTailBlock ? safeSep : doc.tail,
+                        }),
+                        'boundary',
+                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                        {
+                          activeIndex: index,
+                          selStart: activeSel.start,
+                          selEnd: activeSel.end,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                    }
+                    return;
+                  }
+                }
+                // Pressing Enter at the end of a block above an existing block (or above an existing
+                // trailing blank gap) must NOT insert a second `\n\n` empty block that doubles into
+                // `\n\n\n\n` and renders extra phantom rows.
+                if (right.length === 0) {
+                  const nextIdx = index + 1;
+                  const isTailBlock = nextIdx === doc.blocks.length;
+                  const sep = isTailBlock ? doc.tail : doc.blocks[nextIdx]!.before;
+                  if (!isTailBlock || sep.length >= 2) {
+                    const safeSep = sep.length >= 2 ? sep : '\n\n';
+                    const existingExtras = countExtraBlankLines(safeSep);
+                    const nextSlot = existingExtras > 0 ? 0 : null;
+                    setActiveSel({ start: 0, end: 0 });
+                    setVirtualEmptyIndex(nextIdx);
+                    setVirtualEmptySlot(nextSlot);
+                    setVirtualEmptyJoin('\n\n');
+                    setActiveBlock({ index: nextIdx, raw: '' });
+                    if (left !== block.raw || sep.length < 2) {
+                      const updated = replaceBlockRaw(doc, index, left);
+                      const nextBlocks = isTailBlock
+                        ? updated.blocks
+                        : updated.blocks.map((b, i) =>
+                            i === nextIdx ? { ...b, before: safeSep } : b,
+                          );
+                      emitLocalChange(
+                        serializeMarkdownDocument({
+                          blocks: nextBlocks,
+                          tail: isTailBlock ? safeSep : doc.tail,
+                        }),
+                        'boundary',
+                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                        {
+                          activeIndex: index,
+                          selStart: activeSel.start,
+                          selEnd: activeSel.end,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                    }
+                    return;
+                  }
+                }
+                // Symmetric guard: Enter at offset 0 of a non-first block inserts a single blank line
+                // rather than an empty `\n\n` block that serializes as `\n\n\n\n`.
+                if (left.length === 0 && right.length > 0 && index > 0) {
+                  const curBefore = doc.blocks[index]!.before;
+                  const nextBefore = curBefore.length >= 2 ? `${curBefore}\n` : '\n\n\n';
+                  const updated = replaceBlockRaw(doc, index, right);
+                  const nextBlocks = updated.blocks.map((b, i) =>
+                    i === index ? { ...b, before: nextBefore } : b,
+                  );
+                  setActiveSel({ start: 0, end: 0 });
+                  setVirtualEmptyIndex(null);
+                  setVirtualEmptySlot(null);
+                  setActiveBlock({ index, raw: right });
+                  emitLocalChange(
+                    serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                    'boundary',
+                    { activeIndex: index, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                    {
+                      activeIndex: index,
+                      selStart: activeSel.start,
+                      selEnd: activeSel.end,
+                      virtualEmptyIndex: null,
+                    },
+                  );
+                  return;
+                }
                 const nextDoc = splitBlock(doc, index, left, right);
                 const nextVirtual = right.length === 0 ? index + 1 : null;
                 setActiveSel({ start: 0, end: 0 });
@@ -4035,19 +4261,39 @@ export function MarkdownEditor({
                     }
                   : undefined
               }
-              onNavigateBlock={(dir) => {
+              onNavigateBlock={(dir, caretX) => {
                 let target = index + dir;
                 while (target >= 0 && target < doc.blocks.length && isWidgetBlockAt(target)) {
                   target += dir;
                 }
                 if (target >= 0 && target < doc.blocks.length) {
-                  const destRaw = doc.blocks[target]!.raw;
+                  const destBlock = doc.blocks[target]!;
+                  const destRaw = destBlock.raw;
                   const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
-                  const destPos =
+                  let destPos =
                     dir < 0
                       ? (destFence ? destFence.bodyEnd : destRaw.length)
                       : (destFence ? destFence.bodyStart : 0);
-                  setActiveSel({ start: destPos, end: destPos });
+                  let destAffinity: 'upstream' | 'downstream' | undefined;
+                  if (caretX !== undefined && !destFence && editorRef.current) {
+                    const destRow = editorRef.current.querySelector<HTMLElement>(
+                      `[data-block-index="${target}"], [data-active-block-index="${target}"]`,
+                    );
+                    const rr = destRow?.getBoundingClientRect();
+                    if (destRow && rr && (rr.width > 0 || rr.height > 0)) {
+                      const targetY = dir < 0 ? rr.bottom - 4 : rr.top + 4;
+                      const resolved = resolveBlockOffsetAtClientPoint(
+                        destRow,
+                        destBlock,
+                        target,
+                        caretX,
+                        targetY,
+                      );
+                      destPos = resolved.offset;
+                      destAffinity = resolved.affinity;
+                    }
+                  }
+                  setActiveSel({ start: destPos, end: destPos, affinity: destAffinity });
                   setActiveIndexAt(target, destRaw);
                 } else if (dir === 1 && index === doc.blocks.length - 1 && block.kind === 'code') {
                   setVirtualEmptyIndex(doc.blocks.length);
@@ -4411,6 +4657,11 @@ export function MarkdownEditor({
         }
 
         const paraTokens = parseInlineLiveTokens(block.raw);
+        const isSoftNext =
+          virtualEmptyJoin === '\n' &&
+          virtualEmptyIndex === index + 1 &&
+          block.kind === 'paragraph';
+        const softNextAttr = isSoftNext ? 'true' : undefined;
         nodes.push(
           <div
             key={renderKey}
@@ -4419,6 +4670,7 @@ export function MarkdownEditor({
             data-block-index={index}
             data-md-block-rendered=""
             data-md-flash={flashAttr}
+            data-soft-next={softNextAttr}
             onClick={(ev) => enterBlock(ev)}
           >
             {renderSafeInlineNodes(block.raw, paraTokens, inlineHandlers, 'p', 0)}
