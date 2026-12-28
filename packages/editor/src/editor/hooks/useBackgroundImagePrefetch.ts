@@ -3,6 +3,7 @@
  */
 
 import { useEffect, useMemo } from 'react';
+import { useAssetUrlResolver } from '../../asset-url-resolver.ts';
 import { rememberImageMeta } from '../../ImageBlock.tsx';
 import {
   buildProgressiveImageUrls,
@@ -17,6 +18,7 @@ export function useBackgroundImagePrefetch(
   galleryImages: ReadonlyArray<GalleryImageItem>,
   imageMediaMeta?: ImageMediaMetaMap,
 ): void {
+  const { resolveAssetUrl } = useAssetUrlResolver();
   const prefetchUrlKey = useMemo(
     () => Array.from(new Set(galleryImages.map((g) => g.src))).join('\0'),
     [galleryImages],
@@ -26,41 +28,76 @@ export function useBackgroundImagePrefetch(
     if (!prefetchUrlKey) return;
     const baseUrls = prefetchUrlKey.split('\0').filter(Boolean);
     const displayToBase = new Map<string, string>();
-    const targetUrls = baseUrls.map((u) => {
-      const target = buildProgressiveImageUrls(u, imageMediaMeta?.[u], 1600).preferredPrefetchSrc;
-      displayToBase.set(target, u);
-      return target;
-    });
-    return startBackgroundImagePrefetch(targetUrls, {
-      concurrency: 2,
-      onDimensions: (targetUrl, w, h) => {
-        const base = displayToBase.get(targetUrl) ?? targetUrl;
-        rememberImageMeta(base, w, h);
-        markPrefetchedImage(base);
-      },
-      orderUrls: (pending) => {
-        const root = editorRef.current;
-        if (!root) return pending;
-        const centerY = (window.innerHeight || 900) * 0.5;
-        const distMap = new Map<string, number>();
-        const els = root.querySelectorAll<HTMLElement>(
-          '[data-md-image] img, img[data-deferred-src]',
-        );
-        for (const el of els) {
-          const u = el.getAttribute('data-deferred-src') || el.getAttribute('src') || '';
-          if (!u) continue;
-          const base = displayToBase.get(u) ?? u;
-          if (distMap.has(base)) continue;
-          const r = el.getBoundingClientRect();
-          const midY = (r.top + r.bottom) * 0.5;
-          distMap.set(base, Math.abs(midY - centerY));
+    const targetUrls: string[] = [];
+    let cancelled = false;
+    const revokes: Array<() => void> = [];
+    let stopPrefetch: (() => void) | undefined;
+
+    void (async () => {
+      for (const u of baseUrls) {
+        if (cancelled) break;
+        let effective = u;
+        const isProtectedEndpoint =
+          u.startsWith('/api/uploads/files/') || u.startsWith('/api/public/share/');
+        if (isProtectedEndpoint && resolveAssetUrl) {
+          const res = await Promise.resolve(resolveAssetUrl(u)).catch(() => null);
+          if (!res) continue;
+          if (typeof res === 'string') {
+            effective = res;
+          } else {
+            revokes.push(() => res.revoke?.());
+            effective = res.url;
+          }
+          // Skip raw background `new Image()` prefetching for unresolved `.qpe` ciphertext.
+          if (effective.startsWith('blob:')) {
+            markPrefetchedImage(u);
+            continue;
+          }
+        } else if (u.toLowerCase().includes('.qpe')) {
+          continue;
         }
-        return [...pending].sort((a, b) => {
-          const ba = displayToBase.get(a) ?? a;
-          const bb = displayToBase.get(b) ?? b;
-          return (distMap.get(ba) ?? Infinity) - (distMap.get(bb) ?? Infinity);
-        });
-      },
-    });
-  }, [editorRef, imageMediaMeta, prefetchUrlKey]);
+        const target = buildProgressiveImageUrls(effective, imageMediaMeta?.[u], 1600).preferredPrefetchSrc;
+        displayToBase.set(target, u);
+        targetUrls.push(target);
+      }
+      if (cancelled || targetUrls.length === 0) return;
+      stopPrefetch = startBackgroundImagePrefetch(targetUrls, {
+        concurrency: 2,
+        onDimensions: (targetUrl, w, h) => {
+          const base = displayToBase.get(targetUrl) ?? targetUrl;
+          rememberImageMeta(base, w, h);
+          markPrefetchedImage(base);
+        },
+        orderUrls: (pending) => {
+          const root = editorRef.current;
+          if (!root) return pending;
+          const centerY = (window.innerHeight || 900) * 0.5;
+          const distMap = new Map<string, number>();
+          const els = root.querySelectorAll<HTMLElement>(
+            '[data-md-image] img, img[data-deferred-src]',
+          );
+          for (const el of els) {
+            const u = el.getAttribute('data-deferred-src') || el.getAttribute('src') || '';
+            if (!u) continue;
+            const base = displayToBase.get(u) ?? u;
+            if (distMap.has(base)) continue;
+            const r = el.getBoundingClientRect();
+            const midY = (r.top + r.bottom) * 0.5;
+            distMap.set(base, Math.abs(midY - centerY));
+          }
+          return [...pending].sort((a, b) => {
+            const ba = displayToBase.get(a) ?? a;
+            const bb = displayToBase.get(b) ?? b;
+            return (distMap.get(ba) ?? Infinity) - (distMap.get(bb) ?? Infinity);
+          });
+        },
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      stopPrefetch?.();
+      for (const r of revokes) r();
+    };
+  }, [editorRef, imageMediaMeta, prefetchUrlKey, resolveAssetUrl]);
 }
