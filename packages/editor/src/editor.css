@@ -4963,6 +4963,31 @@ a.qe-anchor-link,
   align-items: center;
   gap: 14px;
   min-width: max-content;
+  margin-inline: auto;
+}
+
+.qe-pdf-spread {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 4px 18px -6px rgba(0, 0, 0, 0.42);
+}
+
+.qe-pdf-spread > .qe-pdf-page {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.qe-pdf-spread > .qe-pdf-page:first-child {
+  border-right: 1px solid rgba(15, 23, 42, 0.34);
+}
+
+.qe-pdf-page.is-blank-sheet {
+  background: #ffffff;
 }
 
 .qe-pdf-page {

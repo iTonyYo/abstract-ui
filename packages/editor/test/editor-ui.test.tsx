@@ -4892,6 +4892,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('.qe-attachment-head')).toBeNull();
     expect(container.querySelector('[data-pdf-reader]')).not.toBeNull();
     expect(container.querySelector('[data-pdf-tool="text"]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-layout="single"]')).not.toBeNull();
+    fireEvent.click(container.querySelector('[data-pdf-layout="single"]')!);
+    expect(container.querySelector('[data-pdf-layout="double"]')).not.toBeNull();
     expect(container.querySelector('[data-pdf-mode="note"]')).not.toBeNull();
     expect(container.querySelector('[data-pdf-mode="editor"]')).not.toBeNull();
     expect(container.querySelector('[data-pdf-mode="fullscreen"]')).not.toBeNull();

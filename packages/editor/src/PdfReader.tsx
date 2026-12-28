@@ -361,6 +361,7 @@ export function PdfReader({
   const [zoom, setZoom] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
   const [rotation, setRotation] = useState(0);
+  const [layoutMode, setLayoutMode] = useState<'single' | 'double'>('single');
   const [containerWidth, setContainerWidth] = useState(680);
   const [defaultAspect, setDefaultAspect] = useState(1.414);
   const [toolMode, setToolMode] = useState<'browse' | 'text'>('browse');
@@ -482,8 +483,26 @@ export function PdfReader({
 
   const targetWidth = useMemo(() => {
     const base = fitWidth ? containerWidth : Math.min(Math.max(containerWidth, 680), 1400);
+    if (layoutMode === 'double') {
+      return Math.max(140, Math.round(((base - 1) / 2) * zoom));
+    }
     return Math.max(200, Math.round(base * zoom));
-  }, [containerWidth, fitWidth, zoom]);
+  }, [containerWidth, fitWidth, layoutMode, zoom]);
+
+  const spreads = useMemo(() => {
+    const out: Array<[number, number | null]> = [];
+    for (let i = 1; i <= numPages; i += 2) {
+      out.push([i, i + 1 <= numPages ? i + 1 : null]);
+    }
+    return out;
+  }, [numPages]);
+
+  const pageStep = layoutMode === 'double' ? 2 : 1;
+  const isAtLastView =
+    numPages === 0 ||
+    (layoutMode === 'double'
+      ? currentPage >= (spreads[spreads.length - 1]?.[0] ?? 1)
+      : currentPage >= numPages);
 
   const annotationsByPage = useMemo(() => {
     const map = new Map<number, PdfTextAnnotation[]>();
@@ -652,10 +671,10 @@ export function PdfReader({
           type="button"
           className="qe-wb-btn"
           aria-label="上一页"
-          title="上一页"
+          title={layoutMode === 'double' ? '上一组对开页' : '上一页'}
           disabled={currentPage <= 1}
           onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => jumpToPage(currentPage - 1)}
+          onClick={() => jumpToPage(currentPage - pageStep)}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="m15 18-6-6 6-6" />
@@ -687,10 +706,10 @@ export function PdfReader({
           type="button"
           className="qe-wb-btn"
           aria-label="下一页"
-          title="下一页"
-          disabled={numPages === 0 || currentPage >= numPages}
+          title={layoutMode === 'double' ? '下一组对开页' : '下一页'}
+          disabled={isAtLastView}
           onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => jumpToPage(currentPage + 1)}
+          onClick={() => jumpToPage(currentPage + pageStep)}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="m9 18 6-6-6-6" />
@@ -749,6 +768,21 @@ export function PdfReader({
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
             <path d="M21 3v5h-5" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className={`qe-wb-btn${layoutMode === 'double' ? ' is-active' : ''}`}
+          data-pdf-layout={layoutMode}
+          aria-label={layoutMode === 'double' ? '切换单页视图' : '切换双页对开视图'}
+          aria-pressed={layoutMode === 'double'}
+          title={layoutMode === 'double' ? '单页滚动视图' : '双页对开视图（自适应宽度，免横向滑动）'}
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={() => setLayoutMode((m) => (m === 'double' ? 'single' : 'double'))}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="2.5" y="4.5" width="19" height="15" rx="2" />
+            <path d="M12 4.5v15" />
           </svg>
         </button>
 
@@ -1027,32 +1061,98 @@ export function PdfReader({
           </div>
         )}
         {!loading && !loadError && pdfDoc && (
-          <div className="qe-pdf-pages">
-            {pageNumbers.map((pageNum) => (
-              <PdfPageItem
-                key={`${pageNum}-${rotation}`}
-                pdfDoc={pdfDoc}
-                pageNumber={pageNum}
-                targetWidth={targetWidth}
-                defaultAspect={aspectCacheRef.current.get(pageNum) ?? effectiveDefaultAspect}
-                rotation={rotation}
-                toolMode={toolMode}
-                annotations={annotationsByPage.get(pageNum) ?? []}
-                showAnnotations={showAnnotations}
-                selectedId={selectedId}
-                editingId={editingId}
-                readOnly={readOnly}
-                scrollRoot={scrollRef.current}
-                onMeasureAspect={handleMeasureAspect}
-                onAddAnnotation={handleAddAnnotation}
-                onSelectAnnotation={(id, startEdit) => {
-                  setSelectedId(id);
-                  setEditingId(startEdit && id ? id : null);
-                }}
-                onUpdateAnnotation={handleUpdateAnnotation}
-                onDeleteAnnotation={handleDeleteAnnotation}
-              />
-            ))}
+          <div className={`qe-pdf-pages${layoutMode === 'double' ? ' is-double' : ''}`}>
+            {layoutMode === 'double'
+              ? spreads.map(([leftPage, rightPage]) => (
+                  <div
+                    key={`sp-${leftPage}-${rotation}`}
+                    className="qe-pdf-spread"
+                    data-pdf-spread={`${leftPage}-${rightPage ?? 'blank'}`}
+                  >
+                    <PdfPageItem
+                      key={`${leftPage}-${rotation}`}
+                      pdfDoc={pdfDoc}
+                      pageNumber={leftPage}
+                      targetWidth={targetWidth}
+                      defaultAspect={aspectCacheRef.current.get(leftPage) ?? effectiveDefaultAspect}
+                      rotation={rotation}
+                      toolMode={toolMode}
+                      annotations={annotationsByPage.get(leftPage) ?? []}
+                      showAnnotations={showAnnotations}
+                      selectedId={selectedId}
+                      editingId={editingId}
+                      readOnly={readOnly}
+                      scrollRoot={scrollRef.current}
+                      onMeasureAspect={handleMeasureAspect}
+                      onAddAnnotation={handleAddAnnotation}
+                      onSelectAnnotation={(id, startEdit) => {
+                        setSelectedId(id);
+                        setEditingId(startEdit && id ? id : null);
+                      }}
+                      onUpdateAnnotation={handleUpdateAnnotation}
+                      onDeleteAnnotation={handleDeleteAnnotation}
+                    />
+                    {rightPage !== null ? (
+                      <PdfPageItem
+                        key={`${rightPage}-${rotation}`}
+                        pdfDoc={pdfDoc}
+                        pageNumber={rightPage}
+                        targetWidth={targetWidth}
+                        defaultAspect={aspectCacheRef.current.get(rightPage) ?? effectiveDefaultAspect}
+                        rotation={rotation}
+                        toolMode={toolMode}
+                        annotations={annotationsByPage.get(rightPage) ?? []}
+                        showAnnotations={showAnnotations}
+                        selectedId={selectedId}
+                        editingId={editingId}
+                        readOnly={readOnly}
+                        scrollRoot={scrollRef.current}
+                        onMeasureAspect={handleMeasureAspect}
+                        onAddAnnotation={handleAddAnnotation}
+                        onSelectAnnotation={(id, startEdit) => {
+                          setSelectedId(id);
+                          setEditingId(startEdit && id ? id : null);
+                        }}
+                        onUpdateAnnotation={handleUpdateAnnotation}
+                        onDeleteAnnotation={handleDeleteAnnotation}
+                      />
+                    ) : (
+                      <div
+                        className="qe-pdf-page is-blank-sheet"
+                        aria-hidden="true"
+                        style={{
+                          width: `${targetWidth}px`,
+                          height: `${Math.max(120, Math.round(targetWidth * effectiveDefaultAspect))}px`,
+                        }}
+                      />
+                    )}
+                  </div>
+                ))
+              : pageNumbers.map((pageNum) => (
+                  <PdfPageItem
+                    key={`${pageNum}-${rotation}`}
+                    pdfDoc={pdfDoc}
+                    pageNumber={pageNum}
+                    targetWidth={targetWidth}
+                    defaultAspect={aspectCacheRef.current.get(pageNum) ?? effectiveDefaultAspect}
+                    rotation={rotation}
+                    toolMode={toolMode}
+                    annotations={annotationsByPage.get(pageNum) ?? []}
+                    showAnnotations={showAnnotations}
+                    selectedId={selectedId}
+                    editingId={editingId}
+                    readOnly={readOnly}
+                    scrollRoot={scrollRef.current}
+                    onMeasureAspect={handleMeasureAspect}
+                    onAddAnnotation={handleAddAnnotation}
+                    onSelectAnnotation={(id, startEdit) => {
+                      setSelectedId(id);
+                      setEditingId(startEdit && id ? id : null);
+                    }}
+                    onUpdateAnnotation={handleUpdateAnnotation}
+                    onDeleteAnnotation={handleDeleteAnnotation}
+                  />
+                ))}
           </div>
         )}
       </div>
