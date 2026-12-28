@@ -4134,7 +4134,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('- [ ] 【丙中洛】->\n\n\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
 
-    // 3. Paragraph double & triple Enter between blocks preserve 1 and 2 blank lines on blur/jump
+    // 3. Paragraph Enter between blocks is strictly monotonic (1 -> 2 -> 3) and never shrinks or loses blank lines
     latest = '第一段\n\n第二段';
     sync();
     fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
@@ -4142,15 +4142,13 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     placeCaretAtEnd(active);
     fireEvent.keyDown(active, { key: 'Enter' });
     sync();
-    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    fireEvent.keyDown(vInput, { key: 'Enter' });
-    sync();
+    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(1);
     fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
     sync();
     expect(latest).toBe('第一段\n\n\n第二段');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
 
-    // Paragraph triple Enter between blocks preserves both blank lines
+    // Double & triple Enter between blocks add +1 real blank line each press
     latest = '第一段\n\n第二段';
     sync();
     fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
@@ -4158,18 +4156,32 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     placeCaretAtEnd(active);
     fireEvent.keyDown(active, { key: 'Enter' });
     sync();
+    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(1);
     vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     fireEvent.keyDown(vInput, { key: 'Enter' });
     sync();
-    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    fireEvent.keyDown(vInput, { key: 'Enter' });
-    sync();
+    expect(latest).toBe('第一段\n\n\n\n第二段');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('第一段\n\n\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
     expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
     fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
     sync();
-    expect(latest).toBe('第一段\n\n\n\n第二段');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
+    expect(latest).toBe('第一段\n\n\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(3);
+
+    // Pressing Enter again at end of first paragraph when blank lines already exist still adds +1 blank line
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('第一段\n\n\n\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(4);
 
     // Backspace on unpersisted blank row after todo exit returns cleanly without leaving extra blank line
     latest = '- [ ] 事项\n\n下文';

@@ -1141,9 +1141,10 @@ export function MarkdownEditor({
       if (!virtualEmptyPersistRef.current || readOnly) return;
       virtualEmptyPersistRef.current = false;
       const { index: vIdx, slot: vSlot, join: vJoin } = virtualEmptyStateRef.current;
-      if (vIdx === null || vSlot !== null || vJoin !== '\n\n' || vIdx <= 0) return;
+      if (vIdx === null || vSlot !== null || vIdx <= 0) return;
       const curDoc = parseMarkdownDocument(latestValueRef.current);
       const isTail = vIdx >= curDoc.blocks.length;
+      if (isTail && vJoin !== '\n\n') return;
       const sep = isTail ? curDoc.tail : curDoc.blocks[vIdx]!.before;
       const nextExtra = (sep.length >= 2 ? countExtraBlankLines(sep) : 0) + 1;
       const nextSep = `\n\n${'\n'.repeat(nextExtra)}`;
@@ -1407,8 +1408,35 @@ export function MarkdownEditor({
             }
             return;
           }
-          // Bear 2 mode: second Enter on a pending single-`\n` paragraph line upgrades it to a true paragraph break (`\n\n`).
+          // Bear 2 mode: second Enter on a pending single-`\n` paragraph line upgrades it to a true paragraph break.
+          // Between two blocks, immediately persist 2 real blank lines (`\n\n\n\n`, slot 1) so visible height grows monotonically
+          // (1 -> 2 -> 3...) instead of shrinking when `data-soft-next` clears. At EOF, keep `\n` -> `\n\n` paragraph upgrade.
           if (virtualEmptyJoin === '\n') {
+            if (insertAt < doc.blocks.length) {
+              const curBefore = doc.blocks[insertAt]!.before;
+              const curExtras = curBefore.length >= 2 ? countExtraBlankLines(curBefore) : 0;
+              const nextExtras = curExtras + 2;
+              const nextBefore = `\n\n${'\n'.repeat(nextExtras)}`;
+              const nextSlot = curExtras + 1;
+              const nextBlocks = doc.blocks.map((b, i) =>
+                i === insertAt ? { ...b, before: nextBefore } : b,
+              );
+              virtualEmptyPersistRef.current = false;
+              virtualEmptyStateRef.current = { index: insertAt, slot: nextSlot, join: '\n\n' };
+              setVirtualEmptyJoin('\n\n');
+              setVirtualEmptyIndex(insertAt);
+              setVirtualEmptySlot(nextSlot);
+              setActiveSel({ start: 0, end: 0 });
+              setActiveBlock({ index: insertAt, raw: '' });
+              setSyncRev((r) => r + 1);
+              emitLocalChange(
+                serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                'boundary',
+                { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+              );
+              return;
+            }
             virtualEmptyPersistRef.current = true;
             virtualEmptyStateRef.current = { index: insertAt, slot: null, join: '\n\n' };
             setVirtualEmptyJoin('\n\n');
@@ -5143,10 +5171,40 @@ export function MarkdownEditor({
                     const isTailBlock = nextIdx === doc.blocks.length;
                     const sep = isTailBlock ? doc.tail : doc.blocks[nextIdx]!.before;
                     const existingExtras = sep.length >= 2 ? countExtraBlankLines(sep) : 0;
+                    // Between two blocks that already have blank lines above `nextIdx`, pressing Enter
+                    // at the end of `block` inserts a new blank line directly beneath `block` so every
+                    // Enter press monotonically adds +1 visible blank line instead of jumping silently.
+                    if (!isTailBlock && existingExtras > 0) {
+                      const nextBefore = `\n\n${'\n'.repeat(existingExtras + 1)}`;
+                      const updated = left !== block.raw ? replaceBlockRaw(doc, index, left) : doc;
+                      const nextBlocks = updated.blocks.map((b, i) =>
+                        i === nextIdx ? { ...b, before: nextBefore } : b,
+                      );
+                      virtualEmptyPersistRef.current = false;
+                      virtualEmptyStateRef.current = { index: nextIdx, slot: 0, join: '\n\n' };
+                      setActiveSel({ start: 0, end: 0 });
+                      setVirtualEmptyIndex(nextIdx);
+                      setVirtualEmptySlot(0);
+                      setVirtualEmptyJoin('\n\n');
+                      setActiveBlock({ index: nextIdx, raw: '' });
+                      setSyncRev((r) => r + 1);
+                      emitLocalChange(
+                        serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                        'boundary',
+                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                        {
+                          activeIndex: index,
+                          selStart: activeSel.start,
+                          selEnd: activeSel.end,
+                          virtualEmptyIndex: null,
+                        },
+                      );
+                      return;
+                    }
                     const useSoftJoin = sep.length === 0 || (sep.length >= 2 && existingExtras === 0);
                     const nextSlot = existingExtras > 0 ? 0 : null;
                     const nextJoin = useSoftJoin ? '\n' : '\n\n';
-                    virtualEmptyPersistRef.current = !useSoftJoin && existingExtras === 0;
+                    virtualEmptyPersistRef.current = !isTailBlock || (!useSoftJoin && existingExtras === 0);
                     virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: nextJoin };
                     setActiveSel({ start: 0, end: 0 });
                     setVirtualEmptyIndex(nextIdx);
