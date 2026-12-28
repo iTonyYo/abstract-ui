@@ -182,6 +182,9 @@ function findDomPosition(
   const leaves = root.querySelectorAll<HTMLElement>('[data-rs][data-re]');
   let best: { node: Node; offset: number; dist: number } | null = null;
   for (const el of leaves) {
+    // Never place the live caret inside atomic `contenteditable="false"` decor nodes
+    // (e.g. footnoteRef, inline math, imageRef, todoBox); adjacent zwsp/text leaves carry the exact offset.
+    if (el.getAttribute('contenteditable') === 'false') continue;
     const start = Number(el.getAttribute('data-rs'));
     const end = Number(el.getAttribute('data-re'));
     const textNode = el.firstChild;

@@ -2099,6 +2099,7 @@ export function MarkdownEditor({
       }
       const segs: VisualSeg[] = [];
       for (const leaf of leaves) {
+        if (leaf.getAttribute('contenteditable') === 'false') continue;
         const rsAttr = leaf.getAttribute('data-rs');
         const reAttr = leaf.getAttribute('data-re');
         if (rsAttr === null || reAttr === null) continue;
@@ -2317,6 +2318,7 @@ export function MarkdownEditor({
       let best: { node: Node; offset: number; dist: number } | null = null;
       let boundaryHit: { node: Node; offset: number } | null = null;
       for (const leaf of leaves) {
+        if (leaf.getAttribute('contenteditable') === 'false') continue;
         const rsAttr = leaf.getAttribute('data-rs');
         const reAttr = leaf.getAttribute('data-re');
         if (rsAttr === null || reAttr === null) continue;
