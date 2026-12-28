@@ -4750,6 +4750,414 @@ a.qe-anchor-link,
   display: flex;
 }
 
+.qe-pdf-inline-shell {
+  width: 100%;
+  max-width: 100%;
+}
+
+.qe-pdf-reader {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: min(74vh, 720px);
+  border-radius: 12px;
+  border: 1px solid var(--qe-border);
+  overflow: hidden;
+  background: #232528;
+  box-shadow: 0 8px 28px -14px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="light"] .qe-pdf-reader,
+.qe-root[data-color-scheme="light"] .qe-pdf-reader {
+  background: #eaecf0;
+  box-shadow: 0 8px 24px -14px rgba(15, 23, 42, 0.16);
+}
+
+.qe-pdf-reader.is-expanded {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
+.qe-pdf-toolbar {
+  max-width: calc(100% - 132px);
+}
+
+.qe-pdf-title-chip {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 150px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--qe-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qe-pdf-page-input {
+  width: 34px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--qe-border-strong);
+  background: color-mix(in srgb, var(--qe-surface-hover) 55%, transparent);
+  color: var(--qe-ink);
+  font-size: 11.5px;
+  font-weight: 560;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.qe-pdf-page-input:focus {
+  border-color: var(--qe-accent);
+}
+
+.qe-pdf-page-total {
+  flex-shrink: 0;
+  padding: 0 3px 0 2px;
+  font-size: 11px;
+  color: var(--qe-ink-muted);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.qe-pdf-zoom-chip {
+  flex-shrink: 0;
+  height: 22px;
+  min-width: 40px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--qe-ink);
+  font-size: 11px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.qe-pdf-zoom-chip:hover {
+  background: var(--qe-surface-hover);
+}
+
+.qe-pdf-zoom-chip.is-active {
+  color: var(--qe-accent);
+}
+
+.qe-pdf-count-btn {
+  flex-shrink: 0;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--qe-border-strong);
+  background: transparent;
+  color: var(--qe-ink-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.qe-pdf-count-btn.is-active {
+  background: var(--qe-accent-soft);
+  border-color: color-mix(in srgb, var(--qe-accent) 40%, transparent);
+  color: var(--qe-accent);
+}
+
+.qe-pdf-dl-anchor {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.qe-pdf-dl-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  min-width: 176px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--qe-border-strong);
+  background: color-mix(in srgb, var(--qe-surface) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 14px 34px -10px rgba(0, 0, 0, 0.48);
+}
+
+.qe-pdf-dl-item {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--qe-ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.qe-pdf-dl-item:hover {
+  background: var(--qe-surface-hover);
+}
+
+.qe-pdf-dl-item.is-accent {
+  color: var(--qe-accent);
+  font-weight: 560;
+}
+
+.qe-pdf-mode-float {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: color-mix(in srgb, var(--qe-surface) 80%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 6px 18px -6px rgba(0, 0, 0, 0.34);
+}
+
+[data-theme="light"] .qe-pdf-mode-float,
+.qe-root[data-color-scheme="light"] .qe-pdf-mode-float {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: color-mix(in srgb, var(--qe-surface) 82%, transparent);
+  box-shadow:
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 6px 18px -6px rgba(15, 23, 42, 0.14);
+}
+
+.qe-pdf-reader.is-expanded .qe-pdf-toolbar,
+.qe-pdf-reader.is-expanded .qe-pdf-mode-float,
+.qe-pdf-reader.is-expanded .qe-pdf-ann-bar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: color-mix(in srgb, var(--qe-surface) 90%, transparent);
+}
+
+.qe-pdf-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 48px 14px 28px;
+  box-sizing: border-box;
+}
+
+.qe-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  min-width: max-content;
+}
+
+.qe-pdf-page {
+  position: relative;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: 0 4px 18px -6px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.qe-pdf-page.is-annotating {
+  cursor: crosshair;
+}
+
+.qe-pdf-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.qe-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  opacity: 0.22;
+  user-select: text;
+}
+
+.qe-pdf-text-layer.is-disabled {
+  pointer-events: none;
+}
+
+.qe-pdf-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  transform-origin: 0% 0%;
+  cursor: text;
+}
+
+.qe-pdf-sticker {
+  position: absolute;
+  z-index: 2;
+  max-width: 78%;
+  padding: 0.22em 0.42em;
+  border-radius: 0.32em;
+  border: 1.5px solid transparent;
+  line-height: 1.38;
+  font-weight: 600;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: grab;
+  user-select: none;
+  box-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.28);
+}
+
+.qe-pdf-sticker.is-clear-bg {
+  box-shadow: none;
+}
+
+.qe-pdf-sticker.is-selected {
+  z-index: 3;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--qe-accent, #6aa8f8) 32%, transparent), 0 6px 18px -6px rgba(0, 0, 0, 0.34);
+}
+
+.qe-pdf-sticker.is-editing {
+  cursor: text;
+  user-select: text;
+}
+
+.qe-pdf-sticker-input {
+  display: block;
+  min-width: 120px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-family: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  field-sizing: content;
+}
+
+.qe-pdf-ann-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 6px;
+  max-width: calc(100% - 20px);
+  overflow-x: auto;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--qe-surface) 88%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.45);
+  scrollbar-width: none;
+}
+
+.qe-pdf-fs-btn {
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.qe-pdf-fs-btn.is-lg {
+  font-size: 12.5px;
+}
+
+.qe-pdf-fs-val {
+  min-width: 22px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--qe-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.qe-pdf-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.qe-pdf-swatch span {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.25);
+}
+
+.qe-pdf-swatch.is-active {
+  border-color: var(--qe-accent);
+}
+
+.qe-pdf-bg-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--qe-ink-secondary);
+  font-size: 11px;
+  font-weight: 520;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.qe-pdf-bg-btn:hover {
+  background: var(--qe-surface-hover);
+}
+
+.qe-pdf-bg-btn.is-active {
+  background: var(--qe-accent-soft);
+  color: var(--qe-accent);
+}
+
+.qe-pdf-hint {
+  position: absolute;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  color: #f8fafc;
+  font-size: 11.5px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.qe-pdf-overlay-shell.is-frameless {
+  padding: 0;
+  gap: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 .qe-pdf-overlay-body .qe-attachment-pdf-frame {
   flex: 1;
   height: 100%;

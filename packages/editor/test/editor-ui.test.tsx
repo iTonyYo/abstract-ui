@@ -3333,9 +3333,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('[data-md-video]')).not.toBeNull();
     const cards = container.querySelectorAll<HTMLElement>('[data-md-attachment]');
     expect(cards.length).toBe(3);
-    expect(cards[0]?.querySelector('object.qe-attachment-pdf')).not.toBeNull();
-    expect(cards[0]?.querySelector('.qe-attachment-pdf-frame')).not.toBeNull();
-    expect(cards[0]?.querySelector<HTMLAnchorElement>('[data-md-attachment-download]')?.getAttribute('href')).toContain('download=1');
+    expect(cards[0]?.querySelector('object.qe-attachment-pdf')).toBeNull();
+    expect(cards[0]?.querySelector('[data-pdf-reader]')).not.toBeNull();
+    expect(cards[0]?.querySelector('[data-md-attachment-download]')).not.toBeNull();
     // PDF 3-mode zoom switcher (note / editor / fullscreen) + Escape exit
     fireEvent.click(cards[0]!.querySelector('[data-pdf-mode="editor"]')!);
     expect(document.body.querySelector('[data-pdf-editor-overlay]')).not.toBeNull();
@@ -4873,5 +4873,56 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       window.Range.prototype.getBoundingClientRect = origRangeRect;
       scrollHost.remove();
     }
+  });
+
+  test('AttachmentBlock renders frameless whiteboard-style PdfReader without <object> and maps PDF rotation rects accurately', async () => {
+    const { AttachmentBlock } = await import('../src/AttachmentBlock.tsx');
+    const { buildAnnotatedPdfFileName, mapStickerRectToPdfSpace } = await import('../src/pdf-export.ts');
+    const { container } = render(
+      <AttachmentBlock
+        name="手册.pdf"
+        href="/api/uploads/files/fake-decrypted.pdf"
+        raw='[手册.pdf](/api/uploads/files/fake-decrypted.pdf)<!-- {"embed":"true","preview":"true","pdfNotes":[{"id":"n1","page":1,"x":0.2,"y":0.3,"text":"清晰标注","fontSize":20,"color":"#dc2626","bg":"paper"}]} -->'
+        defaultPreview
+        onChange={() => {}}
+      />,
+    );
+    // Zero native browser plugin `<object>`, zero fat stacked header bar
+    expect(container.querySelector('object.qe-attachment-pdf')).toBeNull();
+    expect(container.querySelector('.qe-attachment-head')).toBeNull();
+    expect(container.querySelector('[data-pdf-reader]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-tool="text"]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-mode="note"]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-mode="editor"]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-mode="fullscreen"]')).not.toBeNull();
+
+    // Rotation math for baked PDF export
+    expect(buildAnnotatedPdfFileName('毛泽东选集.pdf')).toBe('毛泽东选集-已标注.pdf');
+    expect(
+      mapStickerRectToPdfSpace({
+        boxX: 0,
+        boxY: 0,
+        boxWidth: 600,
+        boxHeight: 800,
+        rotationDeg: 0,
+        xNorm: 0.1,
+        yNorm: 0.25,
+        stickerW: 100,
+        stickerH: 40,
+      }),
+    ).toEqual({ x: 60, y: 560, rotateDeg: 0 });
+    expect(
+      mapStickerRectToPdfSpace({
+        boxX: 0,
+        boxY: 0,
+        boxWidth: 600,
+        boxHeight: 800,
+        rotationDeg: 90,
+        xNorm: 0.1,
+        yNorm: 0.25,
+        stickerW: 100,
+        stickerH: 40,
+      }),
+    ).toEqual({ x: 190, y: 80, rotateDeg: 90 });
   });
 });

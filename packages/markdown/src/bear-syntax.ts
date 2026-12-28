@@ -111,9 +111,26 @@ export function isBearImageRowLine(line: string): boolean {
 }
 
 const ATTACHMENT_LINE_RE =
-  /^(\s*)\[([^\]\r\n]+)\]\(([^)\s]+)\)(\s*<!--\s*\{[^}]*\}\s*-->)?\s*$/;
+  /^(\s*)\[([^\]\r\n]+)\]\(([^)\s]+)\)(\s*<!--\s*\{[^\r\n]*\}\s*-->)?\s*$/;
+const ATTACHMENT_META_COMMENT_RE = /<!--\s*(\{[^\r\n]*\})\s*-->/;
 const RAW_PHOTO_EXT_RE = /\.(?:dng|heic|heif|raw|cr2|nef|arw)$/i;
 const AUDIO_EXT_RE = /\.(?:mp3|m4a|wav|flac|aac|ogg)$/i;
+
+export type PdfAnnotationBg = 'none' | 'paper' | 'amber' | 'dark';
+
+export interface PdfTextAnnotation {
+  id: string;
+  page: number;
+  /** Normalized top-left coordinates on the displayed (rotated) page (`0..1`). */
+  x: number;
+  y: number;
+  text: string;
+  /** Readable font size in CSS px normalized to a 700px-wide reading page (`10..64`). */
+  fontSize: number;
+  /** Safe hex color (`#rrggbb`). */
+  color: string;
+  bg?: PdfAnnotationBg;
+}
 
 export interface ParsedAttachmentLine {
   indent: string;
@@ -121,7 +138,60 @@ export interface ParsedAttachmentLine {
   href: string;
   preview: boolean;
   embed: boolean;
+  pdfNotes?: PdfTextAnnotation[];
   rawComment?: string;
+}
+
+const PDF_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function readAttachmentMeta(rawComment?: string): Record<string, unknown> {
+  if (!rawComment) return {};
+  const jsonMatch = ATTACHMENT_META_COMMENT_RE.exec(rawComment);
+  if (!jsonMatch?.[1]) return {};
+  try {
+    const obj = JSON.parse(jsonMatch[1]) as unknown;
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      return { ...(obj as Record<string, unknown>) };
+    }
+  } catch {
+    // Ignore malformed metadata comment without breaking attachment rendering.
+  }
+  return {};
+}
+
+function normalizePdfAnnotations(raw: unknown): PdfTextAnnotation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PdfTextAnnotation[] = [];
+  for (const item of raw) {
+    if (out.length >= 500 || !item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 48) : '';
+    const page = typeof rec.page === 'number' && Number.isInteger(rec.page) && rec.page >= 1 ? rec.page : 0;
+    const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.max(0, Math.min(0.98, rec.x)) : -1;
+    const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.max(0, Math.min(0.98, rec.y)) : -1;
+    const text = typeof rec.text === 'string' ? rec.text.slice(0, 1000) : '';
+    const fontSize =
+      typeof rec.fontSize === 'number' && Number.isFinite(rec.fontSize)
+        ? Math.max(10, Math.min(64, Math.round(rec.fontSize)))
+        : 18;
+    const color = typeof rec.color === 'string' && PDF_HEX_COLOR_RE.test(rec.color) ? rec.color : '#dc2626';
+    const bg: PdfAnnotationBg | undefined =
+      rec.bg === 'none' || rec.bg === 'paper' || rec.bg === 'amber' || rec.bg === 'dark'
+        ? rec.bg
+        : undefined;
+    if (!id || !page || x < 0 || y < 0) continue;
+    out.push({
+      id,
+      page,
+      x: Math.round(x * 10000) / 10000,
+      y: Math.round(y * 10000) / 10000,
+      text,
+      fontSize,
+      color,
+      ...(bg ? { bg } : {}),
+    });
+  }
+  return out;
 }
 
 export function isRawPhotoUrl(url: string): boolean {
@@ -144,16 +214,18 @@ export function parseBearAttachmentLine(line: string): ParsedAttachmentLine | nu
   if (!m) return null;
   const rawComment = m[4]?.trim();
   if (!rawComment) return null;
-  const meta = readImageMeta(rawComment);
+  const meta = readAttachmentMeta(rawComment);
   const embed = meta.embed === true || meta.embed === 'true';
   if (!embed) return null;
   const preview = meta.preview === true || meta.preview === 'true';
+  const pdfNotes = normalizePdfAnnotations(meta.pdfNotes);
   return {
     indent: m[1] ?? '',
     name: m[2] ?? '',
     href: m[3] ?? '',
     preview,
     embed: true,
+    ...(pdfNotes.length > 0 ? { pdfNotes } : {}),
     rawComment,
   };
 }
@@ -161,12 +233,34 @@ export function parseBearAttachmentLine(line: string): ParsedAttachmentLine | nu
 export function buildBearAttachmentLine(
   name: string,
   href: string,
-  opts?: { preview?: boolean },
+  opts?: { preview?: boolean; pdfNotes?: ReadonlyArray<PdfTextAnnotation> },
 ): string {
   const safeName = (name || '附件').replace(/[[\]\r\n]/g, '').slice(0, 120) || '附件';
-  const meta: Record<string, string> = { embed: 'true' };
+  const meta: Record<string, unknown> = { embed: 'true' };
   if (opts?.preview) meta.preview = 'true';
-  return `[${safeName}](${href})<!-- ${JSON.stringify(meta)} -->`;
+  const normalizedNotes = normalizePdfAnnotations(opts?.pdfNotes);
+  if (normalizedNotes.length > 0) meta.pdfNotes = normalizedNotes;
+  const encoded = JSON.stringify(meta).replace(/-->/g, '--\\u003e');
+  return `[${safeName}](${href})<!-- ${encoded} -->`;
+}
+
+/** Update `pdfNotes` inside an existing Bear attachment line while preserving all sibling metadata keys. */
+export function setBearAttachmentPdfNotes(
+  rawLine: string,
+  pdfNotes: ReadonlyArray<PdfTextAnnotation>,
+): string {
+  const m = ATTACHMENT_LINE_RE.exec(rawLine ?? '');
+  if (!m) return rawLine;
+  const indent = m[1] ?? '';
+  const name = m[2] ?? '';
+  const href = m[3] ?? '';
+  const meta = readAttachmentMeta(m[4]?.trim());
+  meta.embed = 'true';
+  const normalized = normalizePdfAnnotations(pdfNotes);
+  if (normalized.length > 0) meta.pdfNotes = normalized;
+  else delete meta.pdfNotes;
+  const encoded = JSON.stringify(meta).replace(/-->/g, '--\\u003e');
+  return `${indent}[${name}](${href})<!-- ${encoded} -->`;
 }
 
 /** Update or clear the Bear 2 trailing width comment `<!-- {"width":N} -->` while preserving sibling keys. */

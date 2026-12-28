@@ -44,10 +44,10 @@ describe('@qipao/editor resolveAssetUrl fallback (no Service Worker)', () => {
     await waitFor(() => {
       const img = container.querySelector('img.qe-image-el') as HTMLImageElement | null;
       const vid = container.querySelector('video.qe-video-el') as HTMLVideoElement | null;
-      const obj = container.querySelector('object.qe-attachment-pdf') as HTMLObjectElement | null;
+      const pdf = container.querySelector('[data-pdf-reader]') as HTMLElement | null;
       expect(img?.getAttribute('src')).toBe('blob:https://editor.qipao.world/imgkey123456.png');
       expect(vid?.getAttribute('src')).toBe('blob:https://editor.qipao.world/vidkey123456.mp4');
-      expect(obj?.getAttribute('data')).toBe('blob:https://editor.qipao.world/pdfkey123456.pdf');
+      expect(pdf?.getAttribute('data-pdf-src')).toBe('blob:https://editor.qipao.world/pdfkey123456.pdf');
     });
 
     const dlBtn = container.querySelector('[data-md-attachment-download]') as HTMLAnchorElement;

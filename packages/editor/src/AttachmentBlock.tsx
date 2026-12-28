@@ -1,11 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { isAudioMediaUrl, isRawPhotoUrl, isSafeLiveUrl } from '@qipao/markdown';
+import {
+  isAudioMediaUrl,
+  isRawPhotoUrl,
+  isSafeLiveUrl,
+  parseBearAttachmentLine,
+  setBearAttachmentPdfNotes,
+  type PdfTextAnnotation,
+} from '@qipao/markdown';
 import { useAssetUrlResolver, useResolvedAssetUrl } from './asset-url-resolver.ts';
 import { isVideoMediaUrl, VideoBlock } from './VideoBlock.tsx';
+import { PdfReader, type PdfReaderViewMode } from './PdfReader.tsx';
 import type { EditorLabels } from './types.ts';
 
-export type PdfViewMode = 'note' | 'editor' | 'fullscreen';
+export type PdfViewMode = PdfReaderViewMode;
 
 export interface AttachmentBlockProps {
   name: string;
@@ -48,85 +56,12 @@ function attachmentTone(ext: string): string {
   return 'is-generic';
 }
 
-function PdfViewModeButtons({
-  viewMode,
-  onChangeMode,
-}: {
-  viewMode: PdfViewMode;
-  onChangeMode: (next: PdfViewMode) => void;
-}) {
-  return (
-    <div className="qe-pdf-mode-group" role="group" aria-label="PDF 预览缩放模式">
-      <button
-        type="button"
-        className={`qe-wb-btn${viewMode === 'note' ? ' is-active' : ''}`}
-        data-pdf-mode="note"
-        aria-label="笔记宽度模式"
-        aria-pressed={viewMode === 'note'}
-        title="笔记宽度"
-        onMouseDown={(ev) => ev.preventDefault()}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          onChangeMode('note');
-        }}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="6" y="4" width="12" height="16" rx="2" />
-          <path d="M2 8v8M22 8v8" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        className={`qe-wb-btn${viewMode === 'editor' ? ' is-active' : ''}`}
-        data-pdf-mode="editor"
-        aria-label="编辑器区域模式"
-        aria-pressed={viewMode === 'editor'}
-        title="铺满编辑器区域"
-        onMouseDown={(ev) => ev.preventDefault()}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          onChangeMode(viewMode === 'editor' ? 'note' : 'editor');
-        }}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <path d="M9 4v16" />
-          <rect x="11.5" y="7.5" width="7" height="9" rx="1" fill="currentColor" opacity="0.28" stroke="none" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        className={`qe-wb-btn${viewMode === 'fullscreen' ? ' is-active' : ''}`}
-        data-pdf-mode="fullscreen"
-        aria-label={viewMode === 'fullscreen' ? '退出全屏预览' : '全屏预览 PDF'}
-        aria-pressed={viewMode === 'fullscreen'}
-        title={viewMode === 'fullscreen' ? '退出全屏 (Esc)' : '全屏展开'}
-        onMouseDown={(ev) => ev.preventDefault()}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          onChangeMode(viewMode === 'fullscreen' ? 'note' : 'fullscreen');
-        }}
-      >
-        {viewMode === 'fullscreen' ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
-          </svg>
-        ) : (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
-          </svg>
-        )}
-      </button>
-    </div>
-  );
-}
-
 /**
  * Renders Bear-compatible embedded attachments:
  * - Videos (`.mp4`, `.mov`, `.webm`, `.m4v`) delegate cleanly to `VideoBlock`.
  * - Audio (`.mp3`, `.m4a`, `.wav`, `.flac`, `.aac`, `.ogg`) renders a compact inline audio card.
- * - PDFs render inside a zero-seam clipped container supporting `note` / `editor` / `fullscreen`
- *   screen-area zoom modes matching `WhiteboardBlock`.
+ * - PDFs render directly inside the whiteboard-style full-bleed `PdfReader` (zero stacked header bars,
+ *   zero native browser Drive button, crisp CJK text annotations persisted in E2EE note metadata + baked export).
  * - Archives, Office docs, configs, and camera RAW files render frosted attachment cards.
  */
 export function AttachmentBlock({
@@ -155,6 +90,10 @@ export function AttachmentBlock({
   const needsResolved = Boolean(safeHref && ((isPdf && (previewOpen || viewMode !== 'note')) || isAudioHref));
   const resolvedMedia = useResolvedAssetUrl(needsResolved ? safeHref : null);
   const effectiveHref = needsResolved ? resolvedMedia.url : safeHref;
+  const pdfNotes = useMemo(
+    () => (isPdf ? (parseBearAttachmentLine(raw)?.pdfNotes ?? []) : []),
+    [isPdf, raw],
+  );
 
   const expanded = isPdf && viewMode !== 'note';
 
@@ -221,7 +160,9 @@ export function AttachmentBlock({
   const subtitle = isRaw
     ? `${ext} 原始照片 · 点击下载`
     : isPdf
-      ? 'PDF 文档'
+      ? pdfNotes.length > 0
+        ? `PDF 文档 · ${pdfNotes.length} 条标注`
+        : 'PDF 文档'
       : isAudio
         ? '音频附件'
         : `${ext} 附件`;
@@ -229,6 +170,20 @@ export function AttachmentBlock({
   const applyPdfMode = (next: PdfViewMode) => {
     setViewMode(next);
     if (next !== 'note') setPreviewOpen(true);
+  };
+
+  const triggerOriginalDownload = () => {
+    if (onDownloadAsset && safeHref.startsWith('/api/')) {
+      void onDownloadAsset(safeHref, displayName);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = downloadHref;
+    a.download = displayName;
+    a.rel = 'noopener noreferrer nofollow';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   };
 
   const handleDownloadClick = (ev: React.MouseEvent<HTMLAnchorElement>) => {
@@ -239,34 +194,50 @@ export function AttachmentBlock({
     }
   };
 
-  // Never mount `<object type="application/pdf">` with a raw `.qpe` ciphertext URL,
-  // which causes browsers to immediately download the encrypted `.qpe` file on refresh.
-  const canRenderPdfObject = Boolean(
+  const handlePdfNotesChange = (nextNotes: PdfTextAnnotation[]) => {
+    if (readOnly) return;
+    onChange(setBearAttachmentPdfNotes(raw, nextNotes));
+  };
+
+  // Never feed a raw `.qpe` ciphertext URL to PDF.js or trigger a stray browser download.
+  const canRenderPdfReader = Boolean(
     effectiveHref && !/\.qpe(?:[?#]|$)/i.test(effectiveHref),
   );
-  const pdfViewer = canRenderPdfObject && effectiveHref ? (
-    <div className="qe-attachment-pdf-frame">
-      <object
-        className="qe-attachment-pdf"
-        data={effectiveHref}
-        type="application/pdf"
-        aria-label={displayName}
-      >
-        <div className="qe-attachment-pdf-empty">
-          当前浏览器无法内嵌预览此 PDF，请点击右上角「下载」查看。
-        </div>
-      </object>
-    </div>
+  const pdfReaderSurface = canRenderPdfReader && effectiveHref ? (
+    <PdfReader
+      src={effectiveHref}
+      displayName={displayName}
+      annotations={pdfNotes}
+      readOnly={readOnly}
+      viewMode={viewMode}
+      onChangeViewMode={applyPdfMode}
+      onCollapse={() => {
+        setViewMode('note');
+        setPreviewOpen(false);
+      }}
+      onDownloadOriginal={triggerOriginalDownload}
+      onDelete={!readOnly && onDelete ? onDelete : undefined}
+      onAnnotationsChange={handlePdfNotesChange}
+    />
   ) : (
     <div className="qe-attachment-pdf-frame">
       <div className="qe-attachment-pdf-empty">
-        {resolvedMedia.resolving ? '正在解密 PDF 预览…' : '当前浏览器无法内嵌预览此 PDF，请点击右上角「下载」查看。'}
+        {resolvedMedia.resolving ? '正在解密 PDF 预览…' : '当前无法内嵌预览此 PDF，请点击「下载」查看。'}
       </div>
     </div>
   );
 
+  // Full-bleed whiteboard-style inline PDF surface (0px stacked header bar).
+  if (isPdf && previewOpen && !expanded) {
+    return (
+      <div ref={cardRef} className="qe-pdf-inline-shell" data-md-attachment="">
+        {pdfReaderSurface}
+      </div>
+    );
+  }
+
   const inlineCard = (
-    <div ref={cardRef} className={`qe-attachment-card ${tone}${isPdf && previewOpen ? ' is-pdf-open' : ''}`} data-md-attachment="">
+    <div ref={cardRef} className={`qe-attachment-card ${tone}`} data-md-attachment="">
       <div className="qe-attachment-head">
         <div className="qe-attachment-icon" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -297,22 +268,20 @@ export function AttachmentBlock({
             </button>
           )}
           {isPdf && (
-            <>
-              <PdfViewModeButtons viewMode={viewMode} onChangeMode={applyPdfMode} />
-              <button
-                type="button"
-                className="qe-attachment-btn"
-                data-md-attachment-preview=""
-                aria-expanded={previewOpen}
-                onClick={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  setPreviewOpen((v) => !v);
-                }}
-              >
-                {previewOpen ? '收起' : '预览'}
-              </button>
-            </>
+            <button
+              type="button"
+              className="qe-attachment-btn"
+              data-md-attachment-preview=""
+              aria-expanded={previewOpen}
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (expanded) setViewMode('note');
+                else setPreviewOpen((v) => !v);
+              }}
+            >
+              {expanded ? '返回正文' : '预览'}
+            </button>
           )}
           <a
             href={downloadHref}
@@ -353,13 +322,6 @@ export function AttachmentBlock({
           onClick={(ev) => ev.stopPropagation()}
         />
       )}
-
-      {isPdf && previewOpen && !expanded && pdfViewer}
-      {isPdf && expanded && (
-        <div className="qe-attachment-sub qe-pdf-expanded-placeholder">
-          正在{viewMode === 'fullscreen' ? '全屏' : '编辑区'}预览 · 点击「返回正文」或按 Esc 收回
-        </div>
-      )}
     </div>
   );
 
@@ -391,37 +353,8 @@ export function AttachmentBlock({
           aria-label={`PDF 预览：${displayName}`}
         >
           <div className="qe-wb-backdrop-glass" aria-hidden="true" />
-          <div className="qe-pdf-overlay-shell">
-            <div className="qe-pdf-overlay-head">
-              <div className="qe-attachment-icon is-compact" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                  <path d="M14 2v6h6" />
-                </svg>
-              </div>
-              <span className="qe-pdf-overlay-title" title={displayName}>{displayName}</span>
-              <div className="qe-attachment-actions">
-                <PdfViewModeButtons viewMode={viewMode} onChangeMode={applyPdfMode} />
-                <a
-                  href={downloadHref}
-                  download={displayName}
-                  rel="noopener noreferrer nofollow"
-                  className="qe-attachment-btn is-primary"
-                  onClick={handleDownloadClick}
-                >
-                  下载
-                </a>
-                <button
-                  type="button"
-                  className="qe-attachment-btn"
-                  data-pdf-close-overlay=""
-                  onClick={() => setViewMode('note')}
-                >
-                  返回正文
-                </button>
-              </div>
-            </div>
-            <div className="qe-pdf-overlay-body">{pdfViewer}</div>
+          <div className="qe-pdf-overlay-shell is-frameless">
+            {pdfReaderSurface}
           </div>
         </div>,
         document.body,

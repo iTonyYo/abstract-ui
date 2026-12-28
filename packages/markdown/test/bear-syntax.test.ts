@@ -16,7 +16,10 @@ import {
   formatBearInlineTag,
   insertFootnote,
   nextFootnoteLabel,
+  buildBearAttachmentLine,
+  parseBearAttachmentLine,
   parseBearImageLine,
+  setBearAttachmentPdfNotes,
   parseMarkdownBlocks,
   parseMarkdownDocument,
   parseMathBlockContent,
@@ -494,5 +497,32 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     });
     expect(nextFootnoteLabel('a[^1] b[^3]\n\n[^1]: x')).toBe('4');
     expect(insertFootnote({ value: 'a[^1]\n\n[^1]: x', selectionStart: 5, selectionEnd: 5 }).value).toContain('[^2]: ');
+  });
+
+  test('round-trips nested PDF annotations in Bear attachment metadata safely', () => {
+    const base = buildBearAttachmentLine('毛泽东选集.pdf', '/api/uploads/files/abc.qpe', {
+      preview: true,
+    });
+    const note = {
+      id: 'n1',
+      page: 2,
+      x: 0.25,
+      y: 0.4,
+      text: '重点批注 {a} --> b',
+      fontSize: 22,
+      color: '#dc2626',
+      bg: 'amber' as const,
+    };
+    const withNotes = setBearAttachmentPdfNotes(base, [note]);
+    expect(withNotes).not.toContain('} --> b');
+    const parsed = parseBearAttachmentLine(withNotes);
+    expect(parsed?.preview).toBe(true);
+    expect(parsed?.embed).toBe(true);
+    expect(parsed?.pdfNotes).toEqual([note]);
+
+    const cleared = setBearAttachmentPdfNotes(withNotes, []);
+    const reparsed = parseBearAttachmentLine(cleared);
+    expect(reparsed?.preview).toBe(true);
+    expect(reparsed?.pdfNotes).toBeUndefined();
   });
 });
