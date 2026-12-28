@@ -365,6 +365,7 @@
   line-height: 1;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  cursor: pointer;
 }
 .qe-editor[data-editor-mode="source"].is-drag-image {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--qe-accent) 48%, transparent);
@@ -512,6 +513,22 @@
 [data-theme='light'] .qe-root mark[data-highlight-color='purple'],
 .qe-root[data-color-scheme='light'] mark[data-highlight-color='purple'] {
   background: rgba(216, 180, 254, 0.52);
+}
+.qe-mark-hover-palette {
+  position: fixed;
+  bottom: auto;
+  z-index: 120;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--qe-surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+  box-shadow: 0 10px 26px -8px rgba(0, 0, 0, 0.45);
 }
 .qe-root code {
   font-family: var(--qe-font-mono);

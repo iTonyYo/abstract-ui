@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import {
@@ -208,6 +209,28 @@ export const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
   { color: 'purple', emoji: '🟣', label: '紫色高亮', dot: '#c084fc' },
   { color: 'red', emoji: '🔴', label: '红色高亮', dot: '#f87171' },
 ];
+
+function rewriteMarkSpanColor(
+  blockRaw: string,
+  start: number,
+  end: number,
+  nextColor: BearHighlightColor | null,
+): string | null {
+  const slice = blockRaw.slice(start, end);
+  if (!slice.startsWith('==') || !slice.endsWith('==') || slice.length < 4) return null;
+  let inner = slice.slice(2, -2);
+  for (const sw of BEAR_HIGHLIGHT_SWATCHES) {
+    if (sw.emoji && inner.startsWith(sw.emoji)) {
+      inner = inner.slice(sw.emoji.length);
+      break;
+    }
+  }
+  const replacement =
+    nextColor === null
+      ? inner
+      : `==${BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === nextColor)?.emoji ?? ''}${inner}==`;
+  return blockRaw.slice(0, start) + replacement + blockRaw.slice(end);
+}
 
 function setCustomHighlightRanges(name: string, ranges: Range[]): () => void {
   const g = typeof globalThis !== 'undefined'
@@ -574,7 +597,13 @@ function renderSafeInlineNodes(
         return (
           <Tag
             key={key}
-            {...(node.type === 'mark' ? { 'data-highlight-color': node.color } : {})}
+            {...(node.type === 'mark'
+              ? {
+                  'data-highlight-color': node.color,
+                  'data-mark-rs': baseOffset + node.start,
+                  'data-mark-re': baseOffset + node.end,
+                }
+              : {})}
           >
             {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
           </Tag>
@@ -998,6 +1027,18 @@ export function MarkdownEditor({
     activeHighlightColor: BearHighlightColor | null;
   } | null>(null);
   const [highlightPaletteOpen, setHighlightPaletteOpen] = useState(false);
+  const [hoveredMark, setHoveredMark] = useState<{
+    blockIndex: number;
+    start: number;
+    end: number;
+    color: BearHighlightColor;
+    top: number;
+    left: number;
+  } | null>(null);
+  const markHoverTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (markHoverTimerRef.current !== null) window.clearTimeout(markHoverTimerRef.current);
+  }, []);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const pendingRestoreSelRef = useRef<{
     anchorBlock: number;
@@ -2962,7 +3003,7 @@ export function MarkdownEditor({
       clientX: number,
     ): boolean => {
       if (!target) return false;
-      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-scroll-rail]')) return false;
+      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette], [data-scroll-rail]')) return false;
       const scrollHost =
         root.parentElement && root.parentElement.classList.contains('ed-editor-scroll')
           ? root.parentElement
@@ -3057,7 +3098,7 @@ export function MarkdownEditor({
     };
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
-      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar]')) return;
+      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette]')) return;
       if (
         target?.closest(
           '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
@@ -3322,7 +3363,7 @@ export function MarkdownEditor({
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
       // Never unmount the floating toolbar or kill selection before toolbar button clicks execute.
-      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar]')) return;
+      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette]')) return;
       if (isPointInsideDomSelection(ev.clientX, ev.clientY)) return;
       setSelectionFab(null);
     };
@@ -4731,12 +4772,52 @@ export function MarkdownEditor({
           focusAtClientPoint(ev.clientX, ev.clientY);
         }
       }}
+      onMouseOver={(ev) => {
+        if (readOnly || mode !== 'live') return;
+        const markEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>('mark[data-mark-rs][data-mark-re]');
+        if (!markEl) return;
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        const row = markEl.closest<HTMLElement>('[data-block-index]');
+        if (!row) return;
+        const blockIndex = Number(row.getAttribute('data-block-index'));
+        const start = Number(markEl.getAttribute('data-mark-rs'));
+        const end = Number(markEl.getAttribute('data-mark-re'));
+        if (!Number.isInteger(blockIndex) || !Number.isInteger(start) || !Number.isInteger(end)) return;
+        const rawColor = markEl.getAttribute('data-highlight-color') ?? 'yellow';
+        const color: BearHighlightColor =
+          rawColor === 'green' || rawColor === 'red' || rawColor === 'blue' || rawColor === 'purple'
+            ? rawColor
+            : 'yellow';
+        if (markHoverTimerRef.current !== null) {
+          window.clearTimeout(markHoverTimerRef.current);
+          markHoverTimerRef.current = null;
+        }
+        const rect = markEl.getBoundingClientRect();
+        const top = Math.max(40, rect.top - 8);
+        const left = Math.max(100, Math.min(window.innerWidth - 100, rect.left + rect.width / 2));
+        setHoveredMark({ blockIndex, start, end, color, top, left });
+      }}
+      onMouseOut={(ev) => {
+        if (!hoveredMark) return;
+        const fromMark = (ev.target as HTMLElement | null)?.closest?.('mark[data-mark-rs][data-mark-re]');
+        if (!fromMark) return;
+        const rel = ev.relatedTarget as HTMLElement | null;
+        if (rel?.closest?.('[data-md-mark-palette]') || rel?.closest?.('mark[data-mark-rs][data-mark-re]') === fromMark) {
+          return;
+        }
+        if (markHoverTimerRef.current !== null) window.clearTimeout(markHoverTimerRef.current);
+        markHoverTimerRef.current = window.setTimeout(() => {
+          setHoveredMark(null);
+          markHoverTimerRef.current = null;
+        }, 180);
+      }}
       onBlur={(ev) => {
         const rel = ev.relatedTarget as HTMLElement | null;
         if (!ev.currentTarget.contains(rel)) {
           // Persist pending blank lines only when focus moves to another real DOM target,
           // so OS Emoji Picker (relatedTarget === null) never collapses the line under the caret.
-          if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar]')) {
+          if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette]')) {
             persistPendingVirtualBlank();
           }
           onFlush?.();
@@ -6290,6 +6371,84 @@ export function MarkdownEditor({
             </button>
           )}
         </div>
+      )}
+      {!readOnly && hoveredMark && typeof document !== 'undefined' && createPortal(
+        <div
+          className="qe-root qe-mark-hover-palette"
+          data-color-scheme={colorScheme}
+          data-md-mark-palette=""
+          role="menu"
+          aria-label="切换马克笔颜色"
+          style={{ top: `${hoveredMark.top}px`, left: `${hoveredMark.left}px` }}
+          onMouseEnter={() => {
+            if (markHoverTimerRef.current !== null) {
+              window.clearTimeout(markHoverTimerRef.current);
+              markHoverTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            if (markHoverTimerRef.current !== null) window.clearTimeout(markHoverTimerRef.current);
+            markHoverTimerRef.current = window.setTimeout(() => {
+              setHoveredMark(null);
+              markHoverTimerRef.current = null;
+            }, 140);
+          }}
+          onMouseDown={(ev) => ev.preventDefault()}
+        >
+          {BEAR_HIGHLIGHT_SWATCHES.map((sw) => {
+            const active = hoveredMark.color === sw.color;
+            return (
+              <button
+                key={sw.color}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                aria-label={sw.label}
+                title={sw.label}
+                data-md-mark-color={sw.color}
+                className={`qe-sel-hl-dot${active ? ' is-active' : ''}`}
+                style={{ ['--qe-hl-dot' as string]: sw.dot }}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  const curDoc = parseMarkdownDocument(latestValueRef.current);
+                  const blk = curDoc.blocks[hoveredMark.blockIndex];
+                  if (blk) {
+                    const nextRaw = rewriteMarkSpanColor(blk.raw, hoveredMark.start, hoveredMark.end, sw.color);
+                    if (nextRaw && nextRaw !== blk.raw) {
+                      commitBlock(hoveredMark.blockIndex, nextRaw, 'boundary');
+                    }
+                  }
+                  setHoveredMark(null);
+                }}
+              />
+            );
+          })}
+          <button
+            type="button"
+            role="menuitem"
+            aria-label="清除马克笔"
+            title="清除马克笔"
+            data-md-mark-clear=""
+            className="qe-sel-hl-clear"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              const curDoc = parseMarkdownDocument(latestValueRef.current);
+              const blk = curDoc.blocks[hoveredMark.blockIndex];
+              if (blk) {
+                const nextRaw = rewriteMarkSpanColor(blk.raw, hoveredMark.start, hoveredMark.end, null);
+                if (nextRaw && nextRaw !== blk.raw) {
+                  commitBlock(hoveredMark.blockIndex, nextRaw, 'boundary');
+                }
+              }
+              setHoveredMark(null);
+            }}
+          >
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>,
+        document.body,
       )}
       {!readOnly && headingMenu && doc.blocks[headingMenu.index] && (
         <HeadingLevelMenu
