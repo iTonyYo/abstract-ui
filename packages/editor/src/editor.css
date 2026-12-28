@@ -3006,6 +3006,13 @@ ol.qe-list > li::marker {
   margin: 4px 6px;
   background: var(--qe-border);
 }
+.qe-fmt-hl-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 5px 8px 3px;
+}
 
 /* LaTeX math (inline `$...$` and display `$$...$$` rendered via KaTeX) */
 .qe-math-inline {

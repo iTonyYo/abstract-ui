@@ -117,7 +117,7 @@ export type MarkdownFormatCommand =
 export interface MarkdownEditorHandle {
   insertSnippet: (snippet: string, kind?: 'block' | 'inline', atBlockIndex?: number | null) => void;
   insertImageFiles: (files: File[]) => Promise<void>;
-  applyFormat: (cmd: MarkdownFormatCommand) => void;
+  applyFormat: (cmd: MarkdownFormatCommand, highlightColor?: BearHighlightColor | null) => void;
   focusBlock: (target: 'start' | 'title' | 'end') => void;
   focusAtPoint?: (clientX: number, clientY: number) => void;
   commitActive: () => void;
@@ -194,9 +194,9 @@ export interface MarkdownEditorProps {
 }
 
 type InlineFormatCommand = 'bold' | 'italic' | 'underline' | 'strike' | 'highlight';
-type BearHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red';
+export type BearHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red';
 
-const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
+export const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
   color: BearHighlightColor;
   emoji: string;
   label: string;
@@ -2770,8 +2770,8 @@ export function MarkdownEditor({
     };
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
-      // Never unmount the floating toolbar before button click handlers execute.
-      if (target?.closest('[data-md-selection-toolbar]')) return;
+      // Never unmount the floating toolbar or kill selection before toolbar button clicks execute.
+      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar]')) return;
       if (
         target?.closest(
           '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
@@ -3064,6 +3064,340 @@ export function MarkdownEditor({
     };
   }, [focusedAnnotation, locateAnnotationTargets, mode, setActiveIndexAt]);
 
+  const insertSnippet = useCallback(
+    (snippet: string, kind: 'block' | 'inline' = 'block', atBlockIndex?: number | null) => {
+      if (readOnly || !snippet) return;
+      const curValue = latestValueRef.current;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        const start = ta?.selectionStart ?? curValue.length;
+        const end = ta?.selectionEnd ?? curValue.length;
+        const prefix =
+          kind === 'block' && start > 0 && !curValue.slice(0, start).endsWith('\n') ? '\n\n' : '';
+        const suffix =
+          kind === 'block' && end < curValue.length && !curValue.slice(end).startsWith('\n') ? '\n\n' : '';
+        const insertion = `${prefix}${snippet}${suffix}`;
+        const nextVal = curValue.slice(0, start) + insertion + curValue.slice(end);
+        const caret = start + insertion.length;
+        emitLocalChange(nextVal, 'boundary', { activeIndex: null, selStart: caret, selEnd: caret, virtualEmptyIndex: null });
+        window.requestAnimationFrame(() => ta?.setSelectionRange(caret, caret));
+        return;
+      }
+
+      const curDoc = parseMarkdownDocument(curValue);
+      if (kind === 'inline' && activeIndex !== null && curDoc.blocks[activeIndex]) {
+        const target = curDoc.blocks[activeIndex]!;
+        const s = Math.max(0, Math.min(activeSel.start, target.raw.length));
+        const e = Math.max(s, Math.min(activeSel.end, target.raw.length));
+        const nextRaw = target.raw.slice(0, s) + snippet + target.raw.slice(e);
+        const caret = s + snippet.length;
+        setActiveSel({ start: caret, end: caret });
+        setActiveIndexAt(activeIndex, nextRaw);
+        emitLocalChange(
+          serializeMarkdownDocument(replaceBlockRaw(curDoc, activeIndex, nextRaw)),
+          'boundary',
+          { activeIndex, selStart: caret, selEnd: caret, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      const targetIdx =
+        atBlockIndex !== undefined && atBlockIndex !== null
+          ? Math.max(0, Math.min(atBlockIndex, curDoc.blocks.length))
+          : activeIndex !== null
+            ? Math.min(activeIndex + 1, curDoc.blocks.length)
+            : curDoc.blocks.length;
+      const newBlock = {
+        kind: 'paragraph' as const,
+        raw: snippet,
+        before: targetIdx === 0 ? '' : '\n\n',
+      };
+      const beforeBlocks = curDoc.blocks.slice(0, targetIdx);
+      const afterBlocks = curDoc.blocks.slice(targetIdx).map((b, i) =>
+        i === 0 ? { ...b, before: '\n\n' } : b,
+      );
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveIndexAt(null);
+      emitLocalChange(
+        serializeMarkdownDocument({
+          blocks: [...beforeBlocks, newBlock, ...afterBlocks],
+          tail: curDoc.tail,
+        }),
+        'boundary',
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+      );
+    },
+    [activeIndex, activeSel.end, activeSel.start, emitLocalChange, mode, readOnly, setActiveIndexAt],
+  );
+
+  const applyHostFormat = useCallback(
+    (cmd: MarkdownFormatCommand, highlightColor?: BearHighlightColor | null) => {
+      if (readOnly) return;
+      if (mode === 'source') {
+        const ta = sourceTextareaRef.current;
+        if (!ta) return;
+        const next =
+          cmd === 'highlight' && highlightColor
+            ? (() => {
+                const emoji = BEAR_HIGHLIGHT_SWATCHES.find((sw) => sw.color === highlightColor)?.emoji ?? '';
+                const s = ta.selectionStart;
+                const e = ta.selectionEnd;
+                const inner = ta.value.slice(s, e);
+                const open = `==${emoji}`;
+                return {
+                  value: ta.value.slice(0, s) + open + inner + '==' + ta.value.slice(e),
+                  selectionStart: s + open.length,
+                  selectionEnd: s + open.length + inner.length,
+                };
+              })()
+            : applyFormatCommandToState(
+                {
+                  value: ta.value,
+                  selectionStart: ta.selectionStart,
+                  selectionEnd: ta.selectionEnd,
+                },
+                cmd,
+                ta.value,
+              );
+        emitLocalChange(next.value, 'boundary', { activeIndex: null, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null });
+        window.requestAnimationFrame(() => {
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(next.selectionStart, next.selectionEnd);
+        });
+        return;
+      }
+
+      const curDoc = parseMarkdownDocument(latestValueRef.current);
+      const root = editorRef.current;
+      const domSel = typeof window !== 'undefined' ? window.getSelection() : null;
+      const domRange =
+        root && domSel && domSel.rangeCount > 0
+          ? (() => {
+              const r = domSel.getRangeAt(0);
+              return root.contains(r.startContainer) && root.contains(r.endContainer) ? r : null;
+            })()
+          : null;
+      const p1 = domRange ? resolveBlockSelectionPoint(domRange.startContainer, domRange.startOffset) : null;
+      const p2 = domRange ? resolveBlockSelectionPoint(domRange.endContainer, domRange.endOffset) : null;
+      const orderedSel =
+        p1 && p2
+          ? p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+            ? { start: p1, end: p2 }
+            : { start: p2, end: p1 }
+          : null;
+      const hasNonCollapsedDomSel = Boolean(domSel && !domSel.isCollapsed && orderedSel);
+
+      const isInlineCmd =
+        cmd === 'bold' ||
+        cmd === 'italic' ||
+        cmd === 'underline' ||
+        cmd === 'strike' ||
+        cmd === 'highlight';
+
+      // Always prefer live DOM selection over stale activeSel so EditorFormatBar and the
+      // selection floating toolbar execute identically for active, rendered, and cross-block selections.
+      if (isInlineCmd && hasNonCollapsedDomSel) {
+        applyInlineFormatToRenderedSelection(cmd, highlightColor);
+        return;
+      }
+
+      const isBlockToggleCmd =
+        cmd === 'h1' ||
+        cmd === 'h2' ||
+        cmd === 'h3' ||
+        cmd === 'quote' ||
+        cmd === 'list' ||
+        cmd === 'ol' ||
+        cmd === 'todo';
+
+      // Multi-block structural toggle (e.g. selecting 2 paragraphs and clicking H2 / list / todo / quote).
+      if (orderedSel && orderedSel.start.index !== orderedSel.end.index && isBlockToggleCmd) {
+        let changedAny = false;
+        let nextStartOff = orderedSel.start.offset;
+        let nextEndOff = orderedSel.end.offset;
+        const nextBlocks = curDoc.blocks.map((block, idx) => {
+          if (idx < orderedSel.start.index || idx > orderedSel.end.index) return block;
+          if (
+            block.kind === 'code' ||
+            block.kind === 'math' ||
+            block.kind === 'image' ||
+            block.kind === 'hr' ||
+            block.kind === 'comment' ||
+            block.kind === 'table'
+          ) {
+            return block;
+          }
+          const s = idx === orderedSel.start.index ? orderedSel.start.offset : 0;
+          const e = idx === orderedSel.end.index ? orderedSel.end.offset : block.raw.length;
+          const next = applyFormatCommandToState(
+            { value: block.raw, selectionStart: s, selectionEnd: e },
+            cmd,
+            latestValueRef.current,
+          );
+          if (next.value !== block.raw) changedAny = true;
+          if (idx === orderedSel.start.index) nextStartOff = Math.min(next.selectionStart, next.value.length);
+          if (idx === orderedSel.end.index) nextEndOff = Math.min(next.selectionEnd, next.value.length);
+          return { ...classifyBlock(next.value), raw: next.value, before: block.before };
+        });
+        if (!changedAny) return;
+        pendingRestoreSelRef.current = {
+          anchorBlock: orderedSel.start.index,
+          anchorOffset: nextStartOff,
+          focusBlock: orderedSel.end.index,
+          focusOffset: nextEndOff,
+        };
+        setActiveIndexAt(null);
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      const targetIdx =
+        orderedSel && curDoc.blocks[orderedSel.start.index]
+          ? orderedSel.start.index
+          : activeIndex !== null && curDoc.blocks[activeIndex]
+            ? activeIndex
+            : null;
+
+      if (targetIdx !== null && curDoc.blocks[targetIdx]) {
+        const target = curDoc.blocks[targetIdx]!;
+        const liveMatchesTarget =
+          orderedSel &&
+          orderedSel.start.index === targetIdx &&
+          orderedSel.end.index === targetIdx;
+        const s = liveMatchesTarget
+          ? Math.max(0, Math.min(orderedSel.start.offset, target.raw.length))
+          : Math.max(0, Math.min(activeSel.start, target.raw.length));
+        const e = liveMatchesTarget
+          ? Math.max(s, Math.min(orderedSel.end.offset, target.raw.length))
+          : Math.max(s, Math.min(activeSel.end, target.raw.length));
+        const next =
+          cmd === 'highlight' && highlightColor
+            ? (() => {
+                const emoji = BEAR_HIGHLIGHT_SWATCHES.find((sw) => sw.color === highlightColor)?.emoji ?? '';
+                const open = `==${emoji}`;
+                const inner = target.raw.slice(s, e);
+                return {
+                  value: target.raw.slice(0, s) + open + inner + '==' + target.raw.slice(e),
+                  selectionStart: s + open.length,
+                  selectionEnd: s + open.length + inner.length,
+                };
+              })()
+            : applyFormatCommandToState(
+                { value: target.raw, selectionStart: s, selectionEnd: e },
+                cmd,
+                latestValueRef.current,
+              );
+
+        // Commands like horizontal rule / fenced code / math blocks can split into multiple blocks;
+        // splice cleanly instead of stuffing raw multi-block Markdown into a single block.
+        const parsedNext = parseMarkdownDocument(next.value);
+        if (parsedNext.blocks.length > 1) {
+          const spliced = parsedNext.blocks.map((b, i) =>
+            i === 0 ? { ...b, before: curDoc.blocks[targetIdx]!.before } : b,
+          );
+          const beforeBlocks = curDoc.blocks.slice(0, targetIdx);
+          const afterBlocks = curDoc.blocks.slice(targetIdx + 1).map((b, i) =>
+            i === 0 && !b.before ? { ...b, before: '\n\n' } : b,
+          );
+          const nextBlocks = [...beforeBlocks, ...spliced, ...afterBlocks];
+          const destIdx = targetIdx + spliced.length - 1;
+          const destRaw = spliced[spliced.length - 1]!.raw;
+          const prefixRemoved = Math.max(0, next.value.length - destRaw.length);
+          const ns = Math.max(0, Math.min(destRaw.length, next.selectionStart - prefixRemoved));
+          const ne = Math.max(ns, Math.min(destRaw.length, next.selectionEnd - prefixRemoved));
+          pendingRestoreSelRef.current = {
+            anchorBlock: destIdx,
+            anchorOffset: ns,
+            focusBlock: destIdx,
+            focusOffset: ne,
+          };
+          setActiveSel({ start: ns, end: ne });
+          setActiveIndexAt(destIdx, destRaw);
+          setSyncRev((r) => r + 1);
+          emitLocalChange(
+            serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+            'boundary',
+            { activeIndex: destIdx, selStart: ns, selEnd: ne, virtualEmptyIndex: null },
+          );
+          return;
+        }
+
+        pendingRestoreSelRef.current = {
+          anchorBlock: targetIdx,
+          anchorOffset: next.selectionStart,
+          focusBlock: targetIdx,
+          focusOffset: next.selectionEnd,
+        };
+        setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
+        setActiveIndexAt(targetIdx, next.value);
+        setSyncRev((r) => r + 1);
+        emitLocalChange(
+          serializeMarkdownDocument(replaceBlockRaw(curDoc, targetIdx, next.value)),
+          'boundary',
+          { activeIndex: targetIdx, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null },
+        );
+        return;
+      }
+
+      const seed =
+        cmd === 'highlight' && highlightColor
+          ? (() => {
+              const emoji = BEAR_HIGHLIGHT_SWATCHES.find((sw) => sw.color === highlightColor)?.emoji ?? '';
+              const open = `==${emoji}`;
+              return { value: `${open}==`, selectionStart: open.length, selectionEnd: open.length };
+            })()
+          : applyFormatCommandToState(
+              { value: '', selectionStart: 0, selectionEnd: 0 },
+              cmd,
+              latestValueRef.current,
+            );
+      if (!seed.value) return;
+      if (virtualEmptyIndex !== null) {
+        commitVirtualBlock(virtualEmptyIndex, seed.value, seed.selectionStart, seed.selectionEnd, 'boundary');
+        return;
+      }
+      const nextIdx = curDoc.blocks.length;
+      const nextBlocks = [
+        ...curDoc.blocks,
+        {
+          ...classifyBlock(seed.value),
+          raw: seed.value,
+          before: nextIdx === 0 ? '' : '\n\n',
+        },
+      ];
+      virtualEmptyPersistRef.current = false;
+      virtualEmptyStateRef.current = { index: null, slot: null, join: '\n\n' };
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      setActiveSel({ start: seed.selectionStart, end: seed.selectionEnd });
+      setActiveBlock({ index: nextIdx, raw: seed.value });
+      setSyncRev((r) => r + 1);
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: '' }),
+        'boundary',
+        { activeIndex: nextIdx, selStart: seed.selectionStart, selEnd: seed.selectionEnd, virtualEmptyIndex: null },
+      );
+    },
+    [
+      activeIndex,
+      activeSel.end,
+      activeSel.start,
+      applyInlineFormatToRenderedSelection,
+      commitVirtualBlock,
+      emitLocalChange,
+      mode,
+      readOnly,
+      resolveBlockSelectionPoint,
+      setActiveIndexAt,
+      virtualEmptyIndex,
+    ],
+  );
+
   useEffect(() => {
     if (readOnly) return;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -3135,172 +3469,7 @@ export function MarkdownEditor({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('cut', onCut, true);
     };
-  }, [applyInlineFormatToRenderedSelection, buildSelectionAnnotationDraft, deleteRenderedSelection, handleRedo, handleUndo, mode, onRequestTagSelection, readOnly]);
-
-  const insertSnippet = useCallback(
-    (snippet: string, kind: 'block' | 'inline' = 'block', atBlockIndex?: number | null) => {
-      if (readOnly || !snippet) return;
-      const curValue = latestValueRef.current;
-      if (mode === 'source') {
-        const ta = sourceTextareaRef.current;
-        const start = ta?.selectionStart ?? curValue.length;
-        const end = ta?.selectionEnd ?? curValue.length;
-        const prefix =
-          kind === 'block' && start > 0 && !curValue.slice(0, start).endsWith('\n') ? '\n\n' : '';
-        const suffix =
-          kind === 'block' && end < curValue.length && !curValue.slice(end).startsWith('\n') ? '\n\n' : '';
-        const insertion = `${prefix}${snippet}${suffix}`;
-        const nextVal = curValue.slice(0, start) + insertion + curValue.slice(end);
-        const caret = start + insertion.length;
-        emitLocalChange(nextVal, 'boundary', { activeIndex: null, selStart: caret, selEnd: caret, virtualEmptyIndex: null });
-        window.requestAnimationFrame(() => ta?.setSelectionRange(caret, caret));
-        return;
-      }
-
-      const curDoc = parseMarkdownDocument(curValue);
-      if (kind === 'inline' && activeIndex !== null && curDoc.blocks[activeIndex]) {
-        const target = curDoc.blocks[activeIndex]!;
-        const s = Math.max(0, Math.min(activeSel.start, target.raw.length));
-        const e = Math.max(s, Math.min(activeSel.end, target.raw.length));
-        const nextRaw = target.raw.slice(0, s) + snippet + target.raw.slice(e);
-        const caret = s + snippet.length;
-        setActiveSel({ start: caret, end: caret });
-        setActiveIndexAt(activeIndex, nextRaw);
-        emitLocalChange(
-          serializeMarkdownDocument(replaceBlockRaw(curDoc, activeIndex, nextRaw)),
-          'boundary',
-          { activeIndex, selStart: caret, selEnd: caret, virtualEmptyIndex: null },
-        );
-        return;
-      }
-
-      const targetIdx =
-        atBlockIndex !== undefined && atBlockIndex !== null
-          ? Math.max(0, Math.min(atBlockIndex, curDoc.blocks.length))
-          : activeIndex !== null
-            ? Math.min(activeIndex + 1, curDoc.blocks.length)
-            : curDoc.blocks.length;
-      const newBlock = {
-        kind: 'paragraph' as const,
-        raw: snippet,
-        before: targetIdx === 0 ? '' : '\n\n',
-      };
-      const beforeBlocks = curDoc.blocks.slice(0, targetIdx);
-      const afterBlocks = curDoc.blocks.slice(targetIdx).map((b, i) =>
-        i === 0 ? { ...b, before: '\n\n' } : b,
-      );
-      setVirtualEmptyIndex(null);
-      setVirtualEmptySlot(null);
-      setActiveIndexAt(null);
-      emitLocalChange(
-        serializeMarkdownDocument({
-          blocks: [...beforeBlocks, newBlock, ...afterBlocks],
-          tail: curDoc.tail,
-        }),
-        'boundary',
-        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-      );
-    },
-    [activeIndex, activeSel.end, activeSel.start, emitLocalChange, mode, readOnly, setActiveIndexAt],
-  );
-
-  const applyHostFormat = useCallback(
-    (cmd: MarkdownFormatCommand) => {
-      if (readOnly) return;
-      if (mode === 'source') {
-        const ta = sourceTextareaRef.current;
-        if (!ta) return;
-        const next = applyFormatCommandToState(
-          {
-            value: ta.value,
-            selectionStart: ta.selectionStart,
-            selectionEnd: ta.selectionEnd,
-          },
-          cmd,
-        );
-        emitLocalChange(next.value, 'boundary', { activeIndex: null, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null });
-        window.requestAnimationFrame(() => {
-          ta.focus({ preventScroll: true });
-          ta.setSelectionRange(next.selectionStart, next.selectionEnd);
-        });
-        return;
-      }
-
-      const curDoc = parseMarkdownDocument(latestValueRef.current);
-      if (activeIndex !== null && curDoc.blocks[activeIndex]) {
-        const target = curDoc.blocks[activeIndex]!;
-        const next = applyFormatCommandToState(
-          {
-            value: target.raw,
-            selectionStart: Math.min(activeSel.start, target.raw.length),
-            selectionEnd: Math.min(activeSel.end, target.raw.length),
-          },
-          cmd,
-          latestValueRef.current,
-        );
-        setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
-        setActiveIndexAt(activeIndex, next.value);
-        emitLocalChange(
-          serializeMarkdownDocument(replaceBlockRaw(curDoc, activeIndex, next.value)),
-          'boundary',
-          { activeIndex, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null },
-        );
-        return;
-      }
-
-      if (
-        (cmd === 'bold' ||
-          cmd === 'italic' ||
-          cmd === 'underline' ||
-          cmd === 'strike' ||
-          cmd === 'highlight') &&
-        applyInlineFormatToRenderedSelection(cmd)
-      ) {
-        return;
-      }
-
-      const seed = applyFormatCommandToState(
-        { value: '', selectionStart: 0, selectionEnd: 0 },
-        cmd,
-        latestValueRef.current,
-      );
-      if (!seed.value) return;
-      if (virtualEmptyIndex !== null) {
-        commitVirtualBlock(virtualEmptyIndex, seed.value, seed.selectionStart, seed.selectionEnd, 'boundary');
-        return;
-      }
-      const nextIdx = curDoc.blocks.length;
-      const nextBlocks = [
-        ...curDoc.blocks,
-        {
-          kind: 'paragraph' as const,
-          raw: seed.value,
-          before: nextIdx === 0 ? '' : '\n\n',
-        },
-      ];
-      setVirtualEmptyIndex(null);
-      setVirtualEmptySlot(null);
-      setActiveSel({ start: seed.selectionStart, end: seed.selectionEnd });
-      setActiveBlock({ index: nextIdx, raw: seed.value });
-      emitLocalChange(
-        serializeMarkdownDocument({ blocks: nextBlocks, tail: '' }),
-        'boundary',
-        { activeIndex: nextIdx, selStart: seed.selectionStart, selEnd: seed.selectionEnd, virtualEmptyIndex: null },
-      );
-    },
-    [
-      activeIndex,
-      activeSel.end,
-      activeSel.start,
-      applyInlineFormatToRenderedSelection,
-      commitVirtualBlock,
-      emitLocalChange,
-      mode,
-      readOnly,
-      setActiveIndexAt,
-      virtualEmptyIndex,
-    ],
-  );
+  }, [applyHostFormat, applyInlineFormatToRenderedSelection, buildSelectionAnnotationDraft, deleteRenderedSelection, handleRedo, handleUndo, mode, onRequestTagSelection, readOnly]);
 
   const focusHostBlock = useCallback(
     (target: 'start' | 'title' | 'end') => {

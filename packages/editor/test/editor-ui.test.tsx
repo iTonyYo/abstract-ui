@@ -2394,7 +2394,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
           editorMode="live"
           canEdit
           colorScheme="dark"
-          onApplyFormat={(cmd) => editorRef.current?.applyFormat(cmd)}
+          onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
           onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
         />
       </>,
@@ -2413,7 +2413,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
           editorMode="live"
           canEdit
           colorScheme="dark"
-          onApplyFormat={(cmd) => editorRef.current?.applyFormat(cmd)}
+          onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
           onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
         />
       </>,
@@ -4177,5 +4177,155 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('前文\n\n后文');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
     window.getSelection()?.removeAllRanges();
+  });
+
+  test('EditorFormatBar matches selection toolbar behavior across active, rendered, wrong-active, and multi-block selections', async () => {
+    const { EditorFormatBar } = await import('../src/EditorFormatBar.tsx');
+    const editorRef = { current: null as import('../src/MarkdownEditor.tsx').MarkdownEditorHandle | null };
+    let latest = '深圳 -> 三亚\n\n赣州 -> 三亚\n\n三亚 -> 拉萨';
+    const { container, rerender } = render(
+      <>
+        <MarkdownEditor editorRef={editorRef} value={latest} onChange={(v) => { latest = v; }} />
+        <EditorFormatBar
+          open
+          editorMode="live"
+          canEdit
+          colorScheme="dark"
+          onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+          onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+        />
+      </>,
+    );
+    const sync = () =>
+      rerender(
+        <>
+          <MarkdownEditor editorRef={editorRef} value={latest} onChange={(v) => { latest = v; }} />
+          <EditorFormatBar
+            open
+            editorMode="live"
+            canEdit
+            colorScheme="dark"
+            onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+            onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+          />
+        </>,
+      );
+
+    const selectTextIn = (el: HTMLElement, sub: string) => {
+      const findNode = (node: Node): Node | null => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          return (node.textContent ?? '').includes(sub) ? node : null;
+        }
+        for (let i = 0; i < node.childNodes.length; i += 1) {
+          const hit = findNode(node.childNodes[i]!);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const node = findNode(el);
+      if (!node) return false;
+      const idx = (node.textContent ?? '').indexOf(sub);
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(node, idx);
+      r.setEnd(node, idx + sub.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+      return true;
+    };
+
+    const bar = container.querySelector<HTMLElement>('[data-qe-format-bar]')!;
+
+    // 1. Rendered selection (activeIndex === null) + bold / italic / highlight color / clear
+    const rows = () => container.querySelectorAll<HTMLElement>('.qe-block-row[data-block-index]');
+    expect(selectTextIn(rows()[1]!, '赣州')).toBe(true);
+    fireEvent.pointerDown(bar.querySelector('button[aria-label="加粗"]')!);
+    fireEvent.click(bar.querySelector('button[aria-label="加粗"]')!);
+    sync();
+    expect(latest).toBe('深圳 -> 三亚\n\n**赣州** -> 三亚\n\n三亚 -> 拉萨');
+
+    // Toggle bold off via EditorFormatBar
+    expect(selectTextIn(rows()[1]!, '赣州')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="加粗"]')!);
+    sync();
+    expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
+
+    // Inline dropdown 5-color Bear highlight + clear
+    expect(selectTextIn(rows()[1]!, '三亚')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-highlight-color="purple"]')!);
+    sync();
+    expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> ==🟣三亚==\n\n三亚 -> 拉萨');
+    expect(selectTextIn(rows()[1]!, '三亚')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-highlight-clear]')!);
+    sync();
+    expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
+
+    // 2. Rendered selection + code / inlineMath / h2 / wikilink operate IN PLACE (never appended at EOF)
+    expect(selectTextIn(rows()[0]!, '三亚')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(Array.from(bar.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('行内代码'))!);
+    sync();
+    expect(latest).toBe('深圳 -> `三亚`\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
+
+    expect(selectTextIn(container.querySelector<HTMLElement>('[data-active-block-index="0"], [data-block-index="0"]')!, '深圳')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="标题与引用"]')!);
+    fireEvent.click(Array.from(bar.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('二级标题'))!);
+    sync();
+    expect(latest).toBe('## 深圳 -> `三亚`\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
+
+    // 3. Active block with stale activeSel (0..0) + live DOM selection inside active block wraps exact live selection
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    window.getSelection()?.removeAllRanges();
+    latest = '第一行文字\n\n第二行目标词';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    const activeInput = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    // Intentionally select inside active block WITHOUT firing mouseUp (simulates stale activeSel!)
+    expect(selectTextIn(activeInput, '文字')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="斜体"]')!);
+    sync();
+    expect(latest).toBe('第一行*文字*\n\n第二行目标词');
+
+    // 4. activeIndex on block 0 while live DOM selection is in rendered block 1 -> formats block 1, NOT block 0!
+    expect(selectTextIn(container.querySelector<HTMLElement>('[data-block-index="1"]')!, '目标词')).toBe(true);
+    fireEvent.click(bar.querySelector('button[aria-label="加粗"]')!);
+    sync();
+    expect(latest).toBe('第一行*文字*\n\n第二行**目标词**');
+
+    // 5. Multi-block selection + block toggle (todo) converts all selected blocks in place
+    const r0Leaf = container.querySelector<HTMLElement>('[data-block-index="0"] [data-rs]')!.firstChild!;
+    const r1Leaf = container.querySelector<HTMLElement>('[data-block-index="1"] [data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const multi = document.createRange();
+    multi.setStart(r0Leaf, 0);
+    multi.setEnd(r1Leaf, r1Leaf.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(multi);
+    fireEvent.click(bar.querySelector('button[aria-label="待办清单"]')!);
+    sync();
+    expect(latest).toBe('- [ ] 第一行*文字*\n\n- [ ] 第二行**目标词**');
+
+    // 6. Pointerdown on EditorFormatBar must NOT dismiss an open selection toolbar
+    const todoRow = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+    expect(selectTextIn(todoRow, '第一行')).toBe(true);
+    const origGetRect = window.Range.prototype.getBoundingClientRect;
+    window.Range.prototype.getBoundingClientRect = () =>
+      ({ top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect;
+    try {
+      document.dispatchEvent(new Event('selectionchange'));
+      fireEvent.pointerUp(window);
+      await new Promise((r) => window.requestAnimationFrame(() => r(undefined)));
+      sync();
+      const tipBefore = container.querySelector('[data-md-selection-toolbar]');
+      expect(tipBefore).not.toBeNull();
+      fireEvent.pointerDown(bar.querySelector('button[aria-label="加粗"]')!);
+      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+    } finally {
+      window.Range.prototype.getBoundingClientRect = origGetRect;
+    }
+    sel.removeAllRanges();
   });
 });
