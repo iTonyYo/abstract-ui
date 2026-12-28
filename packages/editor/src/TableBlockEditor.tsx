@@ -23,6 +23,10 @@ export interface TableBlockEditorProps {
   revealHighlightSyntax?: boolean;
   labels?: EditorLabels;
   onChange: (nextRaw: string) => void;
+  /** Called when Enter or Cmd/Ctrl+Enter advances past the last row of the table. */
+  onExitBelow?: () => void;
+  /** Called when Shift+Cmd/Ctrl+Enter requests a new line above the table. */
+  onExitAbove?: () => void;
   onTagClick?: (tagPath: string) => void;
   onWikiLinkClick?: (
     target: string,
@@ -71,6 +75,22 @@ function estimateColumnAutoFitWidth(header: string, cells: ReadonlyArray<string>
   return Math.max(MIN_COL_WIDTH, Math.min(460, Math.round(maxUnits * 8.2 + 28)));
 }
 
+function decodeCellBreaksForEdit(cell: string): string {
+  return (cell ?? '').replace(/<br\s*\/?>/gi, '\n');
+}
+
+function encodeCellBreaksForMarkdown(value: string): string {
+  return (value ?? '').replace(/\r?\n/g, '<br>');
+}
+
+function renderTextWithBr(text: string, keyPrefix: string): React.ReactNode {
+  if (!/<br\s*\/?>/i.test(text)) return text;
+  const parts = text.split(/<br\s*\/?>/gi);
+  return parts.flatMap((part, idx) =>
+    idx === 0 ? [part] : [<br key={`${keyPrefix}-br-${idx}`} />, part],
+  );
+}
+
 function renderCellInlineNodes(
   raw: string,
   nodes: ReadonlyArray<LiveInlineNode>,
@@ -88,7 +108,7 @@ function renderCellInlineNodes(
     switch (node.type) {
       case 'text':
       case 'unclosed':
-        return <span key={key}>{raw.slice(node.start, node.end)}</span>;
+        return <span key={key}>{renderTextWithBr(raw.slice(node.start, node.end), key)}</span>;
       case 'escape':
         return <span key={key}>{raw.slice(node.charStart, node.charEnd)}</span>;
       case 'comment':
@@ -242,6 +262,8 @@ function AutoSizeCellInput({
   onChangeValue,
   onNavigate,
   onExit,
+  onExitBelow,
+  onExitAbove,
 }: {
   value: string;
   ariaLabel: string;
@@ -250,15 +272,29 @@ function AutoSizeCellInput({
   onChangeValue: (next: string) => void;
   onNavigate: (deltaRow: number, deltaCol: number) => void;
   onExit: () => void;
+  onExitBelow?: () => void;
+  onExitAbove?: () => void;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
+  const exitingViaNavRef = useRef(false);
+  const pendingCaretRef = useRef<number | null>(null);
+  const editValue = decodeCellBreaksForEdit(value);
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = '0px';
     el.style.height = `${Math.max(36, el.scrollHeight)}px`;
-  }, [value]);
+    if (pendingCaretRef.current !== null) {
+      const pos = Math.max(0, Math.min(el.value.length, pendingCaretRef.current));
+      pendingCaretRef.current = null;
+      try {
+        el.setSelectionRange(pos, pos);
+      } catch {
+        // ignore
+      }
+    }
+  }, [editValue]);
 
   useEffect(() => {
     const el = ref.current;
@@ -277,14 +313,42 @@ function AutoSizeCellInput({
       ref={ref}
       rows={1}
       className="qe-table-input qe-table-textarea"
-      value={value}
+      value={editValue}
       readOnly={readOnly}
       aria-label={ariaLabel}
       style={{ textAlign: align }}
-      onChange={(ev) => onChangeValue(ev.target.value.replace(/\r?\n/g, ' '))}
-      onBlur={() => onExit()}
+      onChange={(ev) => onChangeValue(encodeCellBreaksForMarkdown(ev.target.value))}
+      onBlur={() => {
+        if (!exitingViaNavRef.current) onExit();
+        exitingViaNavRef.current = false;
+      }}
       onKeyDown={(ev) => {
         if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+        const primaryMod = ev.metaKey || ev.ctrlKey;
+        if (ev.key === 'Enter' && primaryMod && !ev.altKey) {
+          ev.preventDefault();
+          exitingViaNavRef.current = true;
+          if (ev.shiftKey && onExitAbove) {
+            onExitAbove();
+            return;
+          }
+          if (!ev.shiftKey && onExitBelow) {
+            onExitBelow();
+            return;
+          }
+          onExit();
+          return;
+        }
+        if (ev.key === 'Enter' && ev.shiftKey) {
+          ev.preventDefault();
+          const el = ev.currentTarget;
+          const s = el.selectionStart ?? el.value.length;
+          const e = el.selectionEnd ?? s;
+          const next = `${el.value.slice(0, s)}\n${el.value.slice(e)}`;
+          pendingCaretRef.current = s + 1;
+          onChangeValue(encodeCellBreaksForMarkdown(next));
+          return;
+        }
         if (ev.key === 'Tab') {
           ev.preventDefault();
           onNavigate(0, ev.shiftKey ? -1 : 1);
@@ -310,6 +374,8 @@ export function TableBlockEditor({
   revealHighlightSyntax = false,
   labels = DEFAULT_EDITOR_LABELS,
   onChange,
+  onExitBelow,
+  onExitAbove,
   onTagClick,
   onWikiLinkClick,
 }: TableBlockEditorProps) {
@@ -545,6 +611,12 @@ export function TableBlockEditor({
       }
       if (nextRow >= -1 && nextRow < rowCount) {
         setEditingCell({ row: nextRow, col: nextCol });
+      } else if (nextRow >= rowCount && onExitBelow) {
+        setEditingCell(null);
+        onExitBelow();
+      } else if (nextRow < -1 && onExitAbove) {
+        setEditingCell(null);
+        onExitAbove();
       } else {
         setEditingCell(null);
       }
@@ -553,6 +625,12 @@ export function TableBlockEditor({
     const nextRow = curRow + dRow;
     if (nextRow >= -1 && nextRow < rowCount) {
       setEditingCell({ row: nextRow, col: curCol });
+    } else if (nextRow >= rowCount && onExitBelow) {
+      setEditingCell(null);
+      onExitBelow();
+    } else if (nextRow < -1 && onExitAbove) {
+      setEditingCell(null);
+      onExitAbove();
     } else {
       setEditingCell(null);
     }
@@ -576,6 +654,22 @@ export function TableBlockEditor({
           onNavigate={(dr, dc) => navigateFromCell(ri, ci, dr, dc)}
           onExit={() =>
             setEditingCell((cur) => (cur && cur.row === ri && cur.col === ci ? null : cur))
+          }
+          onExitBelow={
+            onExitBelow
+              ? () => {
+                  setEditingCell(null);
+                  onExitBelow();
+                }
+              : undefined
+          }
+          onExitAbove={
+            onExitAbove
+              ? () => {
+                  setEditingCell(null);
+                  onExitAbove();
+                }
+              : undefined
           }
         />
       );

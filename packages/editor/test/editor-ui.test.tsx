@@ -3643,7 +3643,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         />,
       );
 
-    // 1. Single Enter at end of paragraph before table -> tight `\n` virtual row (data-soft-next), 0 extra blank lines
+    // 1. Single Enter at end of paragraph before table keeps the EXACT SAME ActiveLiveBlock instance
+    // (zero unmount, IME-safe!) and inserts an in-place trailing `\n` with 0 extra blank lines.
     const pRow = container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!;
     fireEvent.click(pRow);
     const active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
@@ -3660,13 +3661,14 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
     expect(latest).toBe('# 新笔记\n\n我现在要写点东西。\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
-    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
-    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBe('true');
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(0);
+    const sameActive = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    expect(sameActive).toBe(active);
 
     // Typing merges onto the same paragraph with a single `\n` (Bear 2 tight line break)
-    const vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    vInput.textContent = '[发反反复复]()';
-    fireEvent.input(vInput);
+    const nlNode = document.createTextNode('[发反反复复]()');
+    sameActive.appendChild(nlNode);
+    fireEvent.input(sameActive);
     sync();
     expect(latest).toBe(
       '# 新笔记\n\n我现在要写点东西。\n[发反反复复]()\n\n| 列1 | 列2 |\n| --- | --- |\n| 基础网络/内网 | 内容 |',
@@ -3743,23 +3745,22 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       sync();
     };
 
-    // Single Enter at EOF writes `\n` and Escape strips unused trailing `\n`
+    // Single Enter at EOF writes `\n` in-place (zero unmount) and Escape strips unused trailing `\n`
     fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
+    const firstActive = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
     focusEndAndEnter();
     expect(latest).toBe('第一行\n');
-    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBe('true');
-    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, {
-      key: 'Escape',
-    });
+    expect(container.querySelector<HTMLElement>('[data-md-block-active-input]')).toBe(firstActive);
+    fireEvent.keyDown(firstActive, { key: 'Escape' });
     sync();
     expect(latest).toBe('第一行');
 
     // Single Enter + type plain text -> tight `\n` inside same paragraph block
     fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
     focusEndAndEnter();
-    let vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    vInput.textContent = '第二行';
-    fireEvent.input(vInput);
+    let pEl = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    pEl.appendChild(document.createTextNode('第二行'));
+    fireEvent.input(pEl);
     sync();
     expect(latest).toBe('第一行\n第二行');
     expect(container.querySelectorAll('.qe-block-row[data-kind="paragraph"]').length).toBe(1);
@@ -3785,24 +3786,26 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
     focusEndAndEnter();
     expect(latest).toBe('段落A\n');
-    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    fireEvent.keyDown(vInput, { key: 'Enter' });
+    pEl = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(pEl, { key: 'Enter' });
     sync();
     expect(latest).toBe('段落A\n\n');
-    expect(container.querySelector('.qe-block-row[data-kind="paragraph"]')?.getAttribute('data-soft-next')).toBeNull();
-    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    let vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     vInput.textContent = '段落B';
     fireEvent.input(vInput);
     sync();
     expect(latest).toBe('段落A\n\n段落B');
 
-    // Structural input (e.g. `- 项`) after single Enter promotes separator to `\n\n`
+    // Structural input (e.g. `- 项`) after single Enter keeps clean separation
     latest = '前言';
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"]')!);
     focusEndAndEnter();
     expect(latest).toBe('前言\n');
+    pEl = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(pEl, { key: 'Enter' });
+    sync();
     vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     vInput.textContent = '- 列表项';
     fireEvent.input(vInput);
@@ -4134,7 +4137,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('- [ ] 【丙中洛】->\n\n\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
 
-    // 3. Paragraph Enter between blocks is strictly monotonic (1 -> 2 -> 3) and never shrinks or loses blank lines
+    // 3. Paragraph Enter between blocks: 1st Enter stays in-place `\n` (0 phantom lines on mouse click away),
+    // 2nd Enter creates 1 real blank line (`\n\n\n`), 3rd Enter creates 2 (`\n\n\n\n`) monotonically!
     latest = '第一段\n\n第二段';
     sync();
     fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
@@ -4142,21 +4146,27 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     placeCaretAtEnd(active);
     fireEvent.keyDown(active, { key: 'Enter' });
     sync();
-    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(1);
-    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
+    expect(container.querySelector<HTMLElement>('[data-md-block-active-input]')).toBe(active);
+    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(0);
+    // Moving away via mouse click after a single unused `\n` keeps 0 phantom blank lines.
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index="1"]')!);
+    sync();
+    expect(latest).toBe('第一段\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    // Double & triple Enter between blocks add +1 real blank line monotonically (1 -> 2 -> 3)
+    latest = '第一段\n\n第二段';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Enter' });
     sync();
     expect(latest).toBe('第一段\n\n\n第二段');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
-
-    // Double & triple Enter between blocks add +1 real blank line each press
-    latest = '第一段\n\n第二段';
-    sync();
-    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
-    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
-    placeCaretAtEnd(active);
-    fireEvent.keyDown(active, { key: 'Enter' });
-    sync();
-    expect(container.querySelectorAll('[data-md-blank-line], [data-md-virtual-empty]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
     vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     fireEvent.keyDown(vInput, { key: 'Enter' });
     sync();
@@ -4436,7 +4446,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
     expect(window.getSelection()?.anchorOffset).toBe(1);
 
-    // 5. ArrowUp from trailing soft Enter (`\n`) removes unused trailing newline
+    // 5. Escape from trailing soft Enter (`\n`) removes unused trailing newline consistently
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
     latest = '末尾';
     sync();
@@ -4452,7 +4462,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(active, { key: 'Enter' });
     sync();
     expect(latest).toBe('末尾\n');
-    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'ArrowUp' });
+    expect(container.querySelector<HTMLElement>('[data-md-block-active-input]')).toBe(active);
+    fireEvent.keyDown(active, { key: 'Escape' });
     sync();
     expect(latest).toBe('末尾');
     sel.removeAllRanges();
@@ -4956,7 +4967,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('第一段 雪山 风景');
 
-    // 2. Pressing Enter once at EOF and moving caret to another block preserves the blank line
+    // 2. Unified EOF exit rule: pressing Enter once at EOF and clicking away strips the unused single `\n`
+    // (no phantom `\n\n\n` on mouse click away!).
     latest = '上段\n\n尾段';
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="1"]')!);
@@ -4972,7 +4984,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
     sync();
-    expect(latest).toBe('上段\n\n尾段\n\n\n');
+    expect(latest).toBe('上段\n\n尾段');
 
     // 3. Emoji picker (⌃⌘Space) input commits surrogate pair even if composingRef was left true
     active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
@@ -5146,7 +5158,12 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('$$\nx^2\n\n$$');
 
-    // Pressing Enter again on the trailing empty line inside the math block trims it and exits outside
+    // 2nd Enter preserves the blank line inside math block; 3rd consecutive empty Enter trims 2 blank lines and exits
+    fireEvent.keyDown(container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!, {
+      key: 'Enter',
+    });
+    sync();
+    expect(latest).toBe('$$\nx^2\n\n\n$$');
     fireEvent.keyDown(container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!, {
       key: 'Enter',
     });
@@ -5185,7 +5202,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
   });
 
   test('exits code block reliably via double-Enter, exit button between blocks, and ArrowDown across trailing widget', () => {
-    // 1. Double-Enter at bottom of code block trims the trailing empty line and opens a new line below
+    // 1. Inside code block, 2nd Enter preserves blank line; 3rd consecutive empty Enter trims 2 blank lines & exits below
     let latest = '```ts\nconst x = 1;\n```';
     const { container, rerender } = render(
       <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
@@ -5198,11 +5215,14 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('```ts\nconst x = 1;\n\n```');
     fireEvent.keyDown(activeCode(), { key: 'Enter' });
     sync();
+    expect(latest).toBe('```ts\nconst x = 1;\n\n\n```');
+    fireEvent.keyDown(activeCode(), { key: 'Enter' });
+    sync();
     expect(latest).toBe('```ts\nconst x = 1;\n```');
-    const virtualAfterDouble = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
-    expect(virtualAfterDouble).not.toBeNull();
-    virtualAfterDouble!.textContent = 'below';
-    fireEvent.input(virtualAfterDouble!);
+    const virtualAfterTriple = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(virtualAfterTriple).not.toBeNull();
+    virtualAfterTriple!.textContent = 'below';
+    fireEvent.input(virtualAfterTriple!);
     sync();
     expect(latest).toBe('```ts\nconst x = 1;\n```\n\nbelow');
 
@@ -5265,7 +5285,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
   test('newline & blank-line audit matrix: fence/widget Backspace guard, Delete merge/blank removal, block-0 blank lines, indented code & empty quote exit, multiline paste, and CSS rhythm', async () => {
     const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
-    expect(css).toMatch(/\.qe-blank-line\s*\+\s*\.qe-block-row\[data-kind="heading"\][^}]*margin-top:\s*0;/);
+    expect(css).toMatch(/\.qe-block-row\[data-kind="heading"\]:has\(\+\s*\.qe-blank-line\),\s*\.qe-block-row\[data-kind="heading"\]:has\(\+\s*\[data-md-virtual-empty\]\)\s*\{[^}]*margin-bottom:\s*6px;/);
+    expect(css).toMatch(/\.qe-blank-line\s*\+\s*\.qe-block-row\[data-kind="heading"\],\s*\.qe-block-row\[data-md-virtual-empty\]\s*\+\s*\.qe-block-row\[data-kind="heading"\]\s*\{[^}]*margin-top:\s*calc\(26px \+ var\(--qe-paragraph-spacing, 10px\)\);/);
     expect(css).toMatch(/\.qe-block-row\[data-kind="hr"\]\s*\{[^}]*min-height:\s*0;/);
 
     let latest = '';
@@ -5408,7 +5429,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('\n> 引用');
 
-    // 5. Indented code block double-Enter trims trailing empty indent line and exits cleanly
+    // 5. Indented code block: 2nd Enter preserves blank line; 3rd consecutive empty Enter trims 2 blank lines and exits cleanly
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
     latest = '    const x = 1;';
     sync();
@@ -5418,6 +5439,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(active, { key: 'Enter' });
     sync();
     expect(latest).toBe('    const x = 1;\n    ');
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('    const x = 1;\n    \n    ');
     active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
     placeCaret(active, 'end');
     fireEvent.keyDown(active, { key: 'Enter' });

@@ -115,10 +115,20 @@
   margin-bottom: 0;
 }
 
-/* Collapse heading top margin directly beneath a blank line so gaps never double. */
+/* Preserve heading bottom margin above blank lines and virtual empty rows so typing the
+   first character (`123`, `#`, `##`), persisting a new line on Escape/blur, or refocusing
+   a blank slot never shifts the new line or content below by 6px. */
+.qe-block-row[data-kind="heading"]:has(+ .qe-blank-line),
+.qe-block-row[data-kind="heading"]:has(+ [data-md-virtual-empty]) {
+  margin-bottom: 6px;
+}
+
+/* Keep spacing below blank lines and virtual empty rows identical to a committed paragraph
+   before a heading (paragraph margin-bottom + heading margin-top) so persisting, focusing,
+   or typing the first character (`123`, `#`, `##`) never shifts the heading below. */
 .qe-blank-line + .qe-block-row[data-kind="heading"],
 .qe-block-row[data-md-virtual-empty] + .qe-block-row[data-kind="heading"] {
-  margin-top: 0;
+  margin-top: calc(26px + var(--qe-paragraph-spacing, 10px));
 }
 
 .qe-blank-line,
@@ -140,6 +150,9 @@
 /* Keep Bear 2 single-Enter soft-break row visually grouped with the paragraph above it. */
 .qe-block-row[data-soft-next="true"] + .qe-block-row[data-md-virtual-empty] {
   margin-bottom: var(--qe-paragraph-spacing, 10px);
+}
+.qe-block-row[data-soft-next="true"] + .qe-block-row[data-md-virtual-empty] + .qe-block-row[data-kind="heading"] {
+  margin-top: 26px;
 }
 
 .qe-block-rendered {

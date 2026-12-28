@@ -13,16 +13,17 @@ import {
   applyLiveDeleteWordForward,
   applyWikiLink,
   compileActiveBlockSegments,
-  continueListOnEnter,
+  escalateFencedBlock,
+  formatPasteForIndentedCode,
   indentMarkdown,
   insertFootnote,
   inspectActiveCodeFenceBounds,
   inspectActiveHeadingPrefix,
   inspectActiveMathFenceBounds,
   inspectActiveQuoteLinePrefix,
-  LiveUndoHistory,
-  stepRawHorizontalArrow,
+  isOpeningFenceDraftLine,
   slugifyHeading,
+  stepRawHorizontalArrow,
   toggleBold,
   toggleHighlight,
   toggleItalic,
@@ -30,11 +31,24 @@ import {
   toggleTodoList,
   toggleUnderline,
   type ActiveDomNode,
+  type FenceInputRuleResult,
   type MarkdownEditState,
 } from '@qipao/markdown';
 import { remapSelectionAcrossTextChange } from '@qipao/collab';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
 import { renderKatexIntoElement } from './MathFormula.tsx';
+import {
+  hasPrimaryCommandModifier,
+  isCaretOnVisualLineEdge,
+  isMacCocoaControlMovement,
+  isPlainCollapsedVerticalArrow,
+  normalizeTextSelection,
+  readDirectedSelectionFromDom,
+  readDomTextOffset,
+  restoreDomSelectionInElement,
+} from './editor/selection-controller.ts';
+import { ensureCaretVisibleInViewport } from './editor/caret-viewport.ts';
+import { resolveBlockEnterAction, resolveBlockTabAction } from './editor/block-behaviors.ts';
 
 export interface ActiveLiveBlockProps {
   raw: string;
@@ -46,6 +60,8 @@ export interface ActiveLiveBlockProps {
   initialCaretAffinity?: 'upstream' | 'downstream';
   /** Whether clicking inside `==highlight==` reveals raw `==` markers (default: false). */
   revealHighlightSyntax?: boolean;
+  /** Show raw single-line opening fence draft (` ```ts `) while user types language before pressing Enter. */
+  isFenceDraft?: boolean;
   labels?: EditorLabels;
   placeholder?: string;
   readOnly?: boolean;
@@ -53,12 +69,18 @@ export interface ActiveLiveBlockProps {
   onUndo?: () => boolean;
   onRedo?: () => boolean;
   onSplitBlock?: (leftRaw: string, rightRaw: string, kind?: 'paragraph' | 'block') => void;
+  /** Open an unpersisted clean paragraph gap between `beforeRaw` and `afterRaw` (middle list/quote exit). */
+  onSplitWithEmptyGap?: (beforeRaw: string, afterRaw: string) => void;
+  /** Handle auto-closing fence InputRule (` ``` `, ` ```ts `, `~~~`, `$$`) on Enter. */
+  onFenceInputRule?: (rule: FenceInputRuleResult) => void;
   onMergeWithPrev?: (tailRaw: string) => void;
   /** Handle forward Delete when caret is collapsed at the end of a non-fenced block. Returns true if handled. */
   onDeleteAtEnd?: (curRaw: string) => boolean;
   onNavigateBlock?: (dir: -1 | 1, caretX?: number) => void;
   /** Exit block and open an empty paragraph line directly beneath it (optionally replacing current raw). */
   onInsertLineBelow?: (trimmedRaw?: string) => void;
+  /** Exit block and open an empty paragraph line directly above it (including index === 0). */
+  onInsertLineAbove?: () => void;
   onExit?: () => void;
   onWikiQuery?: (query: string | null) => void;
   onHeadingLevelDetected?: (level: 1 | 2 | 3 | 4 | 5 | 6 | null) => void;
@@ -125,87 +147,6 @@ function normalizePastedImageFile(file: File): File {
   } catch {
     return file;
   }
-}
-
-function readDomTextOffset(root: HTMLElement, targetNode: Node, targetOffset: number): number {
-  const resolveLeafSpan = (el: HTMLElement | null): { start: number; end: number } | null => {
-    const startAttr = el?.getAttribute('data-rs');
-    const endAttr = el?.getAttribute('data-re');
-    if (startAttr !== null && startAttr !== undefined && endAttr !== null && endAttr !== undefined) {
-      return { start: Number(startAttr), end: Number(endAttr) };
-    }
-    return null;
-  };
-
-  if (targetNode.nodeType === Node.TEXT_NODE) {
-    const span = resolveLeafSpan(targetNode.parentElement);
-    if (span) {
-      if (span.start === span.end) return span.start;
-      const textLen = targetNode.textContent?.length ?? 0;
-      const clamped = Math.max(0, Math.min(targetOffset, textLen));
-      return Math.min(span.end, span.start + clamped);
-    }
-  }
-
-  // Element-node boundary (e.g., triple-click, Cmd+A, or dragging across spans): compare against every text leaf.
-  const pt = document.createRange();
-  try {
-    pt.setStart(targetNode, targetOffset);
-    pt.collapse(true);
-  } catch {
-    return 0;
-  }
-
-  const leaves = root.querySelectorAll<HTMLElement>('[data-rs][data-re]');
-  let lastRaw = 0;
-  for (const el of leaves) {
-    const textNode = el.firstChild;
-    if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
-    const span = resolveLeafSpan(el);
-    if (!span) continue;
-    const cmpStart = pt.comparePoint(textNode, 0);
-    if (cmpStart === 1) {
-      // Leaf starts strictly after caret/boundary
-      return lastRaw;
-    }
-    const len = textNode.textContent?.length ?? 0;
-    const cmpEnd = pt.comparePoint(textNode, len);
-    if (cmpEnd === -1) {
-      // Leaf ends strictly before caret/boundary
-      lastRaw = Math.max(lastRaw, span.end);
-      continue;
-    }
-    return cmpStart === 0 ? span.start : span.end;
-  }
-  return lastRaw;
-}
-
-function findDomPosition(
-  root: HTMLElement,
-  rawOffset: number,
-): { node: Node; offset: number } | null {
-  const leaves = root.querySelectorAll<HTMLElement>('[data-rs][data-re]');
-  let best: { node: Node; offset: number; dist: number } | null = null;
-  for (const el of leaves) {
-    // Never place the live caret inside atomic `contenteditable="false"` decor nodes
-    // (e.g. footnoteRef, inline math, imageRef, todoBox); adjacent zwsp/text leaves carry the exact offset.
-    if (el.getAttribute('contenteditable') === 'false') continue;
-    const start = Number(el.getAttribute('data-rs'));
-    const end = Number(el.getAttribute('data-re'));
-    const textNode = el.firstChild;
-    if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
-    const textLen = textNode.textContent?.length ?? 0;
-    if (rawOffset >= start && rawOffset <= end) {
-      const off = start === end ? Math.min(textLen, 0) : Math.min(textLen, rawOffset - start);
-      return { node: textNode, offset: off };
-    }
-    const dist = Math.min(Math.abs(rawOffset - start), Math.abs(rawOffset - end));
-    if (!best || dist < best.dist) {
-      const off = rawOffset < start ? 0 : textLen;
-      best = { node: textNode, offset: off, dist };
-    }
-  }
-  return best ? { node: best.node, offset: best.offset } : null;
 }
 
 function renderActiveNodesToDom(parent: HTMLElement, nodes: ActiveDomNode[]): void {
@@ -406,6 +347,22 @@ function mapVisOffsetToRaw(
   return leaves[leaves.length - 1]!.rawEnd;
 }
 
+function mapRawOffsetToVis(
+  rawOffset: number,
+  leaves: VisibleLeafSpan[],
+  zwspAnchors: ReadonlyArray<{ visOffset: number; rawOffset: number }>,
+): number | null {
+  for (const a of zwspAnchors) {
+    if (a.rawOffset === rawOffset) return a.visOffset;
+  }
+  for (const leaf of leaves) {
+    if (rawOffset >= leaf.rawStart && rawOffset <= leaf.rawEnd) {
+      return leaf.visStart + (rawOffset - leaf.rawStart);
+    }
+  }
+  return null;
+}
+
 function extractWikiQueryAtCaret(raw: string, caret: number): string | null {
   const before = raw.slice(0, caret);
   const open = before.lastIndexOf('[[');
@@ -426,8 +383,6 @@ export function scrollToHeadingSlug(anchorEl: HTMLElement, rawHash: string): boo
   const decodedLower = decoded.trim().toLowerCase();
   if (!targetSlug && !decodedLower) return false;
   const scope = anchorEl.closest('.qe-root') ?? document;
-  // MarkdownEditor renders headings as `<div data-kind="heading"><div class="qe-block-rendered qe-hN">`,
-  // not native `<h1>`–`<h6>` tags.
   const headings = scope.querySelectorAll<HTMLElement>(
     '[data-kind="heading"] .qe-block-rendered, [data-kind="heading"] .qe-active, h1, h2, h3, h4, h5, h6',
   );
@@ -444,50 +399,51 @@ export function scrollToHeadingSlug(anchorEl: HTMLElement, rawHash: string): boo
   return false;
 }
 
-function isCaretOnVisualLineEdge(
-  el: HTMLElement | null,
-  edge: 'first' | 'last',
-): { measured: boolean; onEdge: boolean; caretX?: number } {
-  if (!el || typeof window === 'undefined') return { measured: false, onEdge: false };
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0) return { measured: false, onEdge: false };
-  const range = selection.getRangeAt(0);
-  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
-    return { measured: false, onEdge: false };
-  }
-  const caretRects = Array.from(range.getClientRects()).filter((r) => r.height > 0);
-  const fallbackRect = range.getBoundingClientRect();
-  const caretRect =
-    caretRects.length > 0
-      ? caretRects[0]!
-      : fallbackRect && fallbackRect.height > 0
-        ? fallbackRect
-        : null;
-  if (!caretRect) {
-    return { measured: false, onEdge: false };
-  }
-  let minTop = Infinity;
-  let maxBottom = -Infinity;
-  const leaves = el.querySelectorAll<HTMLElement>('[data-rs][data-re]');
-  for (const leaf of leaves) {
-    if (leaf.hasAttribute('data-md-decor')) continue;
-    const rects = leaf.getClientRects();
-    for (let i = 0; i < rects.length; i += 1) {
-      const r = rects[i]!;
-      if (r.height <= 0) continue;
-      if (r.top < minTop) minTop = r.top;
-      if (r.bottom > maxBottom) maxBottom = r.bottom;
+/**
+ * Extract plain visible text from a contentEditable host without doubling `<div><br></div>`
+ * empty lines inserted by mobile/soft-keyboard Enter handlers.
+ */
+function readPlainDomText(el: HTMLElement): string {
+  let out = '';
+  const walk = (node: Node, parentAddedNl: boolean, parentIsSoleBr: boolean) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent ?? '';
+      return;
     }
-  }
-  if (!Number.isFinite(minTop) || !Number.isFinite(maxBottom)) {
-    return { measured: false, onEdge: false };
-  }
-  const threshold = Math.max(4, caretRect.height * 0.45);
-  const onEdge =
-    edge === 'first'
-      ? caretRect.top <= minTop + threshold
-      : caretRect.bottom >= maxBottom - threshold;
-  return { measured: true, onEdge, caretX: caretRect.left };
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const elem = node as HTMLElement;
+    if (elem.hasAttribute('data-md-decor')) return;
+    const tag = elem.tagName;
+    if (tag === 'BR') {
+      if (parentAddedNl && parentIsSoleBr) return;
+      out += '\n';
+      return;
+    }
+    const isNestedBlock = elem !== el && (tag === 'DIV' || tag === 'P');
+    let addedNl = false;
+    if (isNestedBlock && out.length > 0 && !out.endsWith('\n')) {
+      out += '\n';
+      addedNl = true;
+    }
+    const meaningfulChildren = Array.from(elem.childNodes).filter((c) => {
+      if (c.nodeType === Node.TEXT_NODE) {
+        return (c.textContent ?? '').replaceAll('\u200B', '').length > 0;
+      }
+      if (c.nodeType === Node.ELEMENT_NODE) {
+        return !(c as HTMLElement).hasAttribute('data-md-decor');
+      }
+      return false;
+    });
+    const isSoleBr =
+      meaningfulChildren.length === 1 &&
+      meaningfulChildren[0]!.nodeType === Node.ELEMENT_NODE &&
+      (meaningfulChildren[0] as HTMLElement).tagName === 'BR';
+    for (let i = 0; i < elem.childNodes.length; i += 1) {
+      walk(elem.childNodes[i]!, addedNl, isSoleBr);
+    }
+  };
+  walk(el, false, false);
+  return out.replaceAll('\u200B', '');
 }
 
 export function ActiveLiveBlock({
@@ -497,6 +453,7 @@ export function ActiveLiveBlock({
   syncRev = 0,
   initialCaretAffinity,
   revealHighlightSyntax = false,
+  isFenceDraft = false,
   labels = DEFAULT_EDITOR_LABELS,
   placeholder,
   readOnly = false,
@@ -504,19 +461,25 @@ export function ActiveLiveBlock({
   onUndo,
   onRedo,
   onSplitBlock,
+  onSplitWithEmptyGap,
+  onFenceInputRule,
   onMergeWithPrev,
   onDeleteAtEnd,
   onNavigateBlock,
   onInsertLineBelow,
+  onInsertLineAbove,
   onExit,
   onWikiQuery,
   onHeadingLevelDetected,
   onPasteImages,
 }: ActiveLiveBlockProps) {
   const elRef = useRef<HTMLDivElement | null>(null);
-  const selRef = useRef<{ start: number; end: number }>({
-    start: initialSelStart,
-    end: initialSelEnd,
+  // Directed selection: preserves anchor vs focus across Shift+Arrow / backwards drags.
+  const selRef = useRef<{ anchor: number; focus: number; start: number; end: number }>({
+    anchor: initialSelStart,
+    focus: initialSelEnd,
+    start: Math.min(initialSelStart, initialSelEnd),
+    end: Math.max(initialSelStart, initialSelEnd),
   });
   const lastRawRef = useRef(raw);
   const lastSeenRawPropRef = useRef(raw);
@@ -535,11 +498,15 @@ export function ActiveLiveBlock({
   const pendingLocalEchoesRef = useRef<Array<{ raw: string; ts: number }>>([]);
   const lastSyncRevRef = useRef(syncRev);
   const lastRevealMarkRef = useRef(revealHighlightSyntax);
+  const lastFenceDraftRef = useRef(isFenceDraft);
   const caretAffinityRef = useRef<'upstream' | 'downstream' | undefined>(initialCaretAffinity);
-  const undoRef = useRef<LiveUndoHistory | null>(null);
 
-  // Ignore delayed prop echoes of our own earlier keystrokes (e.g. async host/React commits or HTTP refresh)
-  // so stale snapshots can never yank the caret backward or undo characters mid-typing.
+  const setDirectedSel = (anchor: number, focus: number) => {
+    const { start, end } = normalizeTextSelection(anchor, focus);
+    selRef.current = { anchor, focus, start, end };
+  };
+
+  // Ignore delayed prop echoes of our own earlier keystrokes so stale snapshots never yank caret backward.
   const consumeStaleEcho = useCallback((incoming: string): 'exact-latest' | 'stale' | 'external' => {
     const now = Date.now();
     const q = pendingLocalEchoesRef.current.filter((item) => now - item.ts < 800);
@@ -554,17 +521,6 @@ export function ActiveLiveBlock({
     return isLatest ? 'exact-latest' : 'stale';
   }, []);
 
-  const ensureUndo = () => {
-    if (!undoRef.current) {
-      undoRef.current = new LiveUndoHistory({
-        raw: lastRawRef.current,
-        selStart: selRef.current.start,
-        selEnd: selRef.current.end,
-      });
-    }
-    return undoRef.current;
-  };
-
   const paintDom = useCallback(
     (
       nextRaw: string,
@@ -576,14 +532,17 @@ export function ActiveLiveBlock({
     ) => {
       const el = elRef.current;
       if (!el) return;
+      const effectiveReveal =
+        revealHighlightSyntax || (isFenceDraft && isOpeningFenceDraftLine(nextRaw) && !nextRaw.includes('\n'));
       const model = compileActiveBlockSegments(nextRaw, selStart, selEnd, {
-        revealMarkSyntax: revealHighlightSyntax,
+        revealMarkSyntax: effectiveReveal,
       });
-      const cls = activeBlockClass(nextRaw);
+      const cls = isFenceDraft && !nextRaw.includes('\n') ? null : activeBlockClass(nextRaw);
       el.setAttribute('data-block-cls', cls ?? '');
       el.setAttribute('data-empty', nextRaw.length === 0 ? 'true' : 'false');
+      el.setAttribute('data-fence-draft', isFenceDraft ? 'true' : 'false');
       const bodyFence =
-        !revealHighlightSyntax && (cls === 'code' || cls === 'math')
+        !effectiveReveal && (cls === 'code' || cls === 'math')
           ? inspectActiveCodeFenceBounds(nextRaw) ?? inspectActiveMathFenceBounds(nextRaw)
           : null;
       el.setAttribute(
@@ -606,44 +565,25 @@ export function ActiveLiveBlock({
       const shouldRestore =
         restoreCaret === true || (restoreCaret === 'if-changed' && domChanged);
       if (shouldRestore && typeof window !== 'undefined') {
-        if (document.activeElement !== el) {
-          el.focus({ preventScroll: true });
-        }
-        const selection = window.getSelection();
-        if (!selection) return;
-        const aRaw = anchorOffset ?? selStart;
-        const fRaw = focusOffset ?? selEnd;
-        const startPos = findDomPosition(el, aRaw);
-        const endPos = findDomPosition(el, fRaw);
-        if (startPos && endPos) {
-          const affinity = caretAffinityRef.current;
-          const selWithModify = selection as Selection & {
+        const aRaw = anchorOffset ?? selRef.current.anchor ?? selStart;
+        const fRaw = focusOffset ?? selRef.current.focus ?? selEnd;
+        const affinity = caretAffinityRef.current;
+        if (affinity === 'upstream' && aRaw === fRaw && aRaw > 0) {
+          if (document.activeElement !== el) el.focus({ preventScroll: true });
+          const selection = window.getSelection();
+          const selWithModify = selection as (Selection & {
             modify?: (alter: string, direction: string, granularity: string) => void;
-          };
+          }) | null;
           let appliedUpstream = false;
-          if (
-            affinity === 'upstream' &&
-            aRaw === fRaw &&
-            aRaw > 0 &&
-            typeof selWithModify.modify === 'function'
-          ) {
-            const prevPos = findDomPosition(el, Math.max(0, aRaw - 1));
-            if (prevPos) {
+          if (selection && selWithModify && typeof selWithModify.modify === 'function') {
+            if (restoreDomSelectionInElement(el, Math.max(0, aRaw - 1), Math.max(0, aRaw - 1))) {
               try {
-                if (typeof selection.setBaseAndExtent === 'function') {
-                  selection.setBaseAndExtent(prevPos.node, prevPos.offset, prevPos.node, prevPos.offset);
-                } else {
-                  const rPrev = document.createRange();
-                  rPrev.setStart(prevPos.node, prevPos.offset);
-                  rPrev.setEnd(prevPos.node, prevPos.offset);
-                  selection.removeAllRanges();
-                  selection.addRange(rPrev);
-                }
                 selWithModify.modify('move', 'forward', 'lineboundary');
                 if (selection.rangeCount > 0) {
                   const checkRange = selection.getRangeAt(0);
-                  const checkOff = readDomTextOffset(el, checkRange.startContainer, checkRange.startOffset);
-                  if (checkOff === aRaw) appliedUpstream = true;
+                  if (readDomTextOffset(el, checkRange.startContainer, checkRange.startOffset) === aRaw) {
+                    appliedUpstream = true;
+                  }
                 }
               } catch {
                 appliedUpstream = false;
@@ -651,38 +591,50 @@ export function ActiveLiveBlock({
             }
           }
           if (!appliedUpstream) {
-            if (typeof selection.setBaseAndExtent === 'function') {
-              selection.setBaseAndExtent(startPos.node, startPos.offset, endPos.node, endPos.offset);
-            } else {
-              const range = document.createRange();
-              range.setStart(startPos.node, startPos.offset);
-              range.setEnd(endPos.node, endPos.offset);
-              selection.removeAllRanges();
-              selection.addRange(range);
-            }
+            restoreDomSelectionInElement(el, aRaw, fRaw);
           }
+        } else {
+          restoreDomSelectionInElement(el, aRaw, fRaw);
         }
       }
     },
-    [onHeadingLevelDetected, revealHighlightSyntax],
+    [isFenceDraft, onHeadingLevelDetected, revealHighlightSyntax],
   );
 
-  // Initial mount, forced parent sync (undo/redo), & external (remote CRDT) raw updates — queues during IME composition.
+  // Sync live DOM selection via `document.selectionchange` (scoped strictly to this host & non-composing).
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (composingRef.current) return;
+      const el = elRef.current;
+      if (!el || document.activeElement !== el) return;
+      const live = readDirectedSelectionFromDom(el);
+      if (!live) return;
+      setDirectedSel(live.anchor, live.focus);
+      onWikiQuery?.(extractWikiQueryAtCaret(lastRawRef.current, live.end));
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [onWikiQuery]);
+
+  // Initial mount, forced parent sync (undo/redo/bottom-click caret restore), & external remote updates.
   useLayoutEffect(() => {
     const revealChanged = revealHighlightSyntax !== lastRevealMarkRef.current;
     lastRevealMarkRef.current = revealHighlightSyntax;
+    const draftChanged = isFenceDraft !== lastFenceDraftRef.current;
+    lastFenceDraftRef.current = isFenceDraft;
     if (syncRev !== lastSyncRevRef.current) {
       lastSyncRevRef.current = syncRev;
       lastSeenRawPropRef.current = raw;
       pendingLocalEchoesRef.current = [];
       queuedRemoteRef.current = null;
       lastRawRef.current = raw;
-      selRef.current = { start: initialSelStart, end: initialSelEnd };
+      setDirectedSel(initialSelStart, initialSelEnd);
       caretAffinityRef.current = initialCaretAffinity;
-      paintDom(raw, initialSelStart, initialSelEnd, true);
+      paintDom(raw, initialSelStart, initialSelEnd, true, initialSelStart, initialSelEnd);
+      ensureCaretVisibleInViewport(elRef.current);
       return;
     }
-    if (revealChanged && lastSigRef.current !== '') {
+    if ((revealChanged || draftChanged) && lastSigRef.current !== '') {
       paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, true);
       return;
     }
@@ -705,19 +657,20 @@ export function ActiveLiveBlock({
     const remapped = remapSelectionAcrossTextChange(
       lastRawRef.current,
       raw,
-      selRef.current,
+      { start: selRef.current.start, end: selRef.current.end },
     );
     lastRawRef.current = raw;
-    selRef.current = remapped;
-    paintDom(raw, remapped.start, remapped.end, true);
-  }, [raw, syncRev, initialCaretAffinity, revealHighlightSyntax, initialSelStart, initialSelEnd, paintDom, consumeStaleEcho]);
+    setDirectedSel(remapped.start, remapped.end);
+    paintDom(raw, remapped.start, remapped.end, true, remapped.start, remapped.end);
+  }, [raw, syncRev, initialCaretAffinity, revealHighlightSyntax, isFenceDraft, initialSelStart, initialSelEnd, paintDom, consumeStaleEcho]);
 
-  // Initial focus + caret lock (only re-asserts on next frame when focus dropped, never clobbering user moves).
+  // Initial focus + caret lock on mount (only re-asserts on next frame when focus dropped).
   useEffect(() => {
     const el = elRef.current;
     if (!el) return;
     el.focus({ preventScroll: true });
     paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, true);
+    ensureCaretVisibleInViewport(el);
     const raf = window.requestAnimationFrame(() => {
       if (composingRef.current) return;
       if (document.activeElement !== el) {
@@ -730,78 +683,37 @@ export function ActiveLiveBlock({
 
   const applyEdit = (
     nextRaw: string,
-    selStart: number,
-    selEnd: number,
+    selAnchor: number,
+    selFocus: number,
     undoKind: 'typing' | 'boundary',
   ) => {
     caretAffinityRef.current = undefined;
+    const { start, end } = normalizeTextSelection(selAnchor, selFocus);
     lastRawRef.current = nextRaw;
-    selRef.current = { start: selStart, end: selEnd };
+    setDirectedSel(selAnchor, selFocus);
     const now = Date.now();
     pendingLocalEchoesRef.current = [
       ...pendingLocalEchoesRef.current.filter((item) => now - item.ts < 800).slice(-63),
       { raw: nextRaw, ts: now },
     ];
-    ensureUndo().push({ raw: nextRaw, selStart, selEnd }, undoKind);
-    paintDom(nextRaw, selStart, selEnd, true);
-    onWikiQuery?.(extractWikiQueryAtCaret(nextRaw, selEnd));
-    onChange(nextRaw, selStart, selEnd, undoKind);
+    paintDom(nextRaw, start, end, true, selAnchor, selFocus);
+    ensureCaretVisibleInViewport(elRef.current);
+    onWikiQuery?.(extractWikiQueryAtCaret(nextRaw, end));
+    onChange(nextRaw, start, end, undoKind);
   };
 
   const syncSelectionFromDom = () => {
     if (composingRef.current) return;
-    const el = elRef.current;
-    const selection = window.getSelection();
-    if (!el || !selection || selection.rangeCount === 0) return;
-    const range = selection.getRangeAt(0);
-    if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
-      return;
-    }
-    const anchor =
-      selection.anchorNode && el.contains(selection.anchorNode)
-        ? readDomTextOffset(el, selection.anchorNode, selection.anchorOffset)
-        : readDomTextOffset(el, range.startContainer, range.startOffset);
-    const focus =
-      selection.focusNode && el.contains(selection.focusNode)
-        ? readDomTextOffset(el, selection.focusNode, selection.focusOffset)
-        : readDomTextOffset(el, range.endContainer, range.endOffset);
-    selRef.current = { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
-    // Never fight the browser's live drag/double-click/backwards selection unless syntax reveal mutated the DOM.
-    paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, 'if-changed', anchor, focus);
-    onWikiQuery?.(extractWikiQueryAtCaret(lastRawRef.current, selRef.current.end));
-  };
-
-  const readPlainDomText = (el: HTMLElement): string => {
-    let out = '';
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        out += node.textContent ?? '';
-        return;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      const elem = node as HTMLElement;
-      if (elem.hasAttribute('data-md-decor')) return;
-      const tag = elem.tagName;
-      if (tag === 'BR') {
-        out += '\n';
-        return;
-      }
-      const isNestedBlock = elem !== el && (tag === 'DIV' || tag === 'P');
-      if (isNestedBlock && out.length > 0 && !out.endsWith('\n')) {
-        out += '\n';
-      }
-      for (let i = 0; i < elem.childNodes.length; i += 1) {
-        walk(elem.childNodes[i]!);
-      }
-    };
-    walk(el);
-    return out.replaceAll('\u200B', '');
+    const live = readDirectedSelectionFromDom(elRef.current);
+    if (!live) return;
+    setDirectedSel(live.anchor, live.focus);
+    // Only restore DOM if syntax reveal changed the rendered structure; preserve live backward selections.
+    paintDom(lastRawRef.current, live.start, live.end, 'if-changed', live.anchor, live.focus);
+    onWikiQuery?.(extractWikiQueryAtCaret(lastRawRef.current, live.end));
   };
 
   const handleInput = (ev?: React.FormEvent<HTMLDivElement>) => {
     const nativeInput = ev?.nativeEvent as InputEvent | undefined;
-    // Recover cleanly if macOS Emoji Picker (⌃⌘Space) or an IME fired `input` with `isComposing === false`
-    // without a preceding `compositionend`, so emojis and committed text are never dropped.
     if (composingRef.current && nativeInput && !nativeInput.isComposing) {
       composingRef.current = false;
     }
@@ -812,8 +724,6 @@ export function ActiveLiveBlock({
     const prevRaw = lastRawRef.current;
     const { text: oldVis, leaves, zwspAnchors } = lastVisibleRef.current;
 
-    // Diff visible DOM text against our rendered snapshot and splice into raw Markdown
-    // so hidden syntax tokens (`# `, `## `, `**`, `~`, `==`, link URLs) are NEVER wiped on input.
     let prefix = 0;
     const minLen = Math.min(oldVis.length, newVis.length);
     while (prefix < minLen && oldVis.charCodeAt(prefix) === newVis.charCodeAt(prefix)) {
@@ -835,16 +745,40 @@ export function ActiveLiveBlock({
       return;
     }
 
-    const fence = !revealHighlightSyntax
+    const fence = !revealHighlightSyntax && !isFenceDraft
       ? inspectActiveCodeFenceBounds(prevRaw) ?? inspectActiveMathFenceBounds(prevRaw)
       : null;
     const isPureInsert = visDelStart === visDelEnd;
     let rawDelStart: number;
+
     if (isPureInsert && leaves.length === 0 && zwspAnchors.length > 0) {
-      // Empty hidden-fence blocks (e.g. ` ```lang\n``` ` or `$$\n$$`) have no visible text leaves;
-      // map straight to the ZWSP caret anchor instead of falling back to `prevRaw.length` (after closing fence!).
       const caretAnchor = zwspAnchors.find((a) => a.rawOffset === selRef.current.start);
       rawDelStart = (caretAnchor ?? zwspAnchors[0]!).rawOffset;
+    } else if (isPureInsert && selRef.current.start === selRef.current.end) {
+      // Anchor pure insertions to the pre-edit raw caret when typing repeated chars
+      // next to hidden syntax boundaries (e.g. `**a**|` + `'a'` -> `**a**a`, never `**aa**`).
+      const preRaw = selRef.current.start;
+      const preVis = mapRawOffsetToVis(preRaw, leaves, zwspAnchors);
+      const matchesPreCaret =
+        preVis !== null &&
+        oldVis.slice(0, preVis) + inserted + oldVis.slice(preVis) === newVis;
+      if (matchesPreCaret) {
+        rawDelStart = preRaw;
+      } else {
+        rawDelStart = mapVisOffsetToRaw(
+          visDelStart,
+          leaves,
+          prevRaw.length,
+          visDelStart === 0 ? 'end' : 'start',
+        );
+        const matchingAnchors = zwspAnchors.filter(
+          (a) => a.visOffset === visDelStart && a.rawOffset > rawDelStart,
+        );
+        if (matchingAnchors.length > 0) {
+          const caretAnchor = matchingAnchors.find((a) => a.rawOffset === selRef.current.start);
+          rawDelStart = (caretAnchor ?? matchingAnchors[matchingAnchors.length - 1]!).rawOffset;
+        }
+      }
     } else {
       rawDelStart = mapVisOffsetToRaw(
         visDelStart,
@@ -853,8 +787,6 @@ export function ActiveLiveBlock({
         isPureInsert && visDelStart === 0 ? 'end' : 'start',
       );
       if (isPureInsert) {
-        // Honor zero-width caret anchors (e.g. empty quote continuation line `> `) so typed text
-        // lands AFTER the hidden prefix instead of before it.
         const matchingAnchors = zwspAnchors.filter(
           (a) => a.visOffset === visDelStart && a.rawOffset > rawDelStart,
         );
@@ -864,6 +796,7 @@ export function ActiveLiveBlock({
         }
       }
     }
+
     const rawDelEnd = isPureInsert
       ? rawDelStart
       : mapVisOffsetToRaw(visDelEnd, leaves, prevRaw.length, 'end');
@@ -879,16 +812,122 @@ export function ActiveLiveBlock({
       safeEnd === fence!.bodyEnd &&
       inserted.length > 0;
     const effectiveInsert = needsFenceTrailingNl ? `${inserted}\n` : inserted;
-    const nextRaw = prevRaw.slice(0, safeStart) + effectiveInsert + prevRaw.slice(safeEnd);
-    const nextCaret = safeStart + inserted.length;
+    let nextRaw = prevRaw.slice(0, safeStart) + effectiveInsert + prevRaw.slice(safeEnd);
+    let nextCaret = safeStart + inserted.length;
+
+    // Dynamic Fence Escalation when typing backtick/tilde runs inside a fenced code block.
+    if (fence && 'marker' in fence && activeBlockClass(prevRaw) === 'code') {
+      const escalated = escalateFencedBlock(nextRaw);
+      if (escalated.changed) {
+        nextRaw = escalated.raw;
+        nextCaret += escalated.deltaStart;
+      }
+    }
+
     applyEdit(nextRaw, nextCaret, nextCaret, 'typing');
+  };
+
+  const executeEnter = (ev: {
+    shiftKey: boolean;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    altKey: boolean;
+  }): boolean => {
+    const curRaw = lastRawRef.current;
+    const { start, end } = selRef.current;
+    const effectiveReveal =
+      revealHighlightSyntax || (isFenceDraft && isOpeningFenceDraftLine(curRaw) && !curRaw.includes('\n'));
+    const fenceBounds = !effectiveReveal
+      ? inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw)
+      : null;
+    const headingPrefix = !effectiveReveal ? inspectActiveHeadingPrefix(curRaw) : null;
+    const firstQuote = inspectActiveQuoteLinePrefix(curRaw, 0);
+
+    const action = resolveBlockEnterAction({
+      curRaw,
+      start,
+      end,
+      shiftKey: ev.shiftKey,
+      metaKey: ev.metaKey,
+      ctrlKey: ev.ctrlKey,
+      altKey: ev.altKey,
+      fenceBounds,
+      headingPrefix,
+      firstQuote,
+      revealHighlightSyntax: effectiveReveal,
+      isFenceDraft,
+      hasInsertLineBelow: Boolean(onInsertLineBelow || onNavigateBlock),
+      hasInsertLineAbove: Boolean(onInsertLineAbove),
+      hasSplitBlock: Boolean(onSplitBlock),
+      hasSplitWithEmptyGap: Boolean(onSplitWithEmptyGap),
+      hasFenceInputRule: Boolean(onFenceInputRule),
+    });
+
+    switch (action.type) {
+      case 'none':
+        return false;
+      case 'edit':
+        applyEdit(action.raw, action.selStart, action.selEnd, 'boundary');
+        return true;
+      case 'insertBelow':
+        if (onInsertLineBelow) onInsertLineBelow(action.trimmedRaw);
+        else onNavigateBlock?.(1);
+        return true;
+      case 'insertAbove':
+        onInsertLineAbove?.();
+        return true;
+      case 'splitBlock':
+        onSplitBlock?.(action.left, action.right, action.kind);
+        return true;
+      case 'splitWithEmptyGap':
+        onSplitWithEmptyGap?.(action.before, action.after);
+        return true;
+      case 'fenceInputRule':
+        onFenceInputRule?.(action.rule);
+        return true;
+    }
+  };
+
+  const handleBeforeInput = (ev: React.FormEvent<HTMLDivElement>) => {
+    if (readOnly || composingRef.current) return;
+    const native = ev.nativeEvent as InputEvent | undefined;
+    if (!native || native.isComposing) return;
+    if (native.inputType === 'insertParagraph' || native.inputType === 'insertLineBreak') {
+      const live = readDirectedSelectionFromDom(elRef.current);
+      if (live) setDirectedSel(live.anchor, live.focus);
+      const handled = executeEnter({
+        shiftKey: native.inputType === 'insertLineBreak',
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+      });
+      if (handled) {
+        ev.preventDefault();
+      }
+    }
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
     if (composingRef.current || ev.nativeEvent.isComposing) return;
-    const mod = ev.metaKey || ev.ctrlKey;
+
+    // Synchronous real-time DOM selection sync at keydown entry fixes rapid key overlap
+    // (e.g. pressing Enter before an arrow key releases, or Cocoa Ctrl+ movement).
+    const liveSel = readDirectedSelectionFromDom(elRef.current);
+    if (liveSel) {
+      setDirectedSel(liveSel.anchor, liveSel.focus);
+    }
+
+    // Never hijack macOS Cocoa native caret movements (`Ctrl+A/E/N/P/F/B/D/H/K`).
+    if (isMacCocoaControlMovement(ev)) {
+      caretAffinityRef.current = undefined;
+      return;
+    }
+
+    const mod = hasPrimaryCommandModifier(ev);
     const curRaw = lastRawRef.current;
-    const { start, end } = selRef.current;
+    const { anchor, focus, start, end } = selRef.current;
+    const effectiveReveal =
+      revealHighlightSyntax || (isFenceDraft && isOpeningFenceDraftLine(curRaw) && !curRaw.includes('\n'));
 
     if (mod && !ev.altKey) {
       const k = ev.key.toLowerCase();
@@ -898,20 +937,20 @@ export function ActiveLiveBlock({
         selectionStart: start,
         selectionEnd: end,
       };
-      if ((k === 'a' || code === 'KeyA') && !ev.shiftKey && !revealHighlightSyntax) {
+      if ((k === 'a' || code === 'KeyA') && !ev.shiftKey && !effectiveReveal) {
         const fence =
           inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw);
         if (fence) {
           ev.preventDefault();
-          selRef.current = { start: fence.bodyStart, end: fence.bodyEnd };
-          paintDom(curRaw, fence.bodyStart, fence.bodyEnd, true);
+          setDirectedSel(fence.bodyStart, fence.bodyEnd);
+          paintDom(curRaw, fence.bodyStart, fence.bodyEnd, true, fence.bodyStart, fence.bodyEnd);
           return;
         }
         const heading = inspectActiveHeadingPrefix(curRaw);
         if (heading) {
           ev.preventDefault();
-          selRef.current = { start: heading.prefixLen, end: curRaw.length };
-          paintDom(curRaw, heading.prefixLen, curRaw.length, true);
+          setDirectedSel(heading.prefixLen, curRaw.length);
+          paintDom(curRaw, heading.prefixLen, curRaw.length, true, heading.prefixLen, curRaw.length);
           return;
         }
       }
@@ -926,15 +965,6 @@ export function ActiveLiveBlock({
           ev.preventDefault();
           onUndo();
           return;
-        }
-        ev.preventDefault();
-        const hist = ensureUndo();
-        const restored = isRedo ? hist.redo() : hist.undo();
-        if (restored) {
-          lastRawRef.current = restored.raw;
-          selRef.current = { start: restored.selStart, end: restored.selEnd };
-          paintDom(restored.raw, restored.selStart, restored.selEnd, true);
-          onChange(restored.raw, restored.selStart, restored.selEnd, 'boundary');
         }
         return;
       }
@@ -989,11 +1019,7 @@ export function ActiveLiveBlock({
       return;
     }
 
-    if (
-      ev.key.startsWith('Arrow') ||
-      ev.key === 'Home' ||
-      ev.key === 'End'
-    ) {
+    if (ev.key.startsWith('Arrow') || ev.key === 'Home' || ev.key === 'End') {
       caretAffinityRef.current = undefined;
     }
 
@@ -1005,74 +1031,91 @@ export function ActiveLiveBlock({
         end,
         delta,
         ev.shiftKey,
-        undefined,
-        { revealMarkSyntax: revealHighlightSyntax },
+        ev.shiftKey ? anchor : undefined,
+        { revealMarkSyntax: effectiveReveal },
       );
       if (stepped.handled) {
         ev.preventDefault();
-        selRef.current = { start: stepped.selStart, end: stepped.selEnd };
-        paintDom(curRaw, stepped.selStart, stepped.selEnd, true);
+        const nextAnchor = ev.shiftKey ? anchor : stepped.selStart;
+        const nextFocus = ev.shiftKey
+          ? (stepped.selStart === anchor ? stepped.selEnd : stepped.selStart)
+          : stepped.selEnd;
+        setDirectedSel(nextAnchor, nextFocus);
+        paintDom(curRaw, stepped.selStart, stepped.selEnd, true, nextAnchor, nextFocus);
+        ensureCaretVisibleInViewport(elRef.current);
         return;
       }
     }
 
     const firstQuote = inspectActiveQuoteLinePrefix(curRaw, 0);
-    const fenceBounds = !revealHighlightSyntax
+    const fenceBounds = !effectiveReveal
       ? inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw)
       : null;
-    const headingPrefix = !revealHighlightSyntax ? inspectActiveHeadingPrefix(curRaw) : null;
-    if (ev.key === 'ArrowUp') {
-      const visualUp = isCaretOnVisualLineEdge(elRef.current, 'first');
-      const atStartOffset =
-        (start === 0 && end === 0) ||
-        (fenceBounds !== null &&
-          start <= fenceBounds.bodyStart &&
-          end <= fenceBounds.bodyStart) ||
-        (headingPrefix !== null &&
-          start <= headingPrefix.prefixLen &&
-          end <= headingPrefix.prefixLen) ||
-        (firstQuote !== null &&
-          start <= firstQuote.prefixLen &&
-          end <= firstQuote.prefixLen);
-      if (visualUp.measured ? visualUp.onEdge : atStartOffset) {
-        ev.preventDefault();
-        onNavigateBlock?.(-1, visualUp.caretX);
-        return;
+    const headingPrefix = !effectiveReveal ? inspectActiveHeadingPrefix(curRaw) : null;
+
+    // Strict guard: only plain unmodified collapsed carets may jump across blocks on ArrowUp/ArrowDown!
+    if (isPlainCollapsedVerticalArrow(ev, anchor, focus)) {
+      if (ev.key === 'ArrowUp') {
+        const visualUp = isCaretOnVisualLineEdge(elRef.current, 'first');
+        const clsNow = activeBlockClass(curRaw);
+        const atCodeFirstLogicalLine =
+          clsNow === 'code' &&
+          fenceBounds !== null &&
+          !curRaw.slice(fenceBounds.bodyStart, start).includes('\n');
+        const atStartOffset =
+          (start === 0 && end === 0) ||
+          (fenceBounds !== null &&
+            start <= fenceBounds.bodyStart &&
+            end <= fenceBounds.bodyStart) ||
+          (headingPrefix !== null &&
+            start <= headingPrefix.prefixLen &&
+            end <= headingPrefix.prefixLen) ||
+          (firstQuote !== null &&
+            start <= firstQuote.prefixLen &&
+            end <= firstQuote.prefixLen);
+        if (atCodeFirstLogicalLine || (visualUp.measured ? visualUp.onEdge : atStartOffset)) {
+          ev.preventDefault();
+          onNavigateBlock?.(-1, visualUp.caretX);
+          return;
+        }
       }
-    }
-    if (ev.key === 'ArrowDown') {
-      const visualDown = isCaretOnVisualLineEdge(elRef.current, 'last');
-      const clsNow = activeBlockClass(curRaw);
-      // Code blocks use `white-space: pre` (no soft-wrap), so last logical line is reliably the bottom edge
-      // even if Chromium collapses `getClientRects()` on trailing ZWSP blank lines. Math blocks apply the same
-      // safeguard when on an empty/trailing blank line or when DOM line rects cannot be measured.
-      const atCodeLastLogicalLine =
-        clsNow === 'code' &&
-        fenceBounds !== null &&
-        !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n');
-      const atMathTrailingLastLine =
-        clsNow === 'math' &&
-        fenceBounds !== null &&
-        !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n') &&
-        (!visualDown.measured ||
-          fenceBounds.bodyStart === fenceBounds.bodyEnd ||
-          curRaw.slice(fenceBounds.bodyStart, end).endsWith('\n'));
-      const atEndOffset =
-        end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd);
-      if (
-        atCodeLastLogicalLine ||
-        atMathTrailingLastLine ||
-        (visualDown.measured ? visualDown.onEdge : atEndOffset)
-      ) {
-        ev.preventDefault();
-        onNavigateBlock?.(1, visualDown.caretX);
-        return;
+      if (ev.key === 'ArrowDown') {
+        const visualDown = isCaretOnVisualLineEdge(elRef.current, 'last');
+        const clsNow = activeBlockClass(curRaw);
+        const atCodeLastLogicalLine =
+          clsNow === 'code' &&
+          fenceBounds !== null &&
+          !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n');
+        const atMathTrailingLastLine =
+          clsNow === 'math' &&
+          fenceBounds !== null &&
+          !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n') &&
+          (!visualDown.measured ||
+            fenceBounds.bodyStart === fenceBounds.bodyEnd ||
+            curRaw.slice(fenceBounds.bodyStart, end).endsWith('\n'));
+        const atEndOffset =
+          end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd);
+        if (
+          atCodeLastLogicalLine ||
+          atMathTrailingLastLine ||
+          (visualDown.measured ? visualDown.onEdge : atEndOffset)
+        ) {
+          ev.preventDefault();
+          onNavigateBlock?.(1, visualDown.caretX);
+          return;
+        }
       }
     }
 
     if (readOnly) return;
 
     if (ev.key === 'Tab' && !mod && !ev.altKey) {
+      const codeTab = resolveBlockTabAction(curRaw, start, end, ev.shiftKey, fenceBounds);
+      if (codeTab) {
+        ev.preventDefault();
+        applyEdit(codeTab.raw, codeTab.selStart, codeTab.selEnd, 'boundary');
+        return;
+      }
       const indented = indentMarkdown(
         { value: curRaw, selectionStart: start, selectionEnd: end },
         ev.shiftKey,
@@ -1095,7 +1138,7 @@ export function ActiveLiveBlock({
         onMergeWithPrev(curRaw);
         return;
       }
-      const revealOpt = { revealMarkSyntax: revealHighlightSyntax };
+      const revealOpt = { revealMarkSyntax: effectiveReveal };
       const next = mod
         ? applyLiveDeleteLineBackward(curRaw, start, end, revealOpt)
         : ev.altKey
@@ -1111,7 +1154,7 @@ export function ActiveLiveBlock({
       if (!ev.altKey && start === end && end >= curRaw.length && !fenceBounds && onDeleteAtEnd?.(curRaw)) {
         return;
       }
-      const revealOpt = { revealMarkSyntax: revealHighlightSyntax };
+      const revealOpt = { revealMarkSyntax: effectiveReveal };
       const next = ev.altKey
         ? applyLiveDeleteWordForward(curRaw, start, end, revealOpt)
         : applyLiveDeleteForward(curRaw, start, end, revealOpt);
@@ -1120,186 +1163,16 @@ export function ActiveLiveBlock({
       return;
     }
 
-    const cls = activeBlockClass(curRaw);
-    if (ev.key === 'Enter' && (cls === 'code' || cls === 'math')) {
-      ev.preventDefault();
-      if (mod && !ev.altKey && !ev.shiftKey && (onInsertLineBelow || onNavigateBlock)) {
-        if (onInsertLineBelow) onInsertLineBelow();
-        else onNavigateBlock?.(1);
-        return;
-      }
-      if (fenceBounds) {
-        const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
-        const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
-        // Pressing plain Enter on a trailing empty line at the bottom of a fenced code/math block
-        // trims that empty line and cleanly exits into a new line below the block (Shift+Enter stays inside).
-        if (
-          !ev.shiftKey &&
-          s === e &&
-          s >= fenceBounds.bodyEnd &&
-          onInsertLineBelow &&
-          !('isSingleLine' in fenceBounds && fenceBounds.isSingleLine)
-        ) {
-          const bodySlice = curRaw.slice(fenceBounds.bodyStart, fenceBounds.bodyEnd);
-          if (bodySlice.endsWith('\n')) {
-            const trimmedEnd = fenceBounds.bodyEnd - 1;
-            const trimmedRaw = curRaw.slice(0, trimmedEnd) + curRaw.slice(fenceBounds.bodyEnd);
-            onInsertLineBelow(trimmedRaw);
-            return;
-          }
-        }
-        const isSingleMath = cls === 'math' && 'isSingleLine' in fenceBounds && fenceBounds.isSingleLine;
-        if (isSingleMath) {
-          const inner = curRaw.slice(fenceBounds.bodyStart, s) + '\n' + curRaw.slice(e, fenceBounds.bodyEnd);
-          const nextRaw = `$$\n${inner}\n$$`;
-          const caret = 3 + (s - fenceBounds.bodyStart) + 1;
-          applyEdit(nextRaw, caret, caret, 'boundary');
-          return;
-        }
-        const extra = fenceBounds.closeNeedsLeadingNewline ? '\n\n' : '\n';
-        if (!fenceBounds.hasClosingFence) {
-          const closeMarker = 'marker' in fenceBounds ? fenceBounds.marker : '$$';
-          const needsFirstNl = s === curRaw.length && !curRaw.includes('\n');
-          const tail = curRaw.slice(e);
-          const nextRaw = needsFirstNl
-            ? `${curRaw}\n\n${closeMarker}`
-            : `${curRaw.slice(0, s)}\n${tail}\n${closeMarker}`;
-          const caret = s + 1;
-          applyEdit(nextRaw, caret, caret, 'boundary');
-          return;
-        }
-        const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
-        const caret = s + 1;
-        applyEdit(nextRaw, caret, caret, 'boundary');
-        return;
-      }
-      if (cls === 'math') {
-        const mathRawBounds = inspectActiveMathFenceBounds(curRaw);
-        if (mathRawBounds?.isSingleLine) {
-          const inner =
-            curRaw.slice(mathRawBounds.bodyStart, Math.max(mathRawBounds.bodyStart, Math.min(start, mathRawBounds.bodyEnd))) +
-            '\n' +
-            curRaw.slice(Math.max(mathRawBounds.bodyStart, Math.min(end, mathRawBounds.bodyEnd)), mathRawBounds.bodyEnd);
-          const nextRaw = `$$\n${inner}\n$$`;
-          const caret = 3 + Math.max(0, start - mathRawBounds.bodyStart) + 1;
-          applyEdit(nextRaw, caret, caret, 'boundary');
-          return;
-        }
-        const nextRaw = curRaw.slice(0, start) + '\n' + curRaw.slice(end);
-        const caret = start + 1;
-        applyEdit(nextRaw, caret, caret, 'boundary');
-        return;
-      }
-      if (
-        cls === 'code' &&
-        !ev.shiftKey &&
-        start === end &&
-        end === curRaw.length &&
-        /(?:^|\n)(?: {4}|\t)$/.test(curRaw)
-      ) {
-        const trimmedRaw = curRaw.replace(/(?:^|\n)(?: {4}|\t)$/, '');
-        if (trimmedRaw.length === 0) {
-          applyEdit('', 0, 0, 'boundary');
-          return;
-        }
-        if (onInsertLineBelow) {
-          onInsertLineBelow(trimmedRaw);
-          return;
-        }
-      }
-      const nextRaw = curRaw.slice(0, start) + '\n    ' + curRaw.slice(end);
-      const caret = start + 5;
-      applyEdit(nextRaw, caret, caret, 'boundary');
-      return;
-    }
-
-    const isListCls = cls === 'list' || cls === 'ol' || cls === 'todo';
-    if (ev.key === 'Enter' && ev.shiftKey) {
-      ev.preventDefault();
-      if (inspectActiveQuoteLinePrefix(curRaw, 0)) {
-        const insertion = '\n> ';
-        const nextRaw = curRaw.slice(0, start) + insertion + curRaw.slice(end);
-        const caret = start + insertion.length;
-        applyEdit(nextRaw, caret, caret, 'boundary');
-        return;
-      }
-      if (cls && /^h[1-6]$/.test(cls) && onSplitBlock) {
-        if (headingPrefix && start === end && start <= headingPrefix.prefixLen) {
-          onSplitBlock('', curRaw);
-          return;
-        }
-        onSplitBlock(curRaw.slice(0, start), curRaw.slice(end));
-        return;
-      }
-      const insertion = isListCls ? '\n  ' : '\n';
-      const nextRaw = curRaw.slice(0, start) + insertion + curRaw.slice(end);
-      const caret = start + insertion.length;
-      applyEdit(nextRaw, caret, caret, 'boundary');
-      return;
-    }
-
-    if (ev.key === 'Enter' && !ev.shiftKey && isListCls && start === end) {
-      const cont = continueListOnEnter({ value: curRaw, selectionStart: start, selectionEnd: end });
-      if (cont.handled) {
+    if (ev.key === 'Enter') {
+      const handled = executeEnter({
+        shiftKey: ev.shiftKey,
+        metaKey: ev.metaKey,
+        ctrlKey: ev.ctrlKey,
+        altKey: ev.altKey,
+      });
+      if (handled) {
         ev.preventDefault();
-        // Exiting an empty list item (value shrinks) leaves the list cleanly instead of keeping a trailing newline.
-        if (cont.state.value.length < curRaw.length) {
-          const lineStart = curRaw.lastIndexOf('\n', start - 1) + 1;
-          let lineEnd = curRaw.indexOf('\n', start);
-          if (lineEnd < 0) lineEnd = curRaw.length;
-          const before = curRaw.slice(0, lineStart).replace(/\n$/, '');
-          const after = curRaw.slice(lineEnd).replace(/^\n/, '');
-          if (before.length === 0 && after.length === 0) {
-            applyEdit('', 0, 0, 'boundary');
-          } else if (before.length === 0) {
-            applyEdit(after, 0, 0, 'boundary');
-          } else if (onSplitBlock) {
-            onSplitBlock(before, after);
-          } else {
-            applyEdit(cont.state.value, cont.state.selectionStart, cont.state.selectionEnd, 'boundary');
-          }
-          return;
-        }
-        applyEdit(cont.state.value, cont.state.selectionStart, cont.state.selectionEnd, 'boundary');
-        return;
       }
-    }
-
-    if (ev.key === 'Enter' && !ev.shiftKey && cls === 'quote' && start === end) {
-      const lineStart = curRaw.lastIndexOf('\n', start - 1) + 1;
-      let lineEnd = curRaw.indexOf('\n', start);
-      if (lineEnd < 0) lineEnd = curRaw.length;
-      const curLine = curRaw.slice(lineStart, lineEnd);
-      if (/^\s{0,3}>\s?$/.test(curLine)) {
-        ev.preventDefault();
-        const before = curRaw.slice(0, lineStart).replace(/\n$/, '');
-        const after = curRaw.slice(lineEnd).replace(/^\n/, '');
-        if (before.length === 0 && after.length === 0) {
-          applyEdit('', 0, 0, 'boundary');
-        } else if (before.length === 0) {
-          applyEdit(after, 0, 0, 'boundary');
-        } else if (onSplitBlock) {
-          onSplitBlock(before, after);
-        } else {
-          applyEdit(`${before}\n${after}`, before.length, before.length, 'boundary');
-        }
-        return;
-      }
-    }
-
-    if (ev.key === 'Enter' && !ev.shiftKey && onSplitBlock) {
-      ev.preventDefault();
-      if (
-        start === end &&
-        ((headingPrefix && start <= headingPrefix.prefixLen) ||
-          (firstQuote && !revealHighlightSyntax && start <= firstQuote.prefixLen))
-      ) {
-        onSplitBlock('', curRaw, 'block');
-        return;
-      }
-      const left = curRaw.slice(0, start);
-      const right = curRaw.slice(end);
-      onSplitBlock(left, right, cls === null ? 'paragraph' : 'block');
     }
   };
 
@@ -1315,6 +1188,7 @@ export function ActiveLiveBlock({
       data-md-block-active-input=""
       data-placeholder={placeholder ?? labels.placeholder}
       data-empty={raw.length === 0 ? 'true' : 'false'}
+      onBeforeInput={handleBeforeInput}
       onInput={(ev) => handleInput(ev)}
       onKeyDown={handleKeyDown}
       onClick={(ev) => {
@@ -1337,9 +1211,11 @@ export function ActiveLiveBlock({
           ev.key.startsWith('Arrow') ||
           ev.key === 'Home' ||
           ev.key === 'End' ||
-          ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'a')
+          isMacCocoaControlMovement(ev) ||
+          (hasPrimaryCommandModifier(ev) && ev.key.toLowerCase() === 'a')
         ) {
           syncSelectionFromDom();
+          ensureCaretVisibleInViewport(elRef.current);
         }
       }}
       onCompositionStart={() => {
@@ -1357,11 +1233,11 @@ export function ActiveLiveBlock({
           const remapped = remapSelectionAcrossTextChange(
             lastRawRef.current,
             queued,
-            selRef.current,
+            { start: selRef.current.start, end: selRef.current.end },
           );
           lastRawRef.current = queued;
-          selRef.current = remapped;
-          paintDom(queued, remapped.start, remapped.end, true);
+          setDirectedSel(remapped.start, remapped.end);
+          paintDom(queued, remapped.start, remapped.end, true, remapped.start, remapped.end);
           return;
         }
         handleInput();
@@ -1372,7 +1248,7 @@ export function ActiveLiveBlock({
         if (images.length > 0 && onPasteImages) {
           ev.preventDefault();
           ev.stopPropagation();
-          onPasteImages(images, { ...selRef.current });
+          onPasteImages(images, { start: selRef.current.start, end: selRef.current.end });
           return;
         }
         ev.preventDefault();
@@ -1380,7 +1256,8 @@ export function ActiveLiveBlock({
         if (!rawText) return;
         const text = rawText.replace(/\r\n?/g, '\n');
         const curRaw = lastRawRef.current;
-        const fence = !revealHighlightSyntax
+        const cls = activeBlockClass(curRaw);
+        const fence = !revealHighlightSyntax && !isFenceDraft
           ? inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw)
           : null;
         const s = fence
@@ -1389,13 +1266,31 @@ export function ActiveLiveBlock({
         const e = fence
           ? Math.max(s, Math.min(selRef.current.end, fence.bodyEnd))
           : selRef.current.end;
+
+        // Indented 4-space code block: ensure subsequent pasted non-empty lines keep 4-space indent.
+        let prepared = text;
+        if (cls === 'code' && !fence) {
+          const lineStart = curRaw.lastIndexOf('\n', s - 1) + 1;
+          prepared = formatPasteForIndentedCode(text, curRaw.slice(lineStart, s));
+        }
+
         const extra =
           fence?.closeNeedsLeadingNewline && s === fence.bodyStart && e === fence.bodyEnd
-            ? `${text}\n`
-            : text;
-        const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
-        const caret = s + text.length;
-        applyEdit(nextRaw, caret, caret, 'boundary');
+            ? `${prepared}\n`
+            : prepared;
+        let nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
+        let nextCaret = s + prepared.length;
+
+        // Dynamic Fence Escalation: pasting text containing ` ``` ` (or longer fence) upgrades outer fences!
+        if (fence && 'marker' in fence && cls === 'code') {
+          const escalated = escalateFencedBlock(nextRaw);
+          if (escalated.changed) {
+            nextRaw = escalated.raw;
+            nextCaret += escalated.deltaStart;
+          }
+        }
+
+        applyEdit(nextRaw, nextCaret, nextCaret, 'boundary');
       }}
     />
   );

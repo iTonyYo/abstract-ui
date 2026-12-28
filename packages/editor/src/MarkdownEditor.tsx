@@ -3,79 +3,96 @@ import { createPortal } from 'react-dom';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import {
-  applyLink,
-  applyWikiLink,
   buildBearAttachmentLine,
   classifyBlock,
   computeHeadingFoldRanges,
-  insertFootnote,
-  insertHorizontalRule,
   inspectActiveCodeFenceBounds,
   inspectActiveMathFenceBounds,
+  isOpeningFenceDraftLine,
   isRawPhotoUrl,
   isSafeLiveUrl,
-  nextFootnoteLabel,
   parseBearAttachmentLine,
   parseBearImageLine,
   parseFootnoteDefLine,
   parseInlineLiveTokens,
   parseMarkdownDocument,
   parseMathBlockContent,
-  parseTodoLine,
   removeBlock,
   replaceBlockRaw,
+  sealFenceBlockRaw,
   serializeMarkdownDocument,
-  setHeadingLevel,
   splitBlock,
-  toggleBold,
-  toggleBulletList,
-  toggleHeading,
-  toggleHighlight,
-  toggleInlineCode,
-  toggleInlineMath,
-  toggleItalic,
-  toggleOrderedList,
-  toggleQuote,
-  toggleStrikethrough,
-  toggleTodoLineInBlock,
-  toggleTodoList,
-  toggleUnderline,
-  tokenizeCodeLine,
-  wrapCodeBlock,
-  wrapMathBlock,
-  type DocBlock,
+  type FenceInputRuleResult,
   type HeadingLevel,
   type LiveInlineNode,
   type MarkdownEditState,
 } from '@qipao/markdown';
 import {
   AssetUrlResolverContext,
-  useResolvedAssetUrl,
   type DownloadAssetFn,
   type ResolveAssetUrlFn,
 } from './asset-url-resolver.ts';
 import {
   ActiveLiveBlock,
   extractClipboardImageFiles,
-  scrollToHeadingSlug,
 } from './ActiveLiveBlock.tsx';
+import {
+  assignStableBlockIds,
+  computeUtf16Splice,
+  countBlankLinesFor,
+  countExtraBlankLines,
+  countLeadingBlankLines,
+  createBlockIdTable,
+  DOC_UNDO_COALESCE_MS,
+  DOC_UNDO_MAX,
+  formatBlankLinesFor,
+  mapGlobalOffsetToBlock,
+  resolveUndoRedoShortcut,
+  sealPrecedingFenceInBlocks,
+  type DocUndoCursor,
+  type DocUndoFrame,
+  type MarkdownChangeMeta,
+  type MarkdownSpliceDelta,
+} from './editor/doc-blocks.ts';
+import {
+  applyFormatCommandToState,
+  BEAR_HIGHLIGHT_SWATCHES,
+  getBlockContentStart,
+  INLINE_CMD_MARKER,
+  INLINE_NODE_TO_CMD,
+  resolveBlockFormatShortcut,
+  resolveInlineShortcut,
+  rewriteMarkSpanColor,
+  setHeadingLevel,
+  type BearHighlightColor,
+  type InlineFormatCommand,
+  type MarkdownFormatCommand,
+} from './editor/format-commands.ts';
+import {
+  CodeBlockView,
+  CodeLanguageSelect,
+  isPointInsideDomSelection,
+  ListBlockView,
+  renderSafeInlineNodes,
+  setCustomHighlightRanges,
+  updateFencedCodeLanguage,
+} from './editor/block-views.tsx';
+import { resolveGapOrBlockAtClientPoint } from './editor/gap-cursor.ts';
+import { restoreDomSelectionInElement } from './editor/selection-controller.ts';
+import { ensureCaretVisibleInViewport } from './editor/caret-viewport.ts';
 import { HeadingLevelBadge, HeadingLevelMenu } from './HeadingLevelBadge.tsx';
 import { MathBlock, MathFormula } from './MathFormula.tsx';
 import {
   ImageBlock,
   rememberImageMeta,
-  resolveCachedImageMeta,
   seedImageMetaCache,
   type ImageDimMap,
 } from './ImageBlock.tsx';
 import {
   buildProgressiveImageUrls,
-  buildSizedSvgPlaceholder,
-  hasPrefetchedImage,
   markPrefetchedImage,
   SMART_LAZY_IMAGE_THRESHOLD,
   startBackgroundImagePrefetch,
-  subscribeImagePrefetched,
   type ImageMediaMetaMap,
 } from './image-prefetch.ts';
 import { extractMarkdownImages } from './ImageGalleryCarousel.tsx';
@@ -95,27 +112,8 @@ import {
   type WikiLinkSuggestion,
 } from './types.ts';
 
-export type MarkdownFormatCommand =
-  | 'bold'
-  | 'italic'
-  | 'underline'
-  | 'strike'
-  | 'highlight'
-  | 'code'
-  | 'inlineMath'
-  | 'mathBlock'
-  | 'link'
-  | 'h1'
-  | 'h2'
-  | 'h3'
-  | 'quote'
-  | 'list'
-  | 'ol'
-  | 'todo'
-  | 'codeBlock'
-  | 'hr'
-  | 'wikilink'
-  | 'footnote';
+export { BEAR_HIGHLIGHT_SWATCHES };
+export type { BearHighlightColor, MarkdownChangeMeta, MarkdownFormatCommand, MarkdownSpliceDelta };
 
 export interface MarkdownEditorHandle {
   insertSnippet: (snippet: string, kind?: 'block' | 'inline', atBlockIndex?: number | null) => void;
@@ -131,7 +129,7 @@ export interface MarkdownEditorHandle {
 
 export interface MarkdownEditorProps {
   value: string;
-  onChange: (nextValue: string) => void;
+  onChange: (nextValue: string, changeMeta?: MarkdownChangeMeta) => void;
   mode?: EditorMode;
   readOnly?: boolean;
   colorScheme?: 'dark' | 'light';
@@ -196,76 +194,6 @@ export interface MarkdownEditorProps {
   onDownloadAsset?: DownloadAssetFn;
 }
 
-type InlineFormatCommand = 'bold' | 'italic' | 'underline' | 'strike' | 'highlight';
-export type BearHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red';
-
-export const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
-  color: BearHighlightColor;
-  emoji: string;
-  label: string;
-  dot: string;
-}> = [
-  { color: 'yellow', emoji: '', label: '黄色高亮', dot: '#facc15' },
-  { color: 'green', emoji: '🟢', label: '绿色高亮', dot: '#4ade80' },
-  { color: 'blue', emoji: '🔵', label: '蓝色高亮', dot: '#60a5fa' },
-  { color: 'purple', emoji: '🟣', label: '紫色高亮', dot: '#c084fc' },
-  { color: 'red', emoji: '🔴', label: '红色高亮', dot: '#f87171' },
-];
-
-function rewriteMarkSpanColor(
-  blockRaw: string,
-  start: number,
-  end: number,
-  nextColor: BearHighlightColor | null,
-): string | null {
-  const slice = blockRaw.slice(start, end);
-  if (!slice.startsWith('==') || !slice.endsWith('==') || slice.length < 4) return null;
-  let inner = slice.slice(2, -2);
-  for (const sw of BEAR_HIGHLIGHT_SWATCHES) {
-    if (sw.emoji && inner.startsWith(sw.emoji)) {
-      inner = inner.slice(sw.emoji.length);
-      break;
-    }
-  }
-  const replacement =
-    nextColor === null
-      ? inner
-      : `==${BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === nextColor)?.emoji ?? ''}${inner}==`;
-  return blockRaw.slice(0, start) + replacement + blockRaw.slice(end);
-}
-
-function setCustomHighlightRanges(name: string, ranges: Range[]): () => void {
-  const g = typeof globalThis !== 'undefined'
-    ? (globalThis as {
-        CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } };
-        Highlight?: new (...r: Range[]) => unknown;
-      })
-    : undefined;
-  const highlights = g?.CSS?.highlights;
-  const Ctor = g?.Highlight;
-  if (!highlights || !Ctor) return () => {};
-  if (ranges.length > 0) highlights.set(name, new Ctor(...ranges));
-  else highlights.delete(name);
-  return () => {
-    highlights.delete(name);
-  };
-}
-
-interface DocUndoCursor {
-  activeIndex: number | null;
-  selStart: number;
-  selEnd: number;
-  virtualEmptyIndex: number | null;
-}
-
-interface DocUndoFrame extends DocUndoCursor {
-  value: string;
-  ts: number;
-  kind: 'typing' | 'boundary';
-}
-
-const DOC_UNDO_MAX = 200;
-const DOC_UNDO_COALESCE_MS = 450;
 const TEXT_DRAG_MIME = 'application/x-qipao-md-range';
 
 interface TextDragPayload {
@@ -283,810 +211,6 @@ interface TextDragPayload {
 type TextDropHint =
   | { kind: 'block'; insertAt: number; top: number; isCopy: boolean }
   | { kind: 'inline'; blockIndex: number; offset: number; left: number; top: number; height: number; isCopy: boolean };
-
-function isPointInsideDomSelection(clientX: number, clientY: number): boolean {
-  if (typeof window === 'undefined') return false;
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
-  const range = sel.getRangeAt(0);
-  const rects = range.getClientRects();
-  for (let i = 0; i < rects.length; i += 1) {
-    const r = rects[i]!;
-    if (r.width <= 0 && r.height <= 0) continue;
-    if (
-      clientX >= r.left - 2 &&
-      clientX <= r.right + 2 &&
-      clientY >= r.top - 2 &&
-      clientY <= r.bottom + 2
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function mapGlobalOffsetToBlock(
-  blocks: ReadonlyArray<{ before: string; raw: string }>,
-  globalOffset: number,
-): { index: number; offset: number } {
-  let cursor = 0;
-  for (let i = 0; i < blocks.length; i += 1) {
-    const b = blocks[i]!;
-    const start = cursor + b.before.length;
-    const end = start + b.raw.length;
-    if (globalOffset <= end || i === blocks.length - 1) {
-      return {
-        index: i,
-        offset: Math.max(0, Math.min(b.raw.length, globalOffset - start)),
-      };
-    }
-    cursor = end;
-  }
-  return { index: 0, offset: 0 };
-}
-
-function countExtraBlankLines(sep: string): number {
-  const nlCount = sep.match(/\n/g)?.length ?? 0;
-  return Math.max(0, nlCount - 2);
-}
-
-function countLeadingBlankLines(sep: string): number {
-  return sep.match(/\n/g)?.length ?? 0;
-}
-
-function countBlankLinesFor(sep: string, insertAt: number): number {
-  return insertAt === 0 ? countLeadingBlankLines(sep) : countExtraBlankLines(sep);
-}
-
-function formatBlankLinesFor(count: number, insertAt: number): string {
-  const safe = Math.max(0, count);
-  return insertAt === 0 ? '\n'.repeat(safe) : `\n\n${'\n'.repeat(safe)}`;
-}
-
-/** Seal an unclosed fenced code/math block before inserting content or blank lines below it. */
-function closeUnclosedFenceBlock(block: DocBlock | undefined): DocBlock | null {
-  if (!block) return null;
-  if (block.kind === 'code') {
-    const fence = inspectActiveCodeFenceBounds(block.raw);
-    if (fence && !fence.hasClosingFence) {
-      const nextRaw = `${block.raw}\n${fence.marker}`;
-      return { ...classifyBlock(nextRaw), raw: nextRaw, before: block.before };
-    }
-  }
-  if (block.kind === 'math') {
-    const mathFence = inspectActiveMathFenceBounds(block.raw);
-    if (mathFence && !mathFence.isSingleLine && !mathFence.hasClosingFence) {
-      const nextRaw = `${block.raw}\n$$`;
-      return { ...classifyBlock(nextRaw), raw: nextRaw, before: block.before };
-    }
-  }
-  return null;
-}
-
-function sealPrecedingFenceInBlocks(
-  blocks: ReadonlyArray<DocBlock>,
-  insertAt: number,
-): DocBlock[] {
-  if (insertAt <= 0 || insertAt > blocks.length) return blocks.slice();
-  const sealed = closeUnclosedFenceBlock(blocks[insertAt - 1]);
-  if (!sealed) return blocks.slice();
-  return blocks.map((b, i) => (i === insertAt - 1 ? sealed : b));
-}
-
-function resolveUndoRedoShortcut(ev: KeyboardEvent): 'undo' | 'redo' | null {
-  if (ev.altKey) return null;
-  const k = ev.key.toLowerCase();
-  const code = ev.code;
-  if ((ev.metaKey || ev.ctrlKey) && (k === 'z' || code === 'KeyZ')) {
-    return ev.shiftKey ? 'redo' : 'undo';
-  }
-  if (!ev.metaKey && ev.ctrlKey && !ev.shiftKey && (k === 'y' || code === 'KeyY')) {
-    return 'redo';
-  }
-  return null;
-}
-
-function applyFormatCommandToState(
-  state: MarkdownEditState,
-  cmd: MarkdownFormatCommand,
-  docMarkdown?: string,
-): MarkdownEditState {
-  switch (cmd) {
-    case 'bold':
-      return toggleBold(state);
-    case 'italic':
-      return toggleItalic(state);
-    case 'underline':
-      return toggleUnderline(state);
-    case 'strike':
-      return toggleStrikethrough(state);
-    case 'highlight':
-      return toggleHighlight(state);
-    case 'code':
-      return toggleInlineCode(state);
-    case 'inlineMath':
-      return toggleInlineMath(state);
-    case 'mathBlock':
-      return wrapMathBlock(state);
-    case 'link':
-      return applyLink(state);
-    case 'h1':
-      return toggleHeading(state, 1);
-    case 'h2':
-      return toggleHeading(state, 2);
-    case 'h3':
-      return toggleHeading(state, 3);
-    case 'quote':
-      return toggleQuote(state);
-    case 'list':
-      return toggleBulletList(state);
-    case 'ol':
-      return toggleOrderedList(state);
-    case 'todo':
-      return toggleTodoList(state);
-    case 'codeBlock':
-      return wrapCodeBlock(state);
-    case 'hr':
-      return insertHorizontalRule(state);
-    case 'wikilink':
-      return applyWikiLink(state);
-    case 'footnote':
-      return insertFootnote(state, nextFootnoteLabel(docMarkdown ?? state.value));
-  }
-}
-
-function resolveBlockFormatShortcut(ev: KeyboardEvent | React.KeyboardEvent): MarkdownFormatCommand | null {
-  const k = ev.key.toLowerCase();
-  const code = ev.code;
-  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 't' || code === 'KeyT')) {
-    return 'todo';
-  }
-  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 'l' || code === 'KeyL')) {
-    return 'list';
-  }
-  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.shiftKey && (k === 'l' || code === 'KeyL')) {
-    return 'ol';
-  }
-  if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && !ev.altKey && (k === 'e' || code === 'KeyE')) {
-    return 'footnote';
-  }
-  if (ev.metaKey && ev.altKey && !ev.ctrlKey && !ev.shiftKey && (k === 'c' || code === 'KeyC')) {
-    return 'code';
-  }
-  if (ev.metaKey && ev.ctrlKey && !ev.altKey && !ev.shiftKey && (k === 'c' || code === 'KeyC')) {
-    return 'codeBlock';
-  }
-  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 'd' || code === 'KeyD')) {
-    return 'wikilink';
-  }
-  return null;
-}
-
-function resolveInlineShortcut(ev: KeyboardEvent | React.KeyboardEvent): InlineFormatCommand | null {
-  if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return null;
-  const k = ev.key.toLowerCase();
-  const code = ev.code;
-  if ((k === 'm' || code === 'KeyM') && ev.shiftKey) return 'highlight';
-  if ((k === 'u' || code === 'KeyU') && ev.shiftKey) return 'strike';
-  if ((k === 'u' || code === 'KeyU') && !ev.shiftKey) return 'underline';
-  if ((k === 'b' || code === 'KeyB') && !ev.shiftKey) return 'bold';
-  if ((k === 'i' || code === 'KeyI') && !ev.shiftKey) return 'italic';
-  return null;
-}
-
-function InlineSmartImage({
-  src,
-  alt,
-  width,
-  imageDims,
-  deferOffscreen,
-  rs,
-  re,
-  onClick,
-}: {
-  src: string;
-  alt: string;
-  width?: number;
-  imageDims?: ImageDimMap;
-  deferOffscreen: boolean;
-  rs: number;
-  re: number;
-  onClick?: (ev: React.MouseEvent<HTMLImageElement>) => void;
-}) {
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const resolvedMedia = useResolvedAssetUrl(src);
-  const effectiveSrc = resolvedMedia.url;
-  const [activatedSrc, setActivatedSrc] = useState<string | null>(() =>
-    !deferOffscreen || hasPrefetchedImage(src) ? src : null,
-  );
-  const shouldLoadSrc = Boolean(
-    effectiveSrc && (!deferOffscreen || activatedSrc === src || hasPrefetchedImage(src)),
-  );
-
-  useIsomorphicLayoutEffect(() => {
-    if (!deferOffscreen || shouldLoadSrc) return;
-    const unsub = subscribeImagePrefetched(src, () => setActivatedSrc(src));
-    const el = imgRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setActivatedSrc(src);
-      return unsub;
-    }
-    const rect = el.getBoundingClientRect();
-    const vh = window.innerHeight || 900;
-    if (rect.bottom >= -900 && rect.top <= vh + 900) {
-      setActivatedSrc(src);
-      return unsub;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setActivatedSrc(src);
-          io.disconnect();
-        }
-      },
-      { rootMargin: '900px 0px', threshold: 0.01 },
-    );
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      unsub();
-    };
-  }, [deferOffscreen, shouldLoadSrc, src]);
-
-  const inlineMeta = resolveCachedImageMeta(src, imageDims);
-  const inlineStyle: React.CSSProperties | undefined =
-    width || inlineMeta
-      ? {
-          ...(width
-            ? { width: `${width}px`, maxWidth: '100%' }
-            : inlineMeta
-              ? { width: `${inlineMeta.w}px`, maxWidth: '100%' }
-              : {}),
-          ...(inlineMeta ? { aspectRatio: `${inlineMeta.w} / ${inlineMeta.h}`, height: 'auto' } : {}),
-        }
-      : undefined;
-
-  return (
-    <img
-      ref={imgRef}
-      src={shouldLoadSrc && effectiveSrc ? effectiveSrc : buildSizedSvgPlaceholder(inlineMeta?.w, inlineMeta?.h)}
-      data-deferred-src={shouldLoadSrc ? undefined : src}
-      alt={alt}
-      width={inlineMeta?.w}
-      height={inlineMeta?.h}
-      className="qe-inline-image"
-      data-rs={rs}
-      data-re={re}
-      style={inlineStyle}
-      loading="lazy"
-      decoding={deferOffscreen ? 'async' : 'sync'}
-      onLoad={(ev) => {
-        if (!shouldLoadSrc) return;
-        const el = ev.currentTarget;
-        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-          rememberImageMeta(src, el.naturalWidth, el.naturalHeight);
-          markPrefetchedImage(src);
-        }
-      }}
-      onClick={onClick}
-    />
-  );
-}
-
-function renderSafeInlineNodes(
-  raw: string,
-  nodes: LiveInlineNode[],
-  handlers: {
-    onWikiLinkClick?: (
-      target: string,
-      meta?: { inPopup?: boolean; anchor?: Element | null },
-    ) => void;
-    isWikiLinkResolved?: (target: string) => boolean;
-    onTagClick?: (tagPath: string) => void;
-    onFootnoteJump?: (id: string) => void;
-    onInlineImageClick?: (src: string, alt: string) => void;
-    imageDims?: ImageDimMap;
-    deferOffscreen?: boolean;
-  },
-  keyPrefix = 'n',
-  baseOffset = 0,
-): React.ReactNode[] {
-  return nodes.map((node, idx) => {
-    const key = `${keyPrefix}-${idx}`;
-    switch (node.type) {
-      case 'text':
-      case 'unclosed':
-        return (
-          <span key={key} data-rs={baseOffset + node.start} data-re={baseOffset + node.end}>
-            {raw.slice(node.start, node.end)}
-          </span>
-        );
-      case 'escape':
-        return (
-          <span key={key} data-rs={baseOffset + node.charStart} data-re={baseOffset + node.charEnd}>
-            {raw.slice(node.charStart, node.charEnd)}
-          </span>
-        );
-      case 'comment':
-        return null;
-      case 'hashtag':
-        return (
-          <span
-            key={key}
-            className="qe-hashtag"
-            data-rs={baseOffset + node.start}
-            data-re={baseOffset + node.end}
-            role="button"
-            tabIndex={0}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              handlers.onTagClick?.(node.path);
-            }}
-          >
-            {raw.slice(node.start, node.end)}
-          </span>
-        );
-      case 'code':
-        return (
-          <code key={key} data-rs={baseOffset + node.innerStart} data-re={baseOffset + node.innerEnd}>
-            {raw.slice(node.innerStart, node.innerEnd)}
-          </code>
-        );
-      case 'math':
-        return (
-          <MathFormula
-            key={key}
-            tex={raw.slice(node.innerStart, node.innerEnd)}
-            displayMode={false}
-            rawStart={baseOffset + node.start}
-            rawEnd={baseOffset + node.end}
-          />
-        );
-      case 'strong':
-      case 'em':
-      case 'u':
-      case 'del':
-      case 'mark': {
-        const Tag = node.type;
-        return (
-          <Tag
-            key={key}
-            {...(node.type === 'mark'
-              ? {
-                  'data-highlight-color': node.color,
-                  'data-mark-rs': baseOffset + node.start,
-                  'data-mark-re': baseOffset + node.end,
-                }
-              : {})}
-          >
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </Tag>
-        );
-      }
-      case 'link': {
-        if (node.href.startsWith('#')) {
-          return (
-            <a
-              key={key}
-              href={node.href}
-              className="qe-anchor-link"
-              onClick={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                scrollToHeadingSlug(ev.currentTarget, node.href);
-              }}
-            >
-              {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-            </a>
-          );
-        }
-        if (node.href.startsWith('/?doc=') && handlers.onWikiLinkClick) {
-          const docId = node.href.slice('/?doc='.length).split('&')[0]?.trim();
-          if (docId) {
-            return (
-              <a
-                key={key}
-                href={node.href}
-                onClick={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  handlers.onWikiLinkClick?.(`id:${decodeURIComponent(docId)}`, {
-                    inPopup: ev.metaKey || ev.ctrlKey,
-                    anchor: ev.currentTarget,
-                  });
-                }}
-              >
-                {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-              </a>
-            );
-          }
-        }
-        return (
-          <a
-            key={key}
-            href={node.href}
-            rel="noopener noreferrer nofollow"
-            target="_blank"
-            onClick={(ev) => ev.stopPropagation()}
-          >
-            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
-          </a>
-        );
-      }
-      case 'wikilink': {
-        const resolved = handlers.isWikiLinkResolved
-          ? handlers.isWikiLinkResolved(node.target)
-          : true;
-        if (!resolved) {
-          return (
-            <span
-              key={key}
-              className="qe-wikilink-unresolved"
-              data-rs={baseOffset + node.start}
-              data-re={baseOffset + node.end}
-            >
-              {node.alias}
-            </span>
-          );
-        }
-        return (
-          <span
-            key={key}
-            className="qe-wikilink"
-            data-rs={baseOffset + node.start}
-            data-re={baseOffset + node.end}
-            role="link"
-            tabIndex={0}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              handlers.onWikiLinkClick?.(node.target, {
-                inPopup: ev.metaKey || ev.ctrlKey,
-                anchor: ev.currentTarget,
-              });
-            }}
-          >
-            {node.alias}
-          </span>
-        );
-      }
-      case 'footnoteRef':
-        return (
-          <button
-            key={key}
-            type="button"
-            className="qe-footnote-ref"
-            data-rs={baseOffset + node.start}
-            data-re={baseOffset + node.end}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              handlers.onFootnoteJump?.(node.id);
-            }}
-          >
-            [{node.id}]
-          </button>
-        );
-      case 'imageRef':
-        if (isSafeLiveUrl(node.src)) {
-          return (
-            <InlineSmartImage
-              key={key}
-              src={node.src}
-              alt={node.alt}
-              width={node.width}
-              imageDims={handlers.imageDims}
-              deferOffscreen={Boolean(handlers.deferOffscreen)}
-              rs={baseOffset + node.start}
-              re={baseOffset + node.end}
-              onClick={
-                handlers.onInlineImageClick
-                  ? (ev) => {
-                      ev.stopPropagation();
-                      handlers.onInlineImageClick?.(node.src, node.alt);
-                    }
-                  : undefined
-              }
-            />
-          );
-        }
-        return (
-          <span key={key} data-rs={baseOffset + node.start} data-re={baseOffset + node.end}>
-            {node.alt || node.src}
-          </span>
-        );
-    }
-  });
-}
-
-function updateFencedCodeLanguage(raw: string, nextLang: string): string {
-  const cleanLang = nextLang.replace(/[\s`~]/g, '');
-  const nl = raw.indexOf('\n');
-  const firstLine = nl < 0 ? raw : raw.slice(0, nl);
-  const m = /^(\s{0,3}(?:`{3,}|~{3,}))(.*)$/.exec(firstLine);
-  if (!m) return raw;
-  const nextFirst = `${m[1]!}${cleanLang}`;
-  return nl < 0 ? nextFirst : `${nextFirst}${raw.slice(nl)}`;
-}
-
-const CODE_LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '', label: 'text' },
-  { value: 'typescript', label: 'typescript' },
-  { value: 'tsx', label: 'tsx' },
-  { value: 'javascript', label: 'javascript' },
-  { value: 'jsx', label: 'jsx' },
-  { value: 'python', label: 'python' },
-  { value: 'rust', label: 'rust' },
-  { value: 'go', label: 'go' },
-  { value: 'bash', label: 'bash' },
-  { value: 'shell', label: 'shell' },
-  { value: 'json', label: 'json' },
-  { value: 'yaml', label: 'yaml' },
-  { value: 'toml', label: 'toml' },
-  { value: 'sql', label: 'sql' },
-  { value: 'html', label: 'html' },
-  { value: 'css', label: 'css' },
-  { value: 'markdown', label: 'markdown' },
-  { value: 'swift', label: 'swift' },
-  { value: 'c', label: 'c' },
-  { value: 'cpp', label: 'cpp' },
-  { value: 'java', label: 'java' },
-  { value: 'kotlin', label: 'kotlin' },
-  { value: 'dockerfile', label: 'dockerfile' },
-  { value: 'nginx', label: 'nginx' },
-  { value: 'graphql', label: 'graphql' },
-  { value: 'xml', label: 'xml' },
-  { value: 'diff', label: 'diff' },
-];
-
-function CodeLanguageSelect({
-  value,
-  colorScheme = 'dark',
-  onChange,
-}: {
-  value: string;
-  colorScheme?: 'light' | 'dark';
-  onChange: (nextLang: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const normalized = value.trim();
-
-  const options = useMemo(() => {
-    if (!normalized || CODE_LANGUAGE_OPTIONS.some((o) => o.value === normalized)) {
-      return CODE_LANGUAGE_OPTIONS;
-    }
-    return [{ value: normalized, label: normalized }, ...CODE_LANGUAGE_OPTIONS];
-  }, [normalized]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (ev: PointerEvent) => {
-      const target = ev.target as Node | null;
-      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setOpen(false);
-      }
-    };
-    const onScrollOrResize = () => setOpen(false);
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('scroll', onScrollOrResize, true);
-    window.addEventListener('resize', onScrollOrResize);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('scroll', onScrollOrResize, true);
-      window.removeEventListener('resize', onScrollOrResize);
-    };
-  }, [open]);
-
-  const toggleMenu = (ev: React.MouseEvent<HTMLButtonElement>) => {
-    ev.stopPropagation();
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    const r = ev.currentTarget.getBoundingClientRect();
-    const menuW = 160;
-    const menuH = 280;
-    const top = r.bottom + 4 + menuH > window.innerHeight && r.top > menuH + 8
-      ? Math.max(8, r.top - menuH - 4)
-      : r.bottom + 4;
-    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.left));
-    setPos({ top, left });
-    setOpen(true);
-  };
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        className="qe-code-lang-btn"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label="代码语言"
-        data-md-code-lang-btn=""
-        onMouseDown={(ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-        }}
-        onClick={toggleMenu}
-      >
-        <span>{normalized || 'text'}</span>
-        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 4.5 6 7.5 9 4.5" />
-        </svg>
-      </button>
-      {open && pos && typeof document !== 'undefined' && createPortal(
-        <div
-          ref={menuRef}
-          className="qe-root qe-code-lang-menu"
-          data-color-scheme={colorScheme}
-          data-md-code-lang-menu=""
-          role="listbox"
-          aria-label="选择代码语言"
-          style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
-          onMouseDown={(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-          }}
-        >
-          {options.map((opt) => {
-            const active = (normalized || '') === opt.value;
-            return (
-              <button
-                key={opt.value || '__text__'}
-                type="button"
-                role="option"
-                aria-selected={active}
-                data-md-code-lang-option={opt.value || 'text'}
-                className={`qe-code-lang-option${active ? ' is-active' : ''}`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  setOpen(false);
-                  onChange(opt.value);
-                }}
-              >
-                <span>{opt.label}</span>
-                {active && (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m3 8.5 3.2 3.2L13 4.8" />
-                  </svg>
-                )}
-              </button>
-            );
-          })}
-        </div>,
-        document.body,
-      )}
-    </>
-  );
-}
-
-function CodeBlockView({
-  raw,
-  labels,
-  onClick,
-  onDelete,
-}: {
-  raw: string;
-  labels: EditorLabels;
-  onClick: (ev: React.MouseEvent<HTMLElement>) => void;
-  onDelete?: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const fence = inspectActiveCodeFenceBounds(raw);
-  const lang = fence?.lang ?? '';
-
-  const lineEntries: Array<{ text: string; rawStart: number }> = [];
-  if (fence) {
-    const bodyRaw = raw.slice(fence.bodyStart, fence.bodyEnd);
-    let cursor = fence.bodyStart;
-    for (const l of bodyRaw.split('\n')) {
-      lineEntries.push({ text: l, rawStart: cursor });
-      cursor += l.length + 1;
-    }
-  } else {
-    let cursor = 0;
-    for (const l of raw.split('\n')) {
-      const m = /^(?: {4}|\t)/.exec(l);
-      const stripLen = m ? m[0].length : 0;
-      lineEntries.push({ text: l.slice(stripLen), rawStart: cursor + stripLen });
-      cursor += l.length + 1;
-    }
-  }
-  const codeText = lineEntries.map((e) => e.text).join('\n');
-
-  const handleCopy = (ev: React.MouseEvent) => {
-    ev.stopPropagation();
-    void navigator.clipboard?.writeText(codeText);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
-
-  return (
-    <div className="qe-code-wrap" onClick={onClick}>
-      <div className="qe-code-header">
-        <span>{lang || 'text'}</span>
-        <div className="qe-code-actions">
-          <button type="button" className="qe-code-copy" onClick={handleCopy}>
-            {copied ? labels.copiedCode : labels.copyCode}
-          </button>
-          {onDelete && (
-            <button
-              type="button"
-              className="qe-code-copy qe-block-delete-btn"
-              aria-label="删除代码块"
-              title="删除代码块"
-              data-md-code-delete=""
-              onMouseDown={(ev) => ev.preventDefault()}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onDelete();
-              }}
-            >
-              删除
-            </button>
-          )}
-        </div>
-      </div>
-      <pre className="qe-code-pre">
-        <code>
-          {lineEntries.map((entry, li) => {
-            let tokCursor = entry.rawStart;
-            const toks = tokenizeCodeLine(entry.text, lang);
-            return (
-              <div key={li}>
-                {toks.map((tok, ti) => {
-                  const rs = tokCursor;
-                  const re = rs + tok.text.length;
-                  tokCursor = re;
-                  return tok.kind === 'plain' ? (
-                    <span key={ti} data-rs={rs} data-re={re}>
-                      {tok.text}
-                    </span>
-                  ) : (
-                    <span key={ti} className={`qe-tok-${tok.kind}`} data-rs={rs} data-re={re}>
-                      {tok.text}
-                    </span>
-                  );
-                })}
-                {entry.text.length === 0 ? (
-                  <span data-rs={entry.rawStart} data-re={entry.rawStart}>
-                    {'\u00A0'}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })}
-        </code>
-      </pre>
-    </div>
-  );
-}
-
-const INLINE_NODE_TO_CMD: Partial<Record<LiveInlineNode['type'], InlineFormatCommand>> = {
-  strong: 'bold',
-  em: 'italic',
-  u: 'underline',
-  del: 'strike',
-  mark: 'highlight',
-};
-
-const INLINE_CMD_MARKER: Record<InlineFormatCommand, string> = {
-  bold: '**',
-  italic: '*',
-  underline: '~',
-  strike: '~~',
-  highlight: '==',
-};
 
 export function MarkdownEditor({
   value,
@@ -1211,6 +335,11 @@ export function MarkdownEditor({
   const [virtualEmptyIndex, setVirtualEmptyIndex] = useState<number | null>(null);
   const [virtualEmptySlot, setVirtualEmptySlot] = useState<number | null>(null);
   const [virtualEmptyJoin, setVirtualEmptyJoin] = useState<'\n' | '\n\n'>('\n\n');
+  const [pendingSoftNlIndex, setPendingSoftNlIndex] = useState<number | null>(null);
+  const pendingSoftNlRef = useRef<number | null>(null);
+  const [fenceDraft, setFenceDraft] = useState<{ index: number; raw: string; isVirtual: boolean } | null>(null);
+  const fenceDraftRef = useRef<{ index: number; raw: string; isVirtual: boolean } | null>(null);
+  const blockIdTableRef = useRef(createBlockIdTable());
   const virtualEmptyPersistRef = useRef(false);
   const virtualEmptyStateRef = useRef<{
     index: number | null;
@@ -1224,6 +353,16 @@ export function MarkdownEditor({
       join: virtualEmptyJoin,
     };
   }, [virtualEmptyIndex, virtualEmptyJoin, virtualEmptySlot]);
+  useIsomorphicLayoutEffect(() => {
+    pendingSoftNlRef.current = pendingSoftNlIndex;
+  }, [pendingSoftNlIndex]);
+  useIsomorphicLayoutEffect(() => {
+    fenceDraftRef.current = fenceDraft;
+  }, [fenceDraft]);
+  const stableBlockIds = useMemo(
+    () => assignStableBlockIds(blockIdTableRef.current, doc.blocks),
+    [doc.blocks],
+  );
   const [activeSel, setActiveSel] = useState<{
     start: number;
     end: number;
@@ -1418,9 +557,70 @@ export function MarkdownEditor({
         }
       }
       latestValueRef.current = nextValue;
-      onChange(nextValue);
+      const splice = computeUtf16Splice(prevValue, nextValue);
+      onChange(nextValue, splice ? { splice, reason: kind } : undefined);
     },
     [onChange, readOnly],
+  );
+
+  // Unified exit rule for an unused trailing paragraph soft-break (`\n`):
+  // Leaving via ArrowUp, Escape, blur, or mouse click always strips it identically.
+  const clearPendingSoftNl = useCallback(() => {
+    const pIdx = pendingSoftNlRef.current;
+    if (pIdx === null) return;
+    pendingSoftNlRef.current = null;
+    setPendingSoftNlIndex(null);
+    const curDoc = parseMarkdownDocument(latestValueRef.current);
+    if (curDoc.blocks.length > 0 && pIdx === curDoc.blocks.length - 1 && curDoc.tail === '\n') {
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: curDoc.blocks, tail: '' }),
+        'boundary',
+        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        { activeIndex: pIdx, selStart: curDoc.blocks[pIdx]!.raw.length, selEnd: curDoc.blocks[pIdx]!.raw.length, virtualEmptyIndex: null },
+      );
+    }
+  }, [emitLocalChange]);
+
+  // If the user leaves an unclosed single-line fence draft (` ```ts ` or `$$`), seal it cleanly
+  // so it never swallows subsequent blocks or vanishes silently.
+  const flushFenceDraft = useCallback(
+    (skipSeal = false) => {
+      const draft = fenceDraftRef.current;
+      if (!draft) return;
+      fenceDraftRef.current = null;
+      setFenceDraft(null);
+      if (skipSeal || readOnly || !draft.raw) return;
+      const sealed = sealFenceBlockRaw(draft.raw);
+      const curDoc = parseMarkdownDocument(latestValueRef.current);
+      if (draft.isVirtual) {
+        const at = Math.max(0, Math.min(draft.index, curDoc.blocks.length));
+        const newBlock = {
+          ...classifyBlock(sealed),
+          raw: sealed,
+          before: at === 0 ? '' : '\n\n',
+        };
+        const nextBlocks = [
+          ...sealPrecedingFenceInBlocks(curDoc.blocks.slice(0, at), at),
+          newBlock,
+          ...curDoc.blocks.slice(at).map((b, i) =>
+            i === 0 ? { ...b, before: b.before.length >= 2 ? b.before : '\n\n' } : b,
+          ),
+        ];
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+      } else if (curDoc.blocks[draft.index]) {
+        const nextDoc = replaceBlockRaw(curDoc, draft.index, sealed);
+        emitLocalChange(
+          serializeMarkdownDocument(nextDoc),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+      }
+    },
+    [emitLocalChange, readOnly],
   );
 
   const persistPendingVirtualBlank = useCallback(
@@ -1457,6 +657,12 @@ export function MarkdownEditor({
 
   const setActiveIndexAt = useCallback(
     (index: number | null, raw = '') => {
+      if (fenceDraftRef.current && (index === null || index !== fenceDraftRef.current.index || fenceDraftRef.current.isVirtual)) {
+        flushFenceDraft();
+      }
+      if (pendingSoftNlRef.current !== null && pendingSoftNlRef.current !== index) {
+        clearPendingSoftNl();
+      }
       if (virtualEmptyStateRef.current.index !== null) {
         persistPendingVirtualBlank({
           activeIndex: index,
@@ -1473,13 +679,19 @@ export function MarkdownEditor({
       setVirtualEmptyJoin('\n\n');
       setActiveBlock(index === null ? null : { index, raw });
     },
-    [persistPendingVirtualBlank],
+    [clearPendingSoftNl, flushFenceDraft, persistPendingVirtualBlank],
   );
 
   const restoreHistoryFrame = useCallback(
     (frame: DocUndoFrame) => {
+      const prevValue = latestValueRef.current;
       latestValueRef.current = frame.value;
-      onChange(frame.value);
+      const splice = computeUtf16Splice(prevValue, frame.value);
+      onChange(frame.value, splice ? { splice, reason: 'undo' } : { reason: 'undo' });
+      fenceDraftRef.current = null;
+      setFenceDraft(null);
+      pendingSoftNlRef.current = null;
+      setPendingSoftNlIndex(null);
       if (mode === 'source') {
         window.requestAnimationFrame(() => {
           const ta = sourceTextareaRef.current;
@@ -1536,9 +748,110 @@ export function MarkdownEditor({
     return true;
   }, [readOnly, restoreHistoryFrame]);
 
+  const handleFenceInputRule = useCallback(
+    (blockIndex: number, isVirtual: boolean, rule: FenceInputRuleResult) => {
+      fenceDraftRef.current = null;
+      setFenceDraft(null);
+      const curDoc = parseMarkdownDocument(latestValueRef.current);
+      const parts: Array<{ raw: string; isFence: boolean }> = [];
+      if (rule.beforeRaw.length > 0) parts.push({ raw: rule.beforeRaw, isFence: false });
+      parts.push({ raw: rule.fenceRaw, isFence: true });
+      if (rule.afterRaw.length > 0) parts.push({ raw: rule.afterRaw, isFence: false });
+      const fenceLocalIdx = parts.findIndex((p) => p.isFence);
+
+      if (isVirtual) {
+        const clampedAt = Math.max(0, Math.min(blockIndex, curDoc.blocks.length));
+        const isTail = clampedAt === curDoc.blocks.length;
+        const origBefore =
+          clampedAt === 0
+            ? ''
+            : isTail
+              ? curDoc.tail.length >= 2
+                ? curDoc.tail
+                : '\n\n'
+              : curDoc.blocks[clampedAt]!.before.length >= 2
+                ? curDoc.blocks[clampedAt]!.before
+                : '\n\n';
+        const inserted = parts.map((p, i) => ({
+          ...classifyBlock(p.raw),
+          raw: p.raw,
+          before: i === 0 ? origBefore : '\n\n',
+        }));
+        const nextBlocks = [
+          ...sealPrecedingFenceInBlocks(curDoc.blocks.slice(0, clampedAt), clampedAt),
+          ...inserted,
+          ...curDoc.blocks.slice(clampedAt).map((b, i) =>
+            i === 0 ? { ...b, before: b.before.length >= 2 ? b.before : '\n\n' } : b,
+          ),
+        ];
+        const targetIdx = clampedAt + fenceLocalIdx;
+        virtualEmptyPersistRef.current = false;
+        virtualEmptyStateRef.current = { index: null, slot: null, join: '\n\n' };
+        setVirtualEmptyIndex(null);
+        setVirtualEmptySlot(null);
+        setVirtualEmptyJoin('\n\n');
+        setActiveSel({ start: rule.caretInFence, end: rule.caretInFence });
+        setActiveBlock({ index: targetIdx, raw: rule.fenceRaw });
+        setSyncRev((r) => r + 1);
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: isTail ? '' : curDoc.tail }),
+          'boundary',
+          { activeIndex: targetIdx, selStart: rule.caretInFence, selEnd: rule.caretInFence, virtualEmptyIndex: null },
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: blockIndex },
+        );
+        return;
+      }
+
+      const original = curDoc.blocks[blockIndex];
+      const origBefore = original?.before ?? '';
+      const spliced = parts.map((p, i) => ({
+        ...classifyBlock(p.raw),
+        raw: p.raw,
+        before: i === 0 ? origBefore : '\n\n',
+      }));
+      const nextBlocks = [
+        ...curDoc.blocks.slice(0, blockIndex),
+        ...spliced,
+        ...curDoc.blocks.slice(blockIndex + 1).map((b, i) =>
+          i === 0 ? { ...b, before: b.before.length >= 2 ? b.before : '\n\n' } : b,
+        ),
+      ];
+      const targetIdx = blockIndex + fenceLocalIdx;
+      setActiveSel({ start: rule.caretInFence, end: rule.caretInFence });
+      setActiveIndexAt(targetIdx, rule.fenceRaw);
+      setSyncRev((r) => r + 1);
+      emitLocalChange(
+        serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+        'boundary',
+        { activeIndex: targetIdx, selStart: rule.caretInFence, selEnd: rule.caretInFence, virtualEmptyIndex: null },
+        { activeIndex: blockIndex, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
+      );
+    },
+    [activeSel.end, activeSel.start, emitLocalChange, setActiveIndexAt],
+  );
+
   const commitVirtualBlock = useCallback(
     (insertAt: number, nextRaw: string, selStart: number, selEnd: number, undoKind: 'typing' | 'boundary' = 'boundary') => {
-      if (nextRaw.length === 0) return;
+      if (nextRaw.length === 0) {
+        if (fenceDraftRef.current?.isVirtual && fenceDraftRef.current.index === insertAt) {
+          fenceDraftRef.current = null;
+          setFenceDraft(null);
+        }
+        return;
+      }
+      // Hold unclosed single-line opening fence drafts (` ``` `, ` ```ts `, `~~~`, `$$`) locally
+      // so `parseMarkdownDocument` never swallows the rest of the document while typing the language.
+      if (!nextRaw.includes('\n') && isOpeningFenceDraftLine(nextRaw)) {
+        const nextDraft = { index: insertAt, raw: nextRaw, isVirtual: true };
+        fenceDraftRef.current = nextDraft;
+        setFenceDraft(nextDraft);
+        setActiveSel({ start: selStart, end: selEnd });
+        return;
+      }
+      if (fenceDraftRef.current?.isVirtual && fenceDraftRef.current.index === insertAt) {
+        fenceDraftRef.current = null;
+        setFenceDraft(null);
+      }
       const clampedAt = Math.max(0, Math.min(insertAt, doc.blocks.length));
       const isTail = clampedAt === doc.blocks.length;
       const canSoftJoinPrev =
@@ -1677,28 +990,40 @@ export function MarkdownEditor({
     return false;
   };
 
-  const renderVirtualEmptyRow = (insertAt: number, slotIndex?: number | null) => (
+  const renderVirtualEmptyRow = (insertAt: number, slotIndex?: number | null) => {
+    const isThisFenceDraft = Boolean(
+      fenceDraft && fenceDraft.isVirtual && fenceDraft.index === insertAt,
+    );
+    const vRaw = isThisFenceDraft ? fenceDraft!.raw : '';
+    return (
     <div
       key={`b-${insertAt}-${slotIndex ?? 'end'}`}
       className="qe-block-row"
       data-kind="paragraph"
       data-md-virtual-empty=""
+      data-blank-insert-at={insertAt}
       data-blank-slot={slotIndex ?? undefined}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) {
-          ev.currentTarget.querySelector<HTMLElement>('[data-md-block-active-input]')?.focus({ preventScroll: true });
+          const inp = ev.currentTarget.querySelector<HTMLElement>('[data-md-block-active-input]');
+          if (inp) {
+            restoreDomSelectionInElement(inp, vRaw.length, vRaw.length);
+            ensureCaretVisibleInViewport(inp);
+          }
         }
       }}
     >
       <ActiveLiveBlock
-        raw=""
-        initialSelStart={0}
-        initialSelEnd={0}
+        raw={vRaw}
+        initialSelStart={isThisFenceDraft ? activeSel.start : 0}
+        initialSelEnd={isThisFenceDraft ? activeSel.end : 0}
         syncRev={syncRev}
         revealHighlightSyntax={revealHighlightSyntax}
+        isFenceDraft={isThisFenceDraft}
         labels={labels}
         placeholder={doc.blocks.length === 0 ? labels.placeholder : ''}
         onChange={(nextRaw, s, e, undoKind) => commitVirtualBlock(insertAt, nextRaw, s, e, undoKind)}
+        onFenceInputRule={(rule) => handleFenceInputRule(insertAt, true, rule)}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onSplitBlock={(left, right) => {
@@ -2071,6 +1396,7 @@ export function MarkdownEditor({
           }
         }}
         onExit={() => {
+          flushFenceDraft();
           if (insertAt === doc.blocks.length && virtualEmptyJoin === '\n' && doc.tail === '\n') {
             virtualEmptyPersistRef.current = false;
             emitLocalChange(
@@ -2085,7 +1411,8 @@ export function MarkdownEditor({
         onWikiQuery={setWikiQuery}
       />
     </div>
-  );
+    );
+  };
 
   const commitBlock = useCallback(
     (
@@ -2910,15 +2237,7 @@ export function MarkdownEditor({
     [],
   );
 
-  // Structural prefix length to keep outside inline wrapping (`## `, `> `, `- `, `- [ ] `, `1. `).
-  const getBlockContentStart = (block: { kind: string; raw: string }): number => {
-    if (block.kind === 'heading') return /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0;
-    if (block.kind === 'quote') return /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0;
-    if (block.kind === 'list') {
-      return /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(block.raw)?.[0].length ?? 0;
-    }
-    return 0;
-  };
+  // `getBlockContentStart` is imported from `./editor/format-commands.ts`.
 
   const inspectBlockSliceFormats = useCallback(
     (
@@ -3661,9 +2980,11 @@ export function MarkdownEditor({
       const target = ev.target as HTMLElement | null;
       if (!root || !isBlankMarginTarget(root, target, ev.clientX)) return;
       if (isPointInsideDomSelection(ev.clientX, ev.clientY)) return;
-      // Match native outside-selection click clearing since preventDefault suppresses browser collapse.
-      if (ev.detail === 1) {
-        window.getSelection()?.removeAllRanges();
+      // Only clear a NON-collapsed selection; never destroy an active blinking caret inside
+      // the bottom empty line when clicking the empty dark canvas below it!
+      const sel = window.getSelection();
+      if (ev.detail === 1 && sel && !sel.isCollapsed) {
+        sel.removeAllRanges();
       }
       ev.preventDefault();
     };
@@ -3726,8 +3047,8 @@ export function MarkdownEditor({
             Boolean(target?.classList.contains('ed-editor-scroll'));
           if (
             isOutsideCanvas &&
-            (block.kind === 'code' || block.kind === 'math') &&
-            (ev.clientY > rr.bottom + 2 || ev.clientX > rr.right + 4)
+            (ev.clientY > rr.bottom + 2 ||
+              ((block.kind === 'code' || block.kind === 'math') && ev.clientX > rr.right + 4))
           ) {
             return;
           }
@@ -4707,8 +4028,52 @@ export function MarkdownEditor({
     [mode, readOnly, setActiveIndexAt],
   );
 
+  const openLineAboveBlock = useCallback(
+    (blockIndex: number) => {
+      if (readOnly) return;
+      const targetIdx = Math.max(0, Math.min(blockIndex, doc.blocks.length));
+      if (pendingSoftNlRef.current !== null) clearPendingSoftNl();
+      const targetBlock = doc.blocks[targetIdx];
+      const sealedBlocks =
+        targetBlock && (targetBlock.kind === 'code' || targetBlock.kind === 'math')
+          ? sealPrecedingFenceInBlocks(doc.blocks, targetIdx + 1)
+          : doc.blocks;
+      const didSeal =
+        targetBlock !== undefined && sealedBlocks[targetIdx]?.raw !== targetBlock.raw;
+      const baseDoc = didSeal ? { blocks: sealedBlocks, tail: doc.tail } : doc;
+      const existingExtras =
+        targetIdx < baseDoc.blocks.length
+          ? countBlankLinesFor(baseDoc.blocks[targetIdx]!.before, targetIdx)
+          : countExtraBlankLines(baseDoc.tail);
+      const nextSlot = existingExtras > 0 ? 0 : null;
+      virtualEmptyPersistRef.current = false;
+      virtualEmptyStateRef.current = { index: targetIdx, slot: nextSlot, join: '\n\n' };
+      setVirtualEmptyJoin('\n\n');
+      setVirtualEmptyIndex(targetIdx);
+      setVirtualEmptySlot(nextSlot);
+      setActiveSel({ start: 0, end: 0 });
+      setActiveBlock({ index: targetIdx, raw: '' });
+      if (didSeal) {
+        emitLocalChange(
+          serializeMarkdownDocument(baseDoc),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: targetIdx },
+          {
+            activeIndex: blockIndex,
+            selStart: activeSel.start,
+            selEnd: activeSel.end,
+            virtualEmptyIndex: null,
+          },
+        );
+      }
+      setSyncRev((r) => r + 1);
+    },
+    [activeSel.end, activeSel.start, clearPendingSoftNl, doc, emitLocalChange, readOnly],
+  );
+
   const openLineBelowBlock = useCallback(
     (blockIndex: number, updatedRaw?: string) => {
+      if (pendingSoftNlRef.current !== null) clearPendingSoftNl();
       const baseDoc =
         updatedRaw !== undefined ? replaceBlockRaw(doc, blockIndex, updatedRaw) : doc;
       const sealedBlocks = sealPrecedingFenceInBlocks(baseDoc.blocks, blockIndex + 1);
@@ -4741,11 +4106,12 @@ export function MarkdownEditor({
       }
       setSyncRev((r) => r + 1);
     },
-    [activeSel.end, activeSel.start, doc, emitLocalChange],
+    [activeSel.end, activeSel.start, clearPendingSoftNl, doc, emitLocalChange],
   );
 
   const focusBottomCanvas = useCallback(() => {
     if (readOnly || hasActiveTextSelection()) return;
+    if (pendingSoftNlRef.current !== null) clearPendingSoftNl();
     if (doc.blocks.length === 0) {
       setActiveSel({ start: 0, end: 0 });
       setActiveIndexAt(0, '');
@@ -4754,6 +4120,9 @@ export function MarkdownEditor({
     const tailExtras = countExtraBlankLines(doc.tail);
     const targetSlot = tailExtras > 0 ? tailExtras - 1 : null;
     if (virtualEmptyIndex === doc.blocks.length) {
+      if (doc.tail.length < 2) {
+        virtualEmptyPersistRef.current = false;
+      }
       if (targetSlot !== null && virtualEmptySlot !== targetSlot) {
         virtualEmptyPersistRef.current = false;
         virtualEmptyStateRef.current = { index: doc.blocks.length, slot: targetSlot, join: '\n\n' };
@@ -4766,7 +4135,15 @@ export function MarkdownEditor({
       const el = editorRef.current?.querySelector<HTMLElement>(
         '[data-md-virtual-empty] [data-md-block-active-input]',
       );
-      el?.focus({ preventScroll: true });
+      if (el) {
+        // Explicitly restore the DOM caret onto the last line's text/ZWSP leaf so
+        // clicking bottom blank canvas can never leave `window.getSelection().rangeCount === 0`.
+        const draft = fenceDraftRef.current;
+        const restorePos =
+          draft && draft.isVirtual && draft.index === doc.blocks.length ? draft.raw.length : 0;
+        restoreDomSelectionInElement(el, restorePos, restorePos);
+        ensureCaretVisibleInViewport(el);
+      }
       return;
     }
     if (virtualEmptyStateRef.current.index !== null) {
@@ -4784,11 +4161,13 @@ export function MarkdownEditor({
     setVirtualEmptyJoin('\n\n');
     setActiveSel({ start: 0, end: 0 });
     setActiveBlock({ index: doc.blocks.length, raw: '' });
-    if (targetSlot !== null) setSyncRev((r) => r + 1);
-  }, [doc.blocks.length, doc.tail, persistPendingVirtualBlank, readOnly, setActiveIndexAt, virtualEmptyIndex, virtualEmptySlot]);
+    setSyncRev((r) => r + 1);
+  }, [clearPendingSoftNl, doc.blocks.length, doc.tail, persistPendingVirtualBlank, readOnly, setActiveIndexAt, virtualEmptyIndex, virtualEmptySlot]);
 
-  // Bear-style margin click handler: clicking anywhere in the left/right blank canvas locks the caret
-  // to the start or end of the visually aligned line instead of jumping to the end of the document.
+  // Bear-style margin + GapCursor click handler:
+  // - Above block 0 (even when block 0 is code/math/table/image/hr/whiteboard) -> unpersisted top GapCursor.
+  // - Inter-block gaps & code/math outer flanks -> unpersisted GapCursor between blocks.
+  // - Bottom blank canvas -> focuses & explicitly restores caret on the last empty line.
   const focusAtClientPoint = useCallback(
     (clientX: number, clientY: number) => {
       if (readOnly || mode !== 'live' || hasActiveTextSelection()) return;
@@ -4797,69 +4176,58 @@ export function MarkdownEditor({
         focusBottomCanvas();
         return;
       }
-      const rows = Array.from(
-        root.querySelectorAll<HTMLElement>(
-          '[data-block-index], [data-active-block-index], [data-md-blank-line], [data-md-virtual-empty]',
-        ),
-      );
-      if (rows.length === 0) {
+
+      const hit = resolveGapOrBlockAtClientPoint(root, doc.blocks, clientX, clientY);
+      if (!hit || hit.kind === 'bottom') {
         focusBottomCanvas();
         return;
       }
-
-      let bestRow: HTMLElement | null = null;
-      let bestDist = Infinity;
-      let maxBottom = -Infinity;
-      for (const row of rows) {
-        const rr = row.getBoundingClientRect();
-        if (rr.width === 0 && rr.height === 0) continue;
-        if (rr.bottom > maxBottom) maxBottom = rr.bottom;
-        const dist =
-          clientY >= rr.top && clientY <= rr.bottom
-            ? 0
-            : Math.min(Math.abs(clientY - rr.top), Math.abs(clientY - rr.bottom));
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestRow = row;
+      if (hit.kind === 'gap') {
+        if (pendingSoftNlRef.current !== null) clearPendingSoftNl();
+        if (virtualEmptyStateRef.current.index !== null && virtualEmptyStateRef.current.index !== hit.insertAt) {
+          persistPendingVirtualBlank({
+            activeIndex: null,
+            selStart: 0,
+            selEnd: 0,
+            virtualEmptyIndex: hit.insertAt,
+          });
         }
-      }
-      if (!bestRow || (Number.isFinite(maxBottom) && clientY > maxBottom + 2)) {
-        focusBottomCanvas();
-        return;
-      }
-
-      if (bestRow.hasAttribute('data-md-virtual-empty')) {
-        bestRow.querySelector<HTMLElement>('[data-md-block-active-input]')?.focus({ preventScroll: true });
-        return;
-      }
-      if (bestRow.hasAttribute('data-md-blank-line')) {
-        const insertAt = Number(bestRow.getAttribute('data-blank-insert-at'));
-        const slotIndex = Number(bestRow.getAttribute('data-blank-slot'));
-        if (Number.isInteger(insertAt) && Number.isInteger(slotIndex)) {
-          if (virtualEmptyStateRef.current.index !== null) {
-            persistPendingVirtualBlank({
-              activeIndex: null,
-              selStart: 0,
-              selEnd: 0,
-              virtualEmptyIndex: insertAt,
-            });
+        if (virtualEmptyIndex === hit.insertAt && virtualEmptySlot === hit.slot) {
+          const inp = root.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+          if (inp) {
+            const draft = fenceDraftRef.current;
+            const restorePos =
+              draft && draft.isVirtual && draft.index === hit.insertAt ? draft.raw.length : 0;
+            restoreDomSelectionInElement(inp, restorePos, restorePos);
+            ensureCaretVisibleInViewport(inp);
           }
-          virtualEmptyPersistRef.current = false;
-          virtualEmptyStateRef.current = { index: insertAt, slot: slotIndex, join: '\n\n' };
-          setVirtualEmptyJoin('\n\n');
-          setVirtualEmptyIndex(insertAt);
-          setVirtualEmptySlot(slotIndex);
-          setActiveSel({ start: 0, end: 0 });
-          setActiveBlock({ index: insertAt, raw: '' });
-          setSyncRev((r) => r + 1);
+          return;
+        }
+        virtualEmptyPersistRef.current = false;
+        virtualEmptyStateRef.current = { index: hit.insertAt, slot: hit.slot, join: '\n\n' };
+        setVirtualEmptyJoin('\n\n');
+        setVirtualEmptyIndex(hit.insertAt);
+        setVirtualEmptySlot(hit.slot);
+        setActiveSel({ start: 0, end: 0 });
+        setActiveBlock({ index: hit.insertAt, raw: '' });
+        setSyncRev((r) => r + 1);
+        return;
+      }
+
+      if (hit.row.hasAttribute('data-md-virtual-empty')) {
+        const inp = hit.row.querySelector<HTMLElement>('[data-md-block-active-input]');
+        if (inp) {
+          const draft = fenceDraftRef.current;
+          const restorePos =
+            draft && draft.isVirtual && draft.index === virtualEmptyIndex ? draft.raw.length : 0;
+          restoreDomSelectionInElement(inp, restorePos, restorePos);
+          ensureCaretVisibleInViewport(inp);
         }
         return;
       }
 
-      const idxAttr =
-        bestRow.getAttribute('data-block-index') ?? bestRow.getAttribute('data-active-block-index');
-      const idx = idxAttr !== null ? Number(idxAttr) : -1;
-      const targetBlock = Number.isInteger(idx) ? doc.blocks[idx] : undefined;
+      const idx = hit.index;
+      const targetBlock = doc.blocks[idx];
       if (!targetBlock) {
         focusBottomCanvas();
         return;
@@ -4867,8 +4235,8 @@ export function MarkdownEditor({
       if (targetBlock.kind === 'table' || (targetBlock.kind === 'code' && isWhiteboardCodeBlock(targetBlock.raw))) return;
       if (
         targetBlock.kind === 'image' ||
-        bestRow.getAttribute('data-kind') === 'image-row' ||
-        bestRow.getAttribute('data-kind') === 'attachment'
+        hit.row.getAttribute('data-kind') === 'image-row' ||
+        hit.row.getAttribute('data-kind') === 'attachment'
       ) {
         return;
       }
@@ -4876,22 +4244,15 @@ export function MarkdownEditor({
         return;
       }
       if (targetBlock.kind === 'hr' || targetBlock.kind === 'comment') {
-        const rr = bestRow.getBoundingClientRect();
+        const rr = hit.row.getBoundingClientRect();
         const off = clientX <= rr.left ? 0 : targetBlock.raw.length;
         setActiveSel({ start: off, end: off });
         setActiveIndexAt(idx, targetBlock.raw);
         return;
       }
-      if (targetBlock.kind === 'code' || targetBlock.kind === 'math') {
-        const rr = bestRow.getBoundingClientRect();
-        if (rr.width > 0 && (clientX > rr.right + 4 || clientY > rr.bottom + 2)) {
-          openLineBelowBlock(idx);
-          return;
-        }
-      }
 
       const { offset, affinity } = resolveBlockOffsetAtClientPoint(
-        bestRow,
+        hit.row,
         targetBlock,
         idx,
         clientX,
@@ -4904,7 +4265,20 @@ export function MarkdownEditor({
         setActiveIndexAt(idx, targetBlock.raw);
       }
     },
-    [activeIndex, doc.blocks, focusBottomCanvas, mode, openLineBelowBlock, persistPendingVirtualBlank, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
+    [
+      activeIndex,
+      clearPendingSoftNl,
+      doc.blocks,
+      focusBottomCanvas,
+      mode,
+      persistPendingVirtualBlank,
+      readOnly,
+      resolveBlockOffsetAtClientPoint,
+      revealHighlightSyntax,
+      setActiveIndexAt,
+      virtualEmptyIndex,
+      virtualEmptySlot,
+    ],
   );
 
   useEffect(() => {
@@ -5551,9 +4925,9 @@ export function MarkdownEditor({
       onBlur={(ev) => {
         const rel = ev.relatedTarget as HTMLElement | null;
         if (!ev.currentTarget.contains(rel)) {
-          // Persist pending blank lines only when focus moves to another real DOM target,
-          // so OS Emoji Picker (relatedTarget === null) never collapses the line under the caret.
           if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette], [data-md-code-lang-menu]')) {
+            flushFenceDraft();
+            clearPendingSoftNl();
             persistPendingVirtualBlank();
           }
           onFlush?.();
@@ -5648,24 +5022,40 @@ export function MarkdownEditor({
         >
           {activeIndex === 0 && !readOnly ? (
             <ActiveLiveBlock
-              raw=""
-              initialSelStart={0}
-              initialSelEnd={0}
+              raw={fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === 0 ? fenceDraft.raw : ''}
+              initialSelStart={fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === 0 ? activeSel.start : 0}
+              initialSelEnd={fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === 0 ? activeSel.end : 0}
               syncRev={syncRev}
               revealHighlightSyntax={revealHighlightSyntax}
+              isFenceDraft={Boolean(fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === 0)}
               labels={labels}
               placeholder={effectivePlaceholder}
-              onChange={(nextRaw, s, e, undoKind) =>
+              onChange={(nextRaw, s, e, undoKind) => {
+                if (!nextRaw.includes('\n') && isOpeningFenceDraftLine(nextRaw)) {
+                  const nextDraft = { index: 0, raw: nextRaw, isVirtual: false };
+                  fenceDraftRef.current = nextDraft;
+                  setFenceDraft(nextDraft);
+                  setActiveSel({ start: s, end: e });
+                  return;
+                }
+                if (fenceDraftRef.current) {
+                  fenceDraftRef.current = null;
+                  setFenceDraft(null);
+                }
                 emitLocalChange(
                   nextRaw,
                   undoKind ?? 'typing',
                   { activeIndex: 0, selStart: s, selEnd: e, virtualEmptyIndex: null },
                   { activeIndex: 0, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-                )
-              }
+                );
+              }}
+              onFenceInputRule={(rule) => handleFenceInputRule(0, false, rule)}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              onExit={() => setActiveIndexAt(null)}
+              onExit={() => {
+                flushFenceDraft();
+                setActiveIndexAt(null);
+              }}
             />
           ) : (
             <div className="qe-block-rendered qe-syntax">{effectivePlaceholder}</div>
@@ -5808,10 +5198,7 @@ export function MarkdownEditor({
           imgOccurrences.set(parsedKey, standaloneImgOcc + 1);
           renderKey = `img-${parsedKey}-${standaloneImgOcc}`;
         } else {
-          renderKey =
-            virtualEmptyIndex !== null && index >= virtualEmptyIndex
-              ? `b-${index + 1}`
-              : `b-${index}`;
+          renderKey = stableBlockIds[index] ?? `b-${index}`;
         }
         const isActive = activeIndex === index && !readOnly;
         const canFold = block.kind === 'heading' && foldRangeByHeading.has(index);
@@ -5859,6 +5246,8 @@ export function MarkdownEditor({
                 labels={labels}
                 onTagClick={onTagClick}
                 onWikiLinkClick={onWikiLinkClick}
+                onExitBelow={() => openLineBelowBlock(index)}
+                onExitAbove={() => openLineAboveBlock(index)}
                 onChange={(nextRaw) => commitBlock(index, nextRaw)}
               />
             </div>,
@@ -6079,14 +5468,25 @@ export function MarkdownEditor({
           ) : null;
 
         if (isActive) {
+          const isThisFenceDraft = Boolean(
+            fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === index,
+          );
+          const hasPendingSoftNl =
+            pendingSoftNlIndex === index && block.kind === 'paragraph' && !isThisFenceDraft;
+          const activeRaw = isThisFenceDraft
+            ? fenceDraft!.raw
+            : hasPendingSoftNl
+              ? `${block.raw}\n`
+              : block.raw;
           const activeEl = (
             <ActiveLiveBlock
-              raw={block.raw}
+              raw={activeRaw}
               initialSelStart={activeSel.start}
               initialSelEnd={activeSel.end}
               syncRev={syncRev}
               initialCaretAffinity={activeSel.affinity}
               revealHighlightSyntax={revealHighlightSyntax}
+              isFenceDraft={isThisFenceDraft}
               labels={labels}
               placeholder={
                 block.kind === 'math'
@@ -6095,8 +5495,91 @@ export function MarkdownEditor({
                     ? '输入代码…'
                     : undefined
               }
+              onFenceInputRule={(rule) => handleFenceInputRule(index, false, rule)}
+              onSplitWithEmptyGap={(beforeRaw, afterRaw) => {
+                if (pendingSoftNlRef.current !== null) {
+                  pendingSoftNlRef.current = null;
+                  setPendingSoftNlIndex(null);
+                }
+                const nextDoc = splitBlock(doc, index, beforeRaw, afterRaw);
+                virtualEmptyPersistRef.current = false;
+                virtualEmptyStateRef.current = { index: index + 1, slot: null, join: '\n\n' };
+                setVirtualEmptyJoin('\n\n');
+                setVirtualEmptyIndex(index + 1);
+                setVirtualEmptySlot(null);
+                setActiveSel({ start: 0, end: 0 });
+                setActiveBlock({ index: index + 1, raw: '' });
+                setSyncRev((r) => r + 1);
+                emitLocalChange(
+                  serializeMarkdownDocument(nextDoc),
+                  'boundary',
+                  { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: index + 1 },
+                  { activeIndex: index, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
+                );
+              }}
               onChange={(nextRaw, s, e, undoKind) => {
                 const prevSel = { start: activeSel.start, end: activeSel.end };
+                if (
+                  block.kind === 'paragraph' &&
+                  !nextRaw.includes('\n') &&
+                  isOpeningFenceDraftLine(nextRaw)
+                ) {
+                  const nextDraft = { index, raw: nextRaw, isVirtual: false };
+                  fenceDraftRef.current = nextDraft;
+                  setFenceDraft(nextDraft);
+                  setActiveSel({ start: s, end: e });
+                  return;
+                }
+                if (fenceDraftRef.current && !fenceDraftRef.current.isVirtual && fenceDraftRef.current.index === index) {
+                  fenceDraftRef.current = null;
+                  setFenceDraft(null);
+                }
+                if (pendingSoftNlRef.current === index) {
+                  const stillPendingTrailingNl = nextRaw === `${block.raw}\n`;
+                  const editedAbovePendingNl =
+                    nextRaw.length > 1 &&
+                    nextRaw.endsWith('\n') &&
+                    !nextRaw.endsWith('\n\n') &&
+                    e <= nextRaw.length - 1;
+                  if (editedAbovePendingNl && !stillPendingTrailingNl) {
+                    // User edited line(s) above an unused trailing soft `\n`: keep pendingSoftNl active
+                    // and strip the trailing `\n` before storing so Escape/blur never leaks `\n\n\n`.
+                    const cleanRaw = nextRaw.slice(0, -1);
+                    const nextDocClean = replaceBlockRaw(
+                      index === doc.blocks.length - 1 && doc.tail === '\n'
+                        ? { blocks: doc.blocks, tail: '\n' }
+                        : doc,
+                      index,
+                      cleanRaw,
+                    );
+                    setActiveSel({ start: s, end: e });
+                    setActiveBlock({ index, raw: cleanRaw });
+                    emitLocalChange(
+                      serializeMarkdownDocument(nextDocClean),
+                      undoKind ?? 'typing',
+                      { activeIndex: index, selStart: s, selEnd: e, virtualEmptyIndex: null },
+                      { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                    );
+                    return;
+                  }
+                  if (!stillPendingTrailingNl) {
+                    pendingSoftNlRef.current = null;
+                    setPendingSoftNlIndex(null);
+                    // Clear EOF soft tail `\n` before splicing new content so we don't double it.
+                    if (index === doc.blocks.length - 1 && doc.tail === '\n' && nextRaw.length > 0) {
+                      const nextDocClean = replaceBlockRaw({ blocks: doc.blocks, tail: '' }, index, nextRaw);
+                      setActiveSel({ start: s, end: e });
+                      setActiveIndexAt(index, nextRaw);
+                      emitLocalChange(
+                        serializeMarkdownDocument(nextDocClean),
+                        undoKind ?? 'typing',
+                        { activeIndex: index, selStart: s, selEnd: e, virtualEmptyIndex: null },
+                        { activeIndex: index, selStart: prevSel.start, selEnd: prevSel.end, virtualEmptyIndex: null },
+                      );
+                      return;
+                    }
+                  }
+                }
                 if (nextRaw.length === 0) {
                   const remaining = removeBlock(doc, index).blocks;
                   const nextMarkdown = serializeMarkdownDocument({
@@ -6126,7 +5609,11 @@ export function MarkdownEditor({
                   );
                   return;
                 }
-                const parsedNext = parseMarkdownDocument(nextRaw);
+                // Never split a fenced code block while editing inside it (e.g., pasting ` ``` ` samples)!
+                const parsedNext =
+                  block.kind === 'code' || block.kind === 'math'
+                    ? { blocks: [doc.blocks[index]!], tail: '' }
+                    : parseMarkdownDocument(nextRaw);
                 if (parsedNext.blocks.length > 1) {
                   // Never leave split lines behind to duplicate on subsequent IME commits / edits.
                   const spliced = parsedNext.blocks.map((b, i) =>
@@ -6223,9 +5710,51 @@ export function MarkdownEditor({
                     const isTailBlock = nextIdx === doc.blocks.length;
                     const sep = isTailBlock ? doc.tail : doc.blocks[nextIdx]!.before;
                     const existingExtras = sep.length >= 2 ? countExtraBlankLines(sep) : 0;
-                    // Between two blocks that already have blank lines above `nextIdx`, pressing Enter
-                    // at the end of `block` inserts a new blank line directly beneath `block` so every
-                    // Enter press monotonically adds +1 visible blank line instead of jumping silently.
+
+                    // 2nd Enter on a paragraph-end soft-break line (`\n`) upgrades to a true paragraph break (`\n\n`)!
+                    if (left.endsWith('\n')) {
+                      const cleanLeft = left.slice(0, -1);
+                      pendingSoftNlRef.current = null;
+                      setPendingSoftNlIndex(null);
+                      const updated = cleanLeft !== block.raw ? replaceBlockRaw(doc, index, cleanLeft) : doc;
+                      if (isTailBlock) {
+                        virtualEmptyPersistRef.current = false;
+                        virtualEmptyStateRef.current = { index: nextIdx, slot: null, join: '\n\n' };
+                        setVirtualEmptyJoin('\n\n');
+                        setVirtualEmptyIndex(nextIdx);
+                        setVirtualEmptySlot(null);
+                        setActiveSel({ start: 0, end: 0 });
+                        setActiveBlock({ index: nextIdx, raw: '' });
+                        emitLocalChange(
+                          serializeMarkdownDocument({ blocks: updated.blocks, tail: '\n\n' }),
+                          'boundary',
+                          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                          { activeIndex: index, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
+                        );
+                        return;
+                      }
+                      const nextBefore = `\n\n${'\n'.repeat(existingExtras + 1)}`;
+                      const nextBlocks = updated.blocks.map((b, i) =>
+                        i === nextIdx ? { ...b, before: nextBefore } : b,
+                      );
+                      virtualEmptyPersistRef.current = false;
+                      virtualEmptyStateRef.current = { index: nextIdx, slot: 0, join: '\n\n' };
+                      setActiveSel({ start: 0, end: 0 });
+                      setVirtualEmptyIndex(nextIdx);
+                      setVirtualEmptySlot(0);
+                      setVirtualEmptyJoin('\n\n');
+                      setActiveBlock({ index: nextIdx, raw: '' });
+                      setSyncRev((r) => r + 1);
+                      emitLocalChange(
+                        serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                        'boundary',
+                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+                        { activeIndex: index, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
+                      );
+                      return;
+                    }
+
+                    // Between two blocks that already have extra blank lines above `nextIdx`, add +1 visible blank line monotonically.
                     if (!isTailBlock && existingExtras > 0) {
                       const nextBefore = `\n\n${'\n'.repeat(existingExtras + 1)}`;
                       const updated = left !== block.raw ? replaceBlockRaw(doc, index, left) : doc;
@@ -6253,50 +5782,33 @@ export function MarkdownEditor({
                       );
                       return;
                     }
-                    const useSoftJoin = sep.length === 0 || (sep.length >= 2 && existingExtras === 0);
-                    const nextSlot = existingExtras > 0 ? 0 : null;
-                    const nextJoin = useSoftJoin ? '\n' : '\n\n';
-                    virtualEmptyPersistRef.current = existingExtras === 0;
-                    virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: nextJoin };
-                    setActiveSel({ start: 0, end: 0 });
-                    setVirtualEmptyIndex(nextIdx);
-                    setVirtualEmptySlot(nextSlot);
-                    setVirtualEmptyJoin(nextJoin);
-                    setActiveBlock({ index: nextIdx, raw: '' });
+
+                    // EOF with existing trailing blank lines (`\n\n\n`): focus that existing trailing blank slot without doubling.
+                    if (isTailBlock && sep.length >= 2) {
+                      virtualEmptyPersistRef.current = false;
+                      virtualEmptyStateRef.current = { index: nextIdx, slot: existingExtras > 0 ? 0 : null, join: '\n\n' };
+                      setActiveSel({ start: 0, end: 0 });
+                      setVirtualEmptyIndex(nextIdx);
+                      setVirtualEmptySlot(existingExtras > 0 ? 0 : null);
+                      setVirtualEmptyJoin('\n\n');
+                      setActiveBlock({ index: nextIdx, raw: '' });
+                      return;
+                    }
+
+                    // 1st Enter at paragraph end: insert `\n` IN-PLACE inside the SAME `ActiveLiveBlock`
+                    // instance (zero unmount/remount, IME Composition session & caret stay 100% intact!).
+                    const nextCaret = left.length + 1;
+                    pendingSoftNlRef.current = index;
+                    setPendingSoftNlIndex(index);
+                    setActiveSel({ start: nextCaret, end: nextCaret });
+                    setSyncRev((r) => r + 1);
                     if (isTailBlock && sep.length < 2) {
                       const updated = left !== block.raw ? replaceBlockRaw(doc, index, left) : doc;
                       emitLocalChange(
                         serializeMarkdownDocument({ blocks: updated.blocks, tail: '\n' }),
                         'boundary',
-                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
-                        {
-                          activeIndex: index,
-                          selStart: activeSel.start,
-                          selEnd: activeSel.end,
-                          virtualEmptyIndex: null,
-                        },
-                      );
-                    } else if (left !== block.raw || (!isTailBlock && sep.length < 2)) {
-                      const safeSep = sep.length >= 2 ? sep : '\n\n';
-                      const updated = replaceBlockRaw(doc, index, left);
-                      const nextBlocks = isTailBlock
-                        ? updated.blocks
-                        : updated.blocks.map((b, i) =>
-                            i === nextIdx ? { ...b, before: safeSep } : b,
-                          );
-                      emitLocalChange(
-                        serializeMarkdownDocument({
-                          blocks: nextBlocks,
-                          tail: isTailBlock ? safeSep : doc.tail,
-                        }),
-                        'boundary',
-                        { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
-                        {
-                          activeIndex: index,
-                          selStart: activeSel.start,
-                          selEnd: activeSel.end,
-                          virtualEmptyIndex: null,
-                        },
+                        { activeIndex: index, selStart: nextCaret, selEnd: nextCaret, virtualEmptyIndex: null },
+                        { activeIndex: index, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
                       );
                     }
                     return;
@@ -6526,6 +6038,10 @@ export function MarkdownEditor({
                   const nextIdx = index + 1;
                   const sep = nextIdx < doc.blocks.length ? doc.blocks[nextIdx]!.before : doc.tail;
                   if (countExtraBlankLines(sep) > 0) {
+                    if (block.kind === 'code' || block.kind === 'math') {
+                      openLineBelowBlock(index);
+                      return;
+                    }
                     virtualEmptyPersistRef.current = false;
                     virtualEmptyStateRef.current = { index: nextIdx, slot: 0, join: '\n\n' };
                     setVirtualEmptyJoin('\n\n');
@@ -6572,16 +6088,32 @@ export function MarkdownEditor({
                   setActiveSel({ start: destPos, end: destPos, affinity: destAffinity });
                   setActiveIndexAt(target, destRaw);
                 } else if (
+                  dir === -1 &&
+                  target < 0 &&
+                  (block.kind === 'code' || block.kind === 'math' || isWidgetBlockAt(0))
+                ) {
+                  openLineAboveBlock(0);
+                } else if (
                   dir === 1 &&
                   target >= doc.blocks.length &&
                   (block.kind === 'code' || block.kind === 'math')
                 ) {
+                  const sealedBlocks = sealPrecedingFenceInBlocks(doc.blocks, index + 1);
+                  const didSeal = sealedBlocks[index]?.raw !== doc.blocks[index]?.raw;
                   virtualEmptyPersistRef.current = false;
                   virtualEmptyStateRef.current = { index: doc.blocks.length, slot: null, join: '\n\n' };
                   setVirtualEmptyIndex(doc.blocks.length);
                   setVirtualEmptySlot(null);
                   setActiveSel({ start: 0, end: 0 });
                   setActiveBlock({ index: doc.blocks.length, raw: '' });
+                  if (didSeal) {
+                    emitLocalChange(
+                      serializeMarkdownDocument({ blocks: sealedBlocks, tail: doc.tail }),
+                      'boundary',
+                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: doc.blocks.length },
+                      { activeIndex: index, selStart: activeSel.start, selEnd: activeSel.end, virtualEmptyIndex: null },
+                    );
+                  }
                 }
               }}
               onInsertLineBelow={
@@ -6589,7 +6121,12 @@ export function MarkdownEditor({
                   ? (trimmedRaw) => openLineBelowBlock(index, trimmedRaw)
                   : undefined
               }
-              onExit={() => setActiveIndexAt(null)}
+              onInsertLineAbove={() => openLineAboveBlock(index)}
+              onExit={() => {
+                flushFenceDraft();
+                clearPendingSoftNl();
+                setActiveIndexAt(null);
+              }}
               onWikiQuery={setWikiQuery}
               onPasteImages={
                 onUploadImage
@@ -6639,7 +6176,7 @@ export function MarkdownEditor({
                           type="button"
                           className="qe-code-copy"
                           aria-label="在公式块下方插入新行"
-                          title="跳出并在下方插入新行 (⌘↩ / 末尾连按两次回车)"
+                          title="跳出并在下方插入新行 (⌘↩ / ⇧⌘↩ 在上方 / 末尾连按三次空回车)"
                           data-md-math-exit-btn=""
                           onMouseDown={(ev) => ev.preventDefault()}
                           onClick={(ev) => {
@@ -6717,7 +6254,7 @@ export function MarkdownEditor({
                         type="button"
                         className="qe-code-copy"
                         aria-label="在代码块下方插入新行"
-                        title="跳出并在下方插入新行 (⌘↩ / 末尾按 ↓ / 末尾连按两次回车)"
+                        title="跳出并在下方插入新行 (⌘↩ / ⇧⌘↩ 在上方 / 末尾按 ↓ / 末尾连按三次空回车)"
                         data-md-code-exit-btn=""
                         onMouseDown={(ev) => ev.preventDefault()}
                         onClick={(ev) => {
@@ -6948,73 +6485,6 @@ export function MarkdownEditor({
         }
 
         if (block.kind === 'list') {
-          const lines = block.raw.split('\n');
-          const hasTodo = lines.some((l) => Boolean(parseTodoLine(l)));
-          if (hasTodo) {
-            let todoCursor = 0;
-            nodes.push(
-              <div
-                key={renderKey}
-                className={`qe-block-row${flashCls}`}
-                data-kind="list"
-                data-block-index={index}
-                data-md-block-rendered=""
-                data-md-flash={flashAttr}
-              >
-                <ul className="qe-list is-todo">
-                  {lines.map((line, li) => {
-                    const lineStart = todoCursor;
-                    todoCursor += line.length + 1;
-                    const todo = parseTodoLine(line);
-                    if (!todo) {
-                      return (
-                        <li key={li} onClick={(ev) => enterBlock(ev)}>
-                          {renderSafeInlineNodes(line, parseInlineLiveTokens(line), inlineHandlers, `tl${li}`, lineStart)}
-                        </li>
-                      );
-                    }
-                    const body = todo.body.trimStart();
-                    const prefixLen = line.length - body.length;
-                    return (
-                      <li
-                        key={li}
-                        className={`qe-todo-item${todo.checked ? ' is-checked' : ''}`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="qe-todo-checkbox"
-                          checked={todo.checked}
-                          disabled={readOnly}
-                          aria-label={labels.todoAria(todo.checked)}
-                          onChange={() =>
-                            commitBlock(index, toggleTodoLineInBlock(block.raw, li))
-                          }
-                        />
-                        <span
-                          className="qe-todo-text"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            enterBlock(ev);
-                          }}
-                        >
-                          {renderSafeInlineNodes(
-                            body,
-                            parseInlineLiveTokens(body),
-                            inlineHandlers,
-                            `td${li}`,
-                            lineStart + prefixLen,
-                          )}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>,
-            );
-            return nodes;
-          }
-          const Tag = block.ordered ? 'ol' : 'ul';
-          let listCursor = 0;
           nodes.push(
             <div
               key={renderKey}
@@ -7023,21 +6493,17 @@ export function MarkdownEditor({
               data-block-index={index}
               data-md-block-rendered=""
               data-md-flash={flashAttr}
-              onClick={(ev) => enterBlock(ev)}
+              onClick={block.todo ? undefined : (ev) => enterBlock(ev)}
             >
-              <Tag className="qe-list">
-                {lines.map((line, li) => {
-                  const lineStart = listCursor;
-                  listCursor += line.length + 1;
-                  const prefixLen = /^\s*(?:[-*+]|\d+[.)])\s+/.exec(line)?.[0].length ?? 0;
-                  const body = line.slice(prefixLen);
-                  return (
-                    <li key={li}>
-                      {renderSafeInlineNodes(body, parseInlineLiveTokens(body), inlineHandlers, `li${li}`, lineStart + prefixLen)}
-                    </li>
-                  );
-                })}
-              </Tag>
+              <ListBlockView
+                raw={block.raw}
+                ordered={block.ordered}
+                readOnly={readOnly}
+                labels={labels}
+                inlineHandlers={inlineHandlers}
+                onEnterBlock={(ev) => enterBlock(ev)}
+                onToggleTodo={(nextRaw) => commitBlock(index, nextRaw)}
+              />
             </div>,
           );
           return nodes;
