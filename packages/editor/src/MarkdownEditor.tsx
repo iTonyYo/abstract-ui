@@ -1246,8 +1246,9 @@ export function MarkdownEditor({
     crossed: boolean;
   } | null>(null);
   const marginDragRef = useRef<{
-    blockIndex: number;
-    anchorOffset: number;
+    anchor:
+      | { kind: 'block'; blockIndex: number; anchorOffset: number }
+      | { kind: 'blank'; insertAt: number; slot: number };
     startX: number;
     startY: number;
     started: boolean;
@@ -2501,14 +2502,150 @@ export function MarkdownEditor({
       return false;
     }
 
-    const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
-    const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
-    if (!p1 || !p2) return false;
+    type SelEndpoint =
+      | { kind: 'block'; index: number; offset: number }
+      | { kind: 'blank'; insertAt: number; slot: number };
+    const resolveEndpoint = (node: Node, offset: number): SelEndpoint | null => {
+      const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+      const blankEl = el?.closest<HTMLElement>('[data-md-blank-line]');
+      if (blankEl && root.contains(blankEl)) {
+        const insertAt = Number(blankEl.getAttribute('data-blank-insert-at'));
+        const slot = Number(blankEl.getAttribute('data-blank-slot'));
+        if (Number.isInteger(insertAt) && Number.isInteger(slot)) {
+          return { kind: 'blank', insertAt, slot };
+        }
+      }
+      const pt = resolveBlockSelectionPoint(node, offset);
+      return pt ? { kind: 'block', index: pt.index, offset: pt.offset } : null;
+    };
+    const ep1 = resolveEndpoint(range.startContainer, range.startOffset);
+    const ep2 = resolveEndpoint(range.endContainer, range.endOffset);
+    if (!ep1 || !ep2) return false;
 
-    const [start, end] =
-      p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
-        ? [p1, p2]
-        : [p2, p1];
+    const epPos = (ep: SelEndpoint): [number, number, number] =>
+      ep.kind === 'blank' ? [ep.insertAt, -1, ep.slot] : [ep.index, 0, ep.offset];
+    const cmpEp = (a: SelEndpoint, b: SelEndpoint): number => {
+      const pa = epPos(a);
+      const pb = epPos(b);
+      return pa[0]! - pb[0]! || pa[1]! - pb[1]! || pa[2]! - pb[2]!;
+    };
+    const [startEp, endEp] = cmpEp(ep1, ep2) <= 0 ? [ep1, ep2] : [ep2, ep1];
+
+    if (startEp.kind === 'blank' || endEp.kind === 'blank') {
+      const nextBlocks = doc.blocks.map((b) => ({ ...b }));
+      let nextTail = doc.tail;
+      const trimLeading = (insertAt: number, count: number) => {
+        if (count <= 0) return;
+        if (insertAt === nextBlocks.length) {
+          const extras = countExtraBlankLines(nextTail);
+          nextTail = `\n\n${'\n'.repeat(Math.max(0, extras - count))}`;
+        } else if (nextBlocks[insertAt]) {
+          const extras = countExtraBlankLines(nextBlocks[insertAt]!.before);
+          nextBlocks[insertAt]!.before = `\n\n${'\n'.repeat(Math.max(0, extras - count))}`;
+        }
+      };
+      const trimTrailing = (insertAt: number, fromSlot: number) => {
+        if (insertAt === nextBlocks.length) {
+          const extras = countExtraBlankLines(nextTail);
+          nextTail = `\n\n${'\n'.repeat(Math.max(0, Math.min(extras, fromSlot)))}`;
+        } else if (nextBlocks[insertAt]) {
+          const extras = countExtraBlankLines(nextBlocks[insertAt]!.before);
+          nextBlocks[insertAt]!.before = `\n\n${'\n'.repeat(Math.max(0, Math.min(extras, fromSlot)))}`;
+        }
+      };
+      let finalBlocks = nextBlocks;
+      let cursorIdx = 0;
+      let cursorOff = 0;
+      if (startEp.kind === 'blank' && endEp.kind === 'blank') {
+        if (startEp.insertAt === endEp.insertAt) {
+          trimLeading(startEp.insertAt, endEp.slot - startEp.slot + 1);
+          cursorIdx = Math.max(0, Math.min(startEp.insertAt, nextBlocks.length - 1));
+        } else {
+          const keepBefore = startEp.insertAt === nextBlocks.length ? nextTail : nextBlocks[startEp.insertAt]!.before;
+          const keepExtras = Math.min(countExtraBlankLines(keepBefore), startEp.slot);
+          const before = nextBlocks.slice(0, startEp.insertAt);
+          const after = nextBlocks.slice(endEp.insertAt).map((b, i) => {
+            if (i !== 0) return b;
+            const afterExtras = Math.max(0, countExtraBlankLines(b.before) - (endEp.slot + 1));
+            return { ...b, before: before.length === 0 ? '' : `\n\n${'\n'.repeat(keepExtras + afterExtras)}` };
+          });
+          finalBlocks = [...before, ...after];
+          cursorIdx = Math.max(0, Math.min(startEp.insertAt, finalBlocks.length - 1));
+        }
+      } else if (startEp.kind === 'blank' && endEp.kind === 'block') {
+        const right = nextBlocks[endEp.index]!.raw.slice(endEp.offset);
+        const before = nextBlocks.slice(0, startEp.insertAt);
+        const keepExtras =
+          startEp.insertAt < nextBlocks.length
+            ? Math.min(countExtraBlankLines(nextBlocks[startEp.insertAt]!.before), startEp.slot)
+            : 0;
+        const after = nextBlocks.slice(endEp.index + 1);
+        finalBlocks =
+          right.length > 0
+            ? [
+                ...before,
+                {
+                  ...classifyBlock(right),
+                  raw: right,
+                  before: before.length === 0 ? '' : `\n\n${'\n'.repeat(keepExtras)}`,
+                },
+                ...after,
+              ]
+            : [
+                ...before,
+                ...after.map((b, i) => (i === 0 && before.length === 0 ? { ...b, before: '' } : b)),
+              ];
+        cursorIdx = Math.max(0, Math.min(before.length, finalBlocks.length - 1));
+      } else if (startEp.kind === 'block' && endEp.kind === 'blank') {
+        const left = nextBlocks[startEp.index]!.raw.slice(0, startEp.offset);
+        const before = nextBlocks.slice(0, startEp.index);
+        trimLeading(endEp.insertAt, endEp.slot + 1);
+        trimTrailing(startEp.index + 1, 0);
+        const after = nextBlocks.slice(endEp.insertAt);
+        finalBlocks =
+          left.length > 0
+            ? [
+                ...before,
+                { ...classifyBlock(left), raw: left, before: nextBlocks[startEp.index]!.before },
+                ...after.map((b, i) => (i === 0 ? { ...b, before: '\n\n' } : b)),
+              ]
+            : [
+                ...before,
+                ...after.map((b, i) => (i === 0 && before.length === 0 ? { ...b, before: '' } : b)),
+              ];
+        cursorIdx = Math.max(0, Math.min(startEp.index, finalBlocks.length - 1));
+        cursorOff = left.length;
+      }
+      sel.removeAllRanges();
+      setVirtualEmptyIndex(null);
+      setVirtualEmptySlot(null);
+      const nextMd = serializeMarkdownDocument({
+        blocks: finalBlocks,
+        tail: finalBlocks.length === 0 ? '' : nextTail,
+      });
+      if (finalBlocks.length > 0 && finalBlocks[cursorIdx]) {
+        setActiveSel({ start: cursorOff, end: cursorOff });
+        setActiveBlock({ index: cursorIdx, raw: finalBlocks[cursorIdx]!.raw });
+        emitLocalChange(nextMd, 'boundary', {
+          activeIndex: cursorIdx,
+          selStart: cursorOff,
+          selEnd: cursorOff,
+          virtualEmptyIndex: null,
+        });
+      } else {
+        setActiveSel({ start: 0, end: 0 });
+        setActiveBlock({ index: 0, raw: '' });
+        emitLocalChange(nextMd, 'boundary', {
+          activeIndex: 0,
+          selStart: 0,
+          selEnd: 0,
+          virtualEmptyIndex: null,
+        });
+      }
+      return true;
+    }
+
+    const [start, end] = [startEp, endEp];
 
     const left = doc.blocks[start.index]!.raw.slice(0, start.offset);
     const right = doc.blocks[end.index]!.raw.slice(end.offset);
@@ -3228,48 +3365,92 @@ export function MarkdownEditor({
       }
       return false;
     };
-    const findBlockHitAtY = (
+    type DragEndpoint =
+      | { kind: 'block'; index: number; offset: number; row: HTMLElement }
+      | { kind: 'blank'; insertAt: number; slot: number; row: HTMLElement };
+    const findDragHitAtY = (
       root: HTMLElement,
       clientY: number,
       textOnly = false,
-    ): { row: HTMLElement; index: number; block: (typeof doc.blocks)[number] } | null => {
-      const rows = Array.from(
-        root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]'),
-      );
-      let best: { row: HTMLElement; index: number; dist: number } | null = null;
+      includeBlankLines = false,
+    ): DragEndpoint | null => {
+      const selector = includeBlankLines
+        ? '[data-block-index], [data-active-block-index], [data-md-blank-line]'
+        : '[data-block-index], [data-active-block-index]';
+      const rows = Array.from(root.querySelectorAll<HTMLElement>(selector));
+      let best: { ep: DragEndpoint; dist: number } | null = null;
       for (const row of rows) {
         const rr = row.getBoundingClientRect();
         if (rr.width === 0 && rr.height === 0) continue;
+        const dist =
+          clientY >= rr.top && clientY <= rr.bottom
+            ? 0
+            : Math.min(Math.abs(clientY - rr.top), Math.abs(clientY - rr.bottom));
+        if (row.hasAttribute('data-md-blank-line')) {
+          const insertAt = Number(row.getAttribute('data-blank-insert-at'));
+          const slot = Number(row.getAttribute('data-blank-slot'));
+          if (Number.isInteger(insertAt) && Number.isInteger(slot) && (!best || dist < best.dist)) {
+            best = { ep: { kind: 'blank', insertAt, slot, row }, dist };
+          }
+          continue;
+        }
         const idxAttr =
           row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
         const idx = idxAttr !== null ? Number(idxAttr) : -1;
         const block = Number.isInteger(idx) ? doc.blocks[idx] : undefined;
         if (!block) continue;
         if (textOnly && !isSelectableTextBlock(block)) continue;
-        const dist =
-          clientY >= rr.top && clientY <= rr.bottom
-            ? 0
-            : Math.min(Math.abs(clientY - rr.top), Math.abs(clientY - rr.bottom));
         if (!best || dist < best.dist) {
-          best = { row, index: idx, dist };
+          best = { ep: { kind: 'block', index: idx, offset: 0, row }, dist };
         }
       }
-      if (!best) return null;
-      const block = doc.blocks[best.index];
-      if (!block) return null;
-      return { row: best.row, index: best.index, block };
+      return best ? best.ep : null;
     };
-    const applyDomRange = (
+    const findBlockHitAtY = (
       root: HTMLElement,
-      anchorBlock: number,
-      anchorOffset: number,
-      focusBlock: number,
-      focusOffset: number,
+      clientY: number,
+      textOnly = false,
+    ): { row: HTMLElement; index: number; block: (typeof doc.blocks)[number] } | null => {
+      const ep = findDragHitAtY(root, clientY, textOnly, false);
+      if (!ep || ep.kind !== 'block') return null;
+      const block = doc.blocks[ep.index];
+      return block ? { row: ep.row, index: ep.index, block } : null;
+    };
+    const locateEndpointNode = (
+      root: HTMLElement,
+      ep:
+        | { kind: 'block'; index: number; offset: number }
+        | { kind: 'blank'; insertAt: number; slot: number },
+      preferStart: boolean,
+    ): { node: Node; offset: number } | null => {
+      if (ep.kind === 'blank') {
+        const marker = root.querySelector<HTMLElement>(
+          `[data-md-blank-line][data-blank-insert-at="${ep.insertAt}"][data-blank-slot="${ep.slot}"] [data-md-blank-marker]`,
+        );
+        const txt = marker?.firstChild;
+        if (txt && txt.nodeType === Node.TEXT_NODE) {
+          return { node: txt, offset: preferStart ? 0 : (txt.textContent?.length ?? 0) };
+        }
+        return null;
+      }
+      return locateDomPointInBlock(root, ep.index, ep.offset, preferStart);
+    };
+    const cmpDragEp = (
+      a: { kind: 'block'; index: number; offset: number } | { kind: 'blank'; insertAt: number; slot: number },
+      b: { kind: 'block'; index: number; offset: number } | { kind: 'blank'; insertAt: number; slot: number },
+    ): number => {
+      const pa = a.kind === 'blank' ? [a.insertAt, -1, a.slot] : [a.index, 0, a.offset];
+      const pb = b.kind === 'blank' ? [b.insertAt, -1, b.slot] : [b.index, 0, b.offset];
+      return pa[0]! - pb[0]! || pa[1]! - pb[1]! || pa[2]! - pb[2]!;
+    };
+    const applyDomEndpoints = (
+      root: HTMLElement,
+      anchor: { kind: 'block'; index: number; offset: number } | { kind: 'blank'; insertAt: number; slot: number },
+      focus: { kind: 'block'; index: number; offset: number } | { kind: 'blank'; insertAt: number; slot: number },
     ) => {
-      const isForward =
-        anchorBlock < focusBlock || (anchorBlock === focusBlock && anchorOffset <= focusOffset);
-      const ap = locateDomPointInBlock(root, anchorBlock, anchorOffset, isForward);
-      const fp = locateDomPointInBlock(root, focusBlock, focusOffset, !isForward);
+      const isForward = cmpDragEp(anchor, focus) <= 0;
+      const ap = locateEndpointNode(root, anchor, isForward);
+      const fp = locateEndpointNode(root, focus, !isForward);
       const sel = window.getSelection();
       if (!ap || !fp || !sel) return;
       try {
@@ -3287,6 +3468,19 @@ export function MarkdownEditor({
       } catch {
         // ignore transient DOM ranges
       }
+    };
+    const applyDomRange = (
+      root: HTMLElement,
+      anchorBlock: number,
+      anchorOffset: number,
+      focusBlock: number,
+      focusOffset: number,
+    ) => {
+      applyDomEndpoints(
+        root,
+        { kind: 'block', index: anchorBlock, offset: anchorOffset },
+        { kind: 'block', index: focusBlock, offset: focusOffset },
+      );
     };
     const onMouseDown = (ev: MouseEvent) => {
       if (ev.button !== 0 || ev.shiftKey) return;
@@ -3324,27 +3518,51 @@ export function MarkdownEditor({
       const root = editorRef.current;
       if (!root) return;
       if (isBlankMarginTarget(root, target, ev.clientX)) {
-        const hit = findBlockHitAtY(root, ev.clientY, true);
-        if (hit) {
+        const blankRow = target?.closest<HTMLElement>('[data-md-blank-line]');
+        if (blankRow && root.contains(blankRow)) {
+          const insertAt = Number(blankRow.getAttribute('data-blank-insert-at'));
+          const slot = Number(blankRow.getAttribute('data-blank-slot'));
+          if (Number.isInteger(insertAt) && Number.isInteger(slot)) {
+            marginDragRef.current = {
+              anchor: { kind: 'blank', insertAt, slot },
+              startX: ev.clientX,
+              startY: ev.clientY,
+              started: false,
+            };
+            return;
+          }
+        }
+        const hit = findDragHitAtY(root, ev.clientY, true, true);
+        if (hit?.kind === 'blank') {
+          marginDragRef.current = {
+            anchor: { kind: 'blank', insertAt: hit.insertAt, slot: hit.slot },
+            startX: ev.clientX,
+            startY: ev.clientY,
+            started: false,
+          };
+          return;
+        }
+        if (hit?.kind === 'block') {
+          const block = doc.blocks[hit.index];
+          if (!block) return;
           // Never hijack clicks/micro-jitters in the bottom canvas beneath a code or math block into a selection drag.
           const rr = hit.row.getBoundingClientRect();
           if (
             target?.hasAttribute('data-md-bottom-hit-zone') &&
-            (hit.block.kind === 'code' || hit.block.kind === 'math') &&
+            (block.kind === 'code' || block.kind === 'math') &&
             ev.clientY > rr.bottom + 2
           ) {
             return;
           }
           const { offset } = resolveBlockOffsetAtClientPoint(
             hit.row,
-            hit.block,
+            block,
             hit.index,
             ev.clientX,
             ev.clientY,
           );
           marginDragRef.current = {
-            blockIndex: hit.index,
-            anchorOffset: offset,
+            anchor: { kind: 'block', blockIndex: hit.index, anchorOffset: offset },
             startX: ev.clientX,
             startY: ev.clientY,
             started: false,
@@ -3386,33 +3604,55 @@ export function MarkdownEditor({
         if (!mDrag.started && Math.hypot(ev.clientX - mDrag.startX, ev.clientY - mDrag.startY) < 4) {
           return;
         }
-        const hit = findBlockHitAtY(root, ev.clientY, true);
+        const hit = findDragHitAtY(root, ev.clientY, true, true);
         if (!hit) return;
-        const focusOff = resolveBlockOffsetAtClientPoint(
-          hit.row,
-          hit.block,
-          hit.index,
-          ev.clientX,
-          ev.clientY,
-        ).offset;
+        const focusEp =
+          hit.kind === 'blank'
+            ? { kind: 'blank' as const, insertAt: hit.insertAt, slot: hit.slot }
+            : (() => {
+                const blk = doc.blocks[hit.index]!;
+                return {
+                  kind: 'block' as const,
+                  index: hit.index,
+                  offset: resolveBlockOffsetAtClientPoint(hit.row, blk, hit.index, ev.clientX, ev.clientY).offset,
+                };
+              })();
+        const anchorEp =
+          mDrag.anchor.kind === 'blank'
+            ? mDrag.anchor
+            : { kind: 'block' as const, index: mDrag.anchor.blockIndex, offset: mDrag.anchor.anchorOffset };
         mDrag.started = true;
         if (!readOnly) {
-          const activeEl = root.querySelector<HTMLElement>('[data-active-block-index]');
+          const activeEl = root.querySelector<HTMLElement>('[data-active-block-index], [data-md-virtual-empty]');
           if (activeEl) {
-            const activeIdx = Number(activeEl.getAttribute('data-active-block-index'));
-            if (Number.isInteger(activeIdx) && (mDrag.blockIndex !== activeIdx || hit.index !== activeIdx)) {
-              pendingRestoreSelRef.current = {
-                anchorBlock: mDrag.blockIndex,
-                anchorOffset: mDrag.anchorOffset,
-                focusBlock: hit.index,
-                focusOffset: focusOff,
-              };
-              setActiveIndexAt(null);
+            const activeAttr = activeEl.getAttribute('data-active-block-index');
+            const activeIdx = activeAttr !== null ? Number(activeAttr) : -1;
+            const spansActive =
+              anchorEp.kind === 'blank' ||
+              focusEp.kind === 'blank' ||
+              anchorEp.index !== activeIdx ||
+              focusEp.index !== activeIdx;
+            if (spansActive) {
+              if (anchorEp.kind === 'block' && focusEp.kind === 'block') {
+                pendingRestoreSelRef.current = {
+                  anchorBlock: anchorEp.index,
+                  anchorOffset: anchorEp.offset,
+                  focusBlock: focusEp.index,
+                  focusOffset: focusEp.offset,
+                };
+                setActiveIndexAt(null);
+              } else {
+                setActiveIndexAt(null);
+                window.requestAnimationFrame(() => {
+                  const curRoot = editorRef.current;
+                  if (curRoot) applyDomEndpoints(curRoot, anchorEp, focusEp);
+                });
+              }
               return;
             }
           }
         }
-        applyDomRange(root, mDrag.blockIndex, mDrag.anchorOffset, hit.index, focusOff);
+        applyDomEndpoints(root, anchorEp, focusEp);
         return;
       }
       const drag = activeDragRef.current;
@@ -5015,6 +5255,19 @@ export function MarkdownEditor({
       data-editor-mode="live"
       style={measureStyle}
       onDragStart={handleTextDragStart}
+      onCopy={(ev) => {
+        const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+        const range = sel.getRangeAt(0);
+        const frag = range.cloneContents();
+        const markers = frag.querySelectorAll('[data-md-blank-marker]');
+        if (markers.length === 0) return;
+        markers.forEach((m) => {
+          m.textContent = '';
+        });
+        ev.preventDefault();
+        ev.clipboardData?.setData('text/plain', frag.textContent ?? '');
+      }}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) {
           focusAtClientPoint(ev.clientX, ev.clientY);
@@ -5273,7 +5526,6 @@ export function MarkdownEditor({
                 data-md-blank-line=""
                 data-blank-insert-at={insertAt}
                 data-blank-slot={slotIndex}
-                aria-hidden="true"
                 onClick={() => {
                   if (readOnly || hasActiveTextSelection()) return;
                   if (virtualEmptyStateRef.current.index !== null) {
@@ -5293,7 +5545,11 @@ export function MarkdownEditor({
                   setActiveBlock({ index: insertAt, raw: '' });
                   setSyncRev((r) => r + 1);
                 }}
-              />
+              >
+                <span className="qe-blank-line-marker" data-md-blank-marker="1" aria-hidden="true">
+                  {'\u00A0'}
+                </span>
+              </div>
             ),
           );
           if (virtualEmptyIndex === insertAt && !readOnly && activeSlot === null) {

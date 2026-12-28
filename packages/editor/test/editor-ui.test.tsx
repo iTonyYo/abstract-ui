@@ -5091,7 +5091,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('```typescript\nconst x = 1;\n```');
   });
 
-  test('fixes empty code/math typing fence leakage, empty block deletion (keys + button), and math Enter/exit', () => {
+  test('fixes empty code/math typing fence leakage, empty block deletion (keys + button), math Enter/exit, and blank-line selection/delete', () => {
     // 1. Typing inside empty ` ```hedddddd\n``` ` MUST insert between fences (never ` ```fdsafas `)
     let latest = '```hedddddd\n```';
     const { container, rerender } = render(
@@ -5156,5 +5156,30 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.click(container.querySelector<HTMLButtonElement>('[data-md-math-delete]')!);
     sync();
     expect(latest).toBe('');
+
+    // 4. Blank lines contain selectable markers, support selecting blank+text, deleting them, and strip NBSP on copy
+    latest = '上段\n\n\ndddd';
+    sync();
+    const blankRow = container.querySelector<HTMLElement>('[data-md-blank-line]')!;
+    const blankMarker = blankRow.querySelector<HTMLElement>('[data-md-blank-marker]')!;
+    expect(blankMarker).not.toBeNull();
+    const ddddText = container.querySelector<HTMLElement>('[data-block-index="1"] [data-rs]')!.firstChild!;
+    const selRange = document.createRange();
+    selRange.setStart(blankMarker.firstChild!, 0);
+    selRange.setEnd(ddddText, 2);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(selRange);
+    let copied = '';
+    const copyEv = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(copyEv, 'clipboardData', {
+      value: { setData: (_t: string, v: string) => { copied = v; } },
+    });
+    container.querySelector<HTMLElement>('.qe-editor')!.dispatchEvent(copyEv);
+    expect(copied).not.toContain('\u00A0');
+    expect(copied).toContain('dd');
+
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('上段\n\ndd');
   });
 });
