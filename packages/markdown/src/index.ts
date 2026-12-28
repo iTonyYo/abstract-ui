@@ -1,4 +1,5 @@
 export * from './utf16-cp.ts';
+export * from './grammar.ts';
 export * from './tag-paths.ts';
 export * from './hashtags.ts';
 export * from './guide-markdown.ts';

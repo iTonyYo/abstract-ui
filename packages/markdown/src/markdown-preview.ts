@@ -221,11 +221,14 @@ function parseInlineMarkdown(src: string, baseOffset = 0): InlineNode[] {
   return mapLiveNodes(liveNodes, src, baseOffset);
 }
 
-const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/;
-const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*)$/;
-const UL_RE = /^\s{0,3}[-*+]\s+(.*)$/;
-const OL_RE = /^\s{0,3}(\d+)[.)]\s+(.*)$/;
-const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
+import {
+  HEADING_RE,
+  OL_TOP_RE,
+  QUOTE_PREFIX_RE,
+  UL_TOP_RE,
+  isFenceCloseLine,
+  parseFenceOpenLine,
+} from './grammar.ts';
 
 export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   const src = (markdown ?? '').replace(/\r\n?/g, '\n');
@@ -237,20 +240,16 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     cursor = start + b.raw.length;
     if (b.kind === 'code') {
       const rawLines = b.raw.split('\n');
-      const fence = FENCE_RE.exec(rawLines[0] ?? '');
+      const fence = parseFenceOpenLine(rawLines[0] ?? '');
       if (fence) {
-        const marker = fence[1]!;
-        const closeRe = new RegExp(
-          `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
-        );
         const endIdx =
-          rawLines.length > 1 && closeRe.test(rawLines[rawLines.length - 1]!)
+          rawLines.length > 1 && isFenceCloseLine(rawLines[rawLines.length - 1]!, fence.marker)
             ? rawLines.length - 1
             : rawLines.length;
         blocks.push({
           type: 'code',
           text: rawLines.slice(1, endIdx).join('\n'),
-          lang: fence[2] ?? '',
+          lang: fence.lang,
           start,
         });
       } else {
@@ -314,9 +313,10 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       }
     } else if (b.kind === 'quote') {
       const rawLines = b.raw.split('\n');
-      const firstBody = QUOTE_RE.exec(rawLines[0] ?? '')?.[1] ?? '';
-      const firstTextStart = start + (rawLines[0] ?? '').indexOf(firstBody);
-      const joined = rawLines.map((l) => QUOTE_RE.exec(l)?.[1] ?? l).join('\n');
+      const firstLine = rawLines[0] ?? '';
+      const firstPrefixLen = QUOTE_PREFIX_RE.exec(firstLine)?.[1]?.length ?? 0;
+      const firstTextStart = start + firstPrefixLen;
+      const joined = rawLines.map((l) => l.replace(QUOTE_PREFIX_RE, '')).join('\n');
       blocks.push({
         type: 'quote',
         children: parseInlineMarkdown(joined, firstTextStart),
@@ -324,17 +324,18 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       });
     } else if (b.kind === 'list') {
       const rawLines = b.raw.split('\n');
-      const firstOl = OL_RE.exec(rawLines[0] ?? '');
+      const firstLine = rawLines[0] ?? '';
+      const firstOl = /^ {0,3}(\d+)[.)][ \t]+/.exec(firstLine);
       const ordered = Boolean(firstOl);
       const startNumber = ordered ? Number.parseInt(firstOl![1]!, 10) : 1;
       const items: ListItemNode[] = [];
       let lineStart = start;
       let lineIdx = 0;
       for (const l of rawLines) {
-        const m = ordered ? OL_RE.exec(l) : UL_RE.exec(l);
+        const m = ordered ? OL_TOP_RE.exec(l) : UL_TOP_RE.exec(l);
         if (m) {
           const todo = !ordered ? parseTodoLine(l) : null;
-          const body = todo ? todo.body.trimStart() : ordered ? m[2]! : m[1]!;
+          const body = todo ? todo.body.trimStart() : l.slice(m[0].length);
           const bodyStart = lineStart + (l.length - body.length);
           items.push({
             children: parseInlineMarkdown(body, bodyStart),

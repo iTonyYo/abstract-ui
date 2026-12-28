@@ -13,6 +13,17 @@
  * - Bear 2 hashtags `#tag` & closing-hash `#multi word#`
  */
 
+import {
+  FOOTNOTE_DEF_PREFIX_RE,
+  HEADING_PREFIX_RE,
+  LIST_TOP_PREFIX_RE,
+  MATH_FENCE_RE,
+  OL_TOP_RE,
+  QUOTE_PREFIX_RE,
+  TODO_TOP_RE,
+  isFenceCloseLine,
+  parseFenceOpenLine,
+} from './grammar.ts';
 import { tokenizeCodeLine } from './bear-syntax.ts';
 import { parseInlineTags } from './hashtags.ts';
 
@@ -196,11 +207,6 @@ export interface LiveSelectionState {
 const ASCII_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const UNICODE_PUNCT_RE = /^[\p{P}\p{S}]$/u;
 const ASCII_ALNUM_RE = /^[A-Za-z0-9]$/;
-const HEADING_PREFIX_RE = /^( {0,3}(#{1,6})[ \t]+)/;
-const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/;
-const LIST_LINE_PREFIX_RE = /^(\s{0,3}(?:[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])[ \t]+)/;
-const QUOTE_LINE_PREFIX_RE = /^(\s{0,3}>[ \t]?)/;
-const TODO_PREFIX_RE = /^\s{0,3}[-*+]\s+\[[ xX]\][ \t]+/;
 
 export function isTokenRevealed(
   start: number,
@@ -276,10 +282,9 @@ export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds
   const src = raw ?? '';
   const firstNl = src.indexOf('\n');
   const firstLine = firstNl < 0 ? src : src.slice(0, firstNl);
-  const m = FENCE_OPEN_RE.exec(firstLine);
-  if (!m) return null;
-  const marker = m[1]!;
-  const lang = (m[2] ?? '').trim().split(/\s+/)[0] ?? '';
+  const open = parseFenceOpenLine(firstLine);
+  if (!open) return null;
+  const { marker, lang } = open;
   if (firstNl < 0) {
     return {
       isFenced: true,
@@ -291,13 +296,10 @@ export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds
       closeNeedsLeadingNewline: false,
     };
   }
-  const closeRe = new RegExp(
-    `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
-  );
   const bodyStart = firstNl + 1;
   const lastNl = src.lastIndexOf('\n');
   const lastLine = src.slice(lastNl + 1);
-  if (closeRe.test(lastLine)) {
+  if (isFenceCloseLine(lastLine, marker)) {
     if (lastNl === firstNl) {
       return {
         isFenced: true,
@@ -360,7 +362,7 @@ export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds
         };
       }
     }
-    if (/^\s{0,3}\$\$\s*$/.test(src)) {
+    if (MATH_FENCE_RE.test(src)) {
       return {
         isSingleLine: false,
         bodyStart: src.length,
@@ -372,11 +374,11 @@ export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds
     return null;
   }
   const firstLine = src.slice(0, firstNl);
-  if (!/^\s{0,3}\$\$\s*$/.test(firstLine)) return null;
+  if (!MATH_FENCE_RE.test(firstLine)) return null;
   const bodyStart = firstNl + 1;
   const lastNl = src.lastIndexOf('\n');
   const lastLine = src.slice(lastNl + 1);
-  if (/^\s{0,3}\$\$\s*$/.test(lastLine)) {
+  if (MATH_FENCE_RE.test(lastLine)) {
     if (lastNl === firstNl) {
       return {
         isSingleLine: false,
@@ -424,7 +426,7 @@ export function inspectActiveQuoteLinePrefix(
   if (lineStart < 0 || lineStart > src.length) return null;
   const nl = src.indexOf('\n', lineStart);
   const line = nl < 0 ? src.slice(lineStart) : src.slice(lineStart, nl);
-  const m = QUOTE_LINE_PREFIX_RE.exec(line);
+  const m = QUOTE_PREFIX_RE.exec(line);
   if (!m) return null;
   return { prefixLen: m[1]!.length };
 }
@@ -440,13 +442,13 @@ function inspectActiveListLinePrefix(
   if (lineStart < 0 || lineStart > src.length) return null;
   const nl = src.indexOf('\n', lineStart);
   const line = nl < 0 ? src.slice(lineStart) : src.slice(lineStart, nl);
-  const m = LIST_LINE_PREFIX_RE.exec(line);
+  const m = LIST_TOP_PREFIX_RE.exec(line);
   if (!m) return null;
   const prefix = m[1]!;
-  if (TODO_PREFIX_RE.test(line)) {
+  if (TODO_TOP_RE.test(line)) {
     return { prefixLen: prefix.length, kind: 'todo', checked: /\[[xX]\]/.test(prefix) };
   }
-  if (/^\s{0,3}\d+[.)][ \t]+/.test(line)) {
+  if (OL_TOP_RE.test(line)) {
     return { prefixLen: prefix.length, kind: 'ordered' };
   }
   return { prefixLen: prefix.length, kind: 'bullet' };
@@ -1772,14 +1774,11 @@ export function compileActiveBlockSegments(
     }
 
     const marker = fenceBounds.marker;
-    const closeRe = new RegExp(
-      `^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`,
-    );
     const lines = splitLineRecords(raw);
     for (let li = 0; li < lines.length; li += 1) {
       const rec = lines[li]!;
       const lineStr = raw.slice(rec.start, rec.end);
-      const isFence = li === 0 || (li === lines.length - 1 && closeRe.test(lineStr));
+      const isFence = li === 0 || (li === lines.length - 1 && isFenceCloseLine(lineStr, marker));
       if (rec.end > rec.start) {
         nodes.push({
           type: 'leaf',
@@ -1870,7 +1869,7 @@ export function compileActiveBlockSegments(
       const lineStr = raw.slice(rec.start, rec.end);
       const isFence =
         !mathBounds.isSingleLine &&
-        (li === 0 || (li === lines.length - 1 && /^\s{0,3}\$\$\s*$/.test(lineStr)));
+        (li === 0 || (li === lines.length - 1 && MATH_FENCE_RE.test(lineStr)));
       if (rec.end > rec.start) {
         nodes.push({
           type: 'leaf',
@@ -1970,7 +1969,7 @@ export function compileActiveBlockSegments(
   }
 
   // 1c. Footnote definition block (`[^id]: body`)
-  const fnDefMatch = /^(\s{0,3}\[\^([^\]]+)\]:[ \t]*)/.exec(firstLine);
+  const fnDefMatch = FOOTNOTE_DEF_PREFIX_RE.exec(firstLine);
   if (fnDefMatch && !revealMarkSyntax) {
     const prefixLen = fnDefMatch[1]!.length;
     const fnId = fnDefMatch[2]!;
@@ -2093,10 +2092,10 @@ export function compileActiveBlockSegments(
   }
 
   // 3. Quote / List (bullet, ordered, todo) / Paragraph
-  const isQuote = QUOTE_LINE_PREFIX_RE.test(firstLine);
-  const isTodo = TODO_PREFIX_RE.test(firstLine);
-  const olMatch = /^\s{0,3}\d+[.)][ \t]+/.test(firstLine);
-  const isList = isTodo || olMatch || LIST_LINE_PREFIX_RE.test(firstLine);
+  const isQuote = QUOTE_PREFIX_RE.test(firstLine);
+  const isTodo = TODO_TOP_RE.test(firstLine);
+  const olMatch = OL_TOP_RE.test(firstLine);
+  const isList = isTodo || olMatch || LIST_TOP_PREFIX_RE.test(firstLine);
   const kind: ActiveBlockRenderModel['kind'] = isQuote
     ? 'quote'
     : isList
@@ -2111,19 +2110,19 @@ export function compileActiveBlockSegments(
     let bodyStart = rec.start;
     let isLineTodoChecked = false;
     if (isQuote) {
-      const m = QUOTE_LINE_PREFIX_RE.exec(lineStr);
+      const m = QUOTE_PREFIX_RE.exec(lineStr);
       if (m) {
         // Bear-style live blockquote: hide `>` even in active edit mode, keeping only the straight vertical bar.
         bodyStart = rec.start + m[1]!.length;
       }
     } else if (isList) {
-      const m = LIST_LINE_PREFIX_RE.exec(lineStr);
+      const m = LIST_TOP_PREFIX_RE.exec(lineStr);
       if (m) {
         const prefix = m[1]!;
-        const isLineTodo = TODO_PREFIX_RE.test(lineStr);
+        const isLineTodo = TODO_TOP_RE.test(lineStr);
         isLineTodoChecked = isLineTodo && /\[[xX]\]/.test(prefix);
         if (!revealMarkSyntax) {
-          const isLineOrdered = /^\s{0,3}\d+[.)][ \t]+/.test(lineStr);
+          const isLineOrdered = OL_TOP_RE.test(lineStr);
           if (isLineTodo) {
             nodes.push({
               type: 'leaf',
@@ -2319,7 +2318,7 @@ export function applyLiveBackspace(
     return { raw: raw.slice(heading.prefixLen), selStart: 0, selEnd: 0 };
   }
   if (!revealMarkSyntax) {
-    const fnDef = /^(\s{0,3}\[\^([^\]]+)\]:[ \t]*)/.exec(raw.split('\n')[0] ?? '');
+    const fnDef = FOOTNOTE_DEF_PREFIX_RE.exec(raw.split('\n')[0] ?? '');
     if (fnDef && s <= fnDef[1]!.length) {
       return { raw: raw.slice(fnDef[1]!.length), selStart: 0, selEnd: 0 };
     }

@@ -5,6 +5,19 @@
  * todo checklists (`- [ ]`), footnotes (`[^1]`), headings, quotes, lists, and uploads.
  */
 
+import {
+  HEADING_PREFIX_RE,
+  LIST_ANY_PREFIX_RE,
+  MATH_FENCE_RE,
+  OL_ANY_RE,
+  QUOTE_ANY_PREFIX_RE,
+  TODO_ANY_RE,
+  UL_ANY_RE,
+  buildSafeFenceMarker,
+  isFenceCloseLine,
+  parseFenceOpenLine,
+} from './grammar.ts';
+
 export interface MarkdownEditState {
   value: string;
   selectionStart: number;
@@ -183,13 +196,32 @@ export function wrapMathBlock(
   );
   const selected = state.value.slice(s, e);
   const trimmed = selected.trim();
-  if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4) {
-    const inner = selected.replace(/^\s*\$\$\n?/, '').replace(/\n?\$\$\s*$/, '');
+  const mathLines = trimmed.split('\n');
+  const canUnwrapMath =
+    mathLines.length >= 2 &&
+    MATH_FENCE_RE.test(mathLines[0]!) &&
+    MATH_FENCE_RE.test(mathLines[mathLines.length - 1]!) &&
+    mathLines.slice(1, -1).every((l) => !MATH_FENCE_RE.test(l));
+  if (canUnwrapMath) {
+    const inner = mathLines.slice(1, -1).join('\n');
     return replaceSelection(state, inner, 0, inner.length);
   }
   const inner = selected || placeholder;
-  const block = `$$\n${inner}\n$$`;
-  return replaceSelection(state, block, 3, 3 + inner.length);
+  const lead =
+    s > 0 && state.value[s - 1] !== '\n'
+      ? '\n\n'
+      : s >= 2 && state.value[s - 1] === '\n' && state.value[s - 2] !== '\n'
+        ? '\n'
+        : '';
+  const trail =
+    e < state.value.length && state.value[e] !== '\n'
+      ? '\n\n'
+      : e + 1 < state.value.length && state.value[e] === '\n' && state.value[e + 1] !== '\n'
+        ? '\n'
+        : '';
+  const block = `${lead}$$\n${inner}\n$$${trail}`;
+  const innerOffset = lead.length + 3;
+  return replaceSelection(state, block, innerOffset, innerOffset + inner.length);
 }
 
 export function applyLink(
@@ -337,11 +369,6 @@ function applyLineTransform(
   };
 }
 
-const HEADING_RE = /^(#{1,6})\s+/;
-const LIST_RE = /^(\s*)([-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])\s+/;
-const TODO_RE = /^\s*[-*+]\s+\[[ xX]\]\s+/;
-const QUOTE_RE = /^(\s*)>\s?/;
-
 export function toggleHeading(
   state: MarkdownEditState,
   level: 1 | 2 | 3 | 4 | 5 | 6,
@@ -351,12 +378,12 @@ export function toggleHeading(
     const isSingleEmpty = lines.length === 1 && lines[0]!.trim().length === 0;
     if (isSingleEmpty) return [`${lines[0]!}${prefix}`];
     const allHave = lines.every((line) => {
-      const m = HEADING_RE.exec(line);
-      return line.trim().length === 0 || (m && m[1]!.length === level);
+      const m = HEADING_PREFIX_RE.exec(line);
+      return line.trim().length === 0 || (m && m[2]!.length === level);
     });
     return lines.map((line) => {
       if (line.trim().length === 0) return line;
-      const stripped = line.replace(HEADING_RE, '');
+      const stripped = line.replace(HEADING_PREFIX_RE, '');
       return allHave ? stripped : prefix + stripped;
     });
   });
@@ -370,7 +397,7 @@ export function setHeadingLevel(
   const firstNl = value.indexOf('\n');
   const firstLine = firstNl < 0 ? value : value.slice(0, firstNl);
   const rest = firstNl < 0 ? '' : value.slice(firstNl);
-  const m = /^( {0,3}#{1,6}[ \t]+)/.exec(firstLine);
+  const m = HEADING_PREFIX_RE.exec(firstLine);
   const oldPrefixLen = m ? m[1]!.length : 0;
   const newPrefix = level ? `${'#'.repeat(level)} ` : '';
   const nextFirstLine = newPrefix + firstLine.slice(oldPrefixLen);
@@ -398,12 +425,12 @@ export function toggleQuote(state: MarkdownEditState): MarkdownEditState {
     if (isSingleEmpty) return [`${lines[0]!}> `];
     const nonEmpty = lines.filter((l) => l.trim().length > 0);
     const allQuoted =
-      nonEmpty.length > 0 && nonEmpty.every((l) => QUOTE_RE.test(l));
+      nonEmpty.length > 0 && nonEmpty.every((l) => QUOTE_ANY_PREFIX_RE.test(l));
     return lines.map((line) => {
       if (line.trim().length === 0) return line;
       return allQuoted
-        ? line.replace(QUOTE_RE, '$1')
-        : line.replace(QUOTE_RE, '$1').replace(/^(\s*)/, '$1> ');
+        ? line.replace(QUOTE_ANY_PREFIX_RE, '$1')
+        : line.replace(QUOTE_ANY_PREFIX_RE, '$1').replace(/^([ \t]*)/, '$1> ');
     });
   });
 }
@@ -421,7 +448,7 @@ function toggleUnorderedListKind(
     const allMatched = nonEmpty.length > 0 && nonEmpty.every(matchesLine);
     return lines.map((line) => {
       if (line.trim().length === 0) return line;
-      const stripped = line.replace(LIST_RE, '$1');
+      const stripped = line.replace(LIST_ANY_PREFIX_RE, '$1');
       return allMatched
         ? stripped
         : `${stripped.match(/^\s*/)?.[0] ?? ''}${marker}${stripped.trimStart()}`;
@@ -433,13 +460,13 @@ export function toggleBulletList(state: MarkdownEditState): MarkdownEditState {
   return toggleUnorderedListKind(
     state,
     '- ',
-    (l) => /^\s*[-*+]\s+/.test(l) && !TODO_RE.test(l),
+    (l) => UL_ANY_RE.test(l) && !TODO_ANY_RE.test(l),
   );
 }
 
 /** Bear 2 Todo checklist toggle (`- [ ] `, ⌘T). */
 export function toggleTodoList(state: MarkdownEditState): MarkdownEditState {
-  return toggleUnorderedListKind(state, '- [ ] ', (l) => TODO_RE.test(l));
+  return toggleUnorderedListKind(state, '- [ ] ', (l) => TODO_ANY_RE.test(l));
 }
 
 export function toggleOrderedList(state: MarkdownEditState): MarkdownEditState {
@@ -448,11 +475,11 @@ export function toggleOrderedList(state: MarkdownEditState): MarkdownEditState {
     if (isSingleEmpty) return [`${lines[0]!}1. `];
     const nonEmpty = lines.filter((l) => l.trim().length > 0);
     const allOrdered =
-      nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*\d+[.)]\s+/.test(l));
+      nonEmpty.length > 0 && nonEmpty.every((l) => OL_ANY_RE.test(l));
     let n = 1;
     return lines.map((line) => {
       if (line.trim().length === 0) return line;
-      const stripped = line.replace(LIST_RE, '$1');
+      const stripped = line.replace(LIST_ANY_PREFIX_RE, '$1');
       if (allOrdered) return stripped;
       const indent = stripped.match(/^\s*/)?.[0] ?? '';
       return `${indent}${n++}. ${stripped.trimStart()}`;
@@ -467,26 +494,34 @@ export function wrapCodeBlock(state: MarkdownEditState): MarkdownEditState {
     state.selectionEnd,
   );
   const selected = state.value.slice(s, e);
-  const fence = '```';
   const trimmed = selected.trim();
-  if (
-    trimmed.startsWith(fence) &&
-    trimmed.endsWith(fence) &&
-    trimmed.length >= 6
-  ) {
-    const inner = selected
-      .replace(/^\s*```[^\n]*\n?/, '')
-      .replace(/\n?```\s*$/, '');
+  const codeLines = trimmed.split('\n');
+  const openFence = codeLines.length >= 2 ? parseFenceOpenLine(codeLines[0]!) : null;
+  const canUnwrapCode =
+    openFence !== null &&
+    isFenceCloseLine(codeLines[codeLines.length - 1]!, openFence.marker) &&
+    codeLines.slice(1, -1).every((l) => !isFenceCloseLine(l, openFence.marker));
+  if (canUnwrapCode) {
+    const inner = codeLines.slice(1, -1).join('\n');
     return replaceSelection(state, inner, 0, inner.length);
   }
   const inner = selected || '';
-  const block = `${fence}\n${inner}\n${fence}`;
-  return replaceSelection(
-    state,
-    block,
-    fence.length + 1,
-    fence.length + 1 + inner.length,
-  );
+  const fence = buildSafeFenceMarker(inner, '`', 3);
+  const lead =
+    s > 0 && state.value[s - 1] !== '\n'
+      ? '\n\n'
+      : s >= 2 && state.value[s - 1] === '\n' && state.value[s - 2] !== '\n'
+        ? '\n'
+        : '';
+  const trail =
+    e < state.value.length && state.value[e] !== '\n'
+      ? '\n\n'
+      : e + 1 < state.value.length && state.value[e] === '\n' && state.value[e + 1] !== '\n'
+        ? '\n'
+        : '';
+  const block = `${lead}${fence}\n${inner}\n${fence}${trail}`;
+  const innerOffset = lead.length + fence.length + 1;
+  return replaceSelection(state, block, innerOffset, innerOffset + inner.length);
 }
 
 export function insertHorizontalRule(
@@ -532,36 +567,59 @@ export function continueListOnEnter(
   if (s !== e) return { handled: false, state };
   const { lineStart, lineEnd } = getLineRange(state.value, s);
   const line = state.value.slice(lineStart, lineEnd);
-  const m = LIST_RE.exec(line);
+  let m = LIST_ANY_PREFIX_RE.exec(line);
+  let isOnContinuation = false;
+  if (!m && /^[ \t]+/.test(line)) {
+    // Walk backward across indented continuation lines to locate the owning list item header.
+    let probeStart = lineStart;
+    while (probeStart > 0) {
+      const prevEnd = probeStart - 1;
+      const prevStart = state.value.lastIndexOf('\n', prevEnd - 1) + 1;
+      const prevLine = state.value.slice(prevStart, prevEnd);
+      const pm = LIST_ANY_PREFIX_RE.exec(prevLine);
+      if (pm) {
+        m = pm;
+        isOnContinuation = true;
+        break;
+      }
+      if (!/^[ \t]+/.test(prevLine)) break;
+      probeStart = prevStart;
+    }
+  }
   if (!m) return { handled: false, state };
   const [full, indent, marker] = m;
-  const contentBeforeCaret = state.value.slice(lineStart + full.length, s);
-  const contentAfterCaret = state.value.slice(s, lineEnd);
-  if (
-    contentBeforeCaret.trim().length === 0 &&
-    contentAfterCaret.trim().length === 0
-  ) {
-    const nextValue = state.value.slice(0, lineStart) + state.value.slice(lineEnd);
-    return {
-      handled: true,
-      state: {
-        value: nextValue,
-        selectionStart: lineStart,
-        selectionEnd: lineStart,
-      },
-    };
+  if (!isOnContinuation) {
+    const contentBeforeCaret = state.value.slice(lineStart + full.length, s);
+    const contentAfterCaret = state.value.slice(s, lineEnd);
+    if (
+      contentBeforeCaret.trim().length === 0 &&
+      contentAfterCaret.trim().length === 0
+    ) {
+      const nextValue = state.value.slice(0, lineStart) + state.value.slice(lineEnd);
+      return {
+        handled: true,
+        state: {
+          value: nextValue,
+          selectionStart: lineStart,
+          selectionEnd: lineStart,
+        },
+      };
+    }
   }
   let nextMarker = marker!;
   if (/^\d+[.)]$/.test(nextMarker)) {
     const num = Number.parseInt(nextMarker, 10);
     const dot = nextMarker.endsWith(')') ? ')' : '.';
     nextMarker = `${num + 1}${dot}`;
-  } else if (/^[-*+]\s+\[[ xX]\]$/.test(nextMarker)) {
+  } else if (/^[-*+][ \t]+\[[ xX]\]$/.test(nextMarker)) {
     const bullet = nextMarker[0]!;
     nextMarker = `${bullet} [ ]`;
   }
   const insertion = `\n${indent}${nextMarker} `;
-  const nextValue = state.value.slice(0, s) + insertion + state.value.slice(s);
+  const rightStart = isOnContinuation
+    ? s + (/^[ \t]+/.exec(state.value.slice(s, lineEnd))?.[0].length ?? 0)
+    : s;
+  const nextValue = state.value.slice(0, s) + insertion + state.value.slice(rightStart);
   const pos = s + insertion.length;
   return {
     handled: true,
@@ -574,7 +632,7 @@ export function indentMarkdown(
   outdent: boolean,
 ): MarkdownKeyResult {
   const { lines } = selectedLineRange(state);
-  const listish = lines.some((l) => LIST_RE.test(l));
+  const listish = lines.some((l) => LIST_ANY_PREFIX_RE.test(l));
   if (!listish && !outdent) {
     if (state.selectionStart === state.selectionEnd) {
       return { handled: true, state: replaceSelection(state, '  ', 2, 2) };
@@ -584,11 +642,72 @@ export function indentMarkdown(
   const next = applyLineTransform(state, (ls) =>
     ls.map((line) => {
       if (line.trim().length === 0) return line;
-      if (outdent) return line.replace(/^ {1,2}/, '');
+      if (outdent) return line.replace(/^(?: {1,2}|\t)/, '');
       return `  ${line}`;
     }),
   );
   return { handled: true, state: next };
+}
+
+/** Indent or outdent single/multi-line code blocks, handling both spaces and literal tabs. */
+export function indentCodeLines(
+  state: MarkdownEditState,
+  outdent: boolean,
+  unit = '  ',
+  bounds?: { min: number; max: number },
+): MarkdownEditState {
+  const value = state.value ?? '';
+  const minBound = Math.max(0, bounds?.min ?? 0);
+  const maxBound = Math.min(value.length, bounds?.max ?? value.length);
+  const s = Math.max(minBound, Math.min(Math.min(state.selectionStart, state.selectionEnd), maxBound));
+  const e = Math.max(s, Math.min(Math.max(state.selectionStart, state.selectionEnd), maxBound));
+
+  if (!outdent && s === e) {
+    return {
+      value: value.slice(0, s) + unit + value.slice(e),
+      selectionStart: s + unit.length,
+      selectionEnd: s + unit.length,
+    };
+  }
+
+  const blockStart = Math.max(minBound, value.lastIndexOf('\n', s - 1) + 1);
+  let blockEnd = value.indexOf('\n', e);
+  if (blockEnd < 0 || blockEnd > maxBound) blockEnd = maxBound;
+  if (e > s && value[e - 1] === '\n' && e > blockStart) {
+    blockEnd = e - 1;
+  }
+
+  const slice = value.slice(blockStart, blockEnd);
+  const lines = slice.split('\n');
+  let firstDelta = 0;
+  let totalDelta = 0;
+  const nextLines = lines.map((line, idx) => {
+    if (outdent) {
+      let removeLen = 0;
+      if (line.startsWith('\t')) removeLen = 1;
+      else if (line.startsWith(unit)) removeLen = unit.length;
+      else {
+        const sp = /^ +/.exec(line)?.[0].length ?? 0;
+        removeLen = Math.min(sp, unit.length);
+      }
+      if (idx === 0) firstDelta = -removeLen;
+      totalDelta -= removeLen;
+      return line.slice(removeLen);
+    }
+    if (idx === 0) firstDelta = unit.length;
+    totalDelta += unit.length;
+    return unit + line;
+  });
+
+  const nextBlock = nextLines.join('\n');
+  const nextValue = value.slice(0, blockStart) + nextBlock + value.slice(blockEnd);
+  const nextStart = Math.max(blockStart, s + firstDelta);
+  const nextEnd = Math.max(nextStart, e + totalDelta);
+  return {
+    value: nextValue,
+    selectionStart: nextStart,
+    selectionEnd: nextEnd,
+  };
 }
 
 export const UPLOAD_MARKER_PREFIX = 'editor-upload:';

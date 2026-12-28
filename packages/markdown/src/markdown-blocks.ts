@@ -7,6 +7,18 @@
  */
 
 import {
+  HEADING_PREFIX_RE,
+  HEADING_RE,
+  HR_RE,
+  INDENTED_CODE_RE,
+  OL_TOP_RE,
+  QUOTE_PREFIX_RE,
+  TODO_TOP_RE,
+  UL_TOP_RE,
+  isFenceCloseLine,
+  parseFenceOpenLine,
+} from './grammar.ts';
+import {
   isBearImageLine,
   isBearImageRowLine,
   isFootnoteDefStart,
@@ -83,15 +95,6 @@ export function headingLevelFromClass(cls: ActiveBlockClass): HeadingLevel | nul
   }
 }
 
-const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/;
-const INDENTED_CODE_RE = /^(?: {4}|\t)/;
-const HEADING_RE = /^\s{0,3}(#{1,6})[ \t]+(.*)$/;
-const HR_RE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const TODO_RE = /^\s{0,3}[-*+]\s+\[[ xX]\]\s+/;
-const UL_RE = /^\s{0,3}[-*+]\s+/;
-const OL_RE = /^\s{0,3}\d+[.)]\s+/;
-const QUOTE_RE = /^\s{0,3}>\s?/;
-
 export function normalizeMarkdownNewlines(md: string): string {
   return (md ?? '').replace(/\r\n?/g, '\n');
 }
@@ -100,17 +103,12 @@ function isBlankLine(line: string): boolean {
   return line.trim().length === 0;
 }
 
-function isFenceClose(line: string, open: string): boolean {
-  const ch = open[0] === '`' ? '`' : '~';
-  return new RegExp(`^\\s{0,3}${ch}{${open.length},}\\s*$`).test(line);
-}
-
 export function classifyBlock(
   raw: string,
 ): Pick<DocBlock, 'kind' | 'level' | 'ordered' | 'todo'> {
   const lines = normalizeMarkdownNewlines(raw).split('\n');
   const first = lines[0] ?? '';
-  if (FENCE_RE.test(first)) return { kind: 'code' };
+  if (parseFenceOpenLine(first)) return { kind: 'code' };
   if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) {
     return { kind: 'math' };
   }
@@ -125,10 +123,10 @@ export function classifyBlock(
   const heading = HEADING_RE.exec(first);
   if (heading) return { kind: 'heading', level: heading[1]!.length };
   if (HR_RE.test(first)) return { kind: 'hr' };
-  if (QUOTE_RE.test(first)) return { kind: 'quote' };
-  const todo = TODO_RE.test(first);
-  const ordered = OL_RE.test(first);
-  if (todo || ordered || UL_RE.test(first)) {
+  if (QUOTE_PREFIX_RE.test(first)) return { kind: 'quote' };
+  const todo = TODO_TOP_RE.test(first);
+  const ordered = OL_TOP_RE.test(first);
+  if (todo || ordered || UL_TOP_RE.test(first)) {
     return { kind: 'list', ordered: ordered || undefined, todo: todo || undefined };
   }
   if (isBearImageLine(first) && lines.length === 1) {
@@ -140,17 +138,17 @@ export function classifyBlock(
 export function activeBlockClass(raw: string): ActiveBlockClass {
   const lines = (raw ?? '').split('\n');
   const first = lines[0] ?? '';
-  const heading = /^ {0,3}(#{1,6})[ \t]+/.exec(first);
-  if (heading) return `h${heading[1]!.length}` as ActiveBlockClass;
-  if (FENCE_RE.test(first) || INDENTED_CODE_RE.test(first)) return 'code';
+  const heading = HEADING_PREFIX_RE.exec(first);
+  if (heading) return `h${heading[2]!.length}` as ActiveBlockClass;
+  if (parseFenceOpenLine(first) || INDENTED_CODE_RE.test(first)) return 'code';
   if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) return 'math';
   if (isHtmlCommentBlockStart(first) && raw.trimEnd().endsWith('-->')) return 'comment';
   if (isFootnoteDefStart(first)) return 'footnote';
   if (lines.length >= 2 && isPipeTableStart(lines, 0)) return 'table';
-  if (QUOTE_RE.test(first)) return 'quote';
-  if (TODO_RE.test(first)) return 'todo';
-  if (OL_RE.test(first)) return 'ol';
-  if (UL_RE.test(first)) return 'list';
+  if (QUOTE_PREFIX_RE.test(first)) return 'quote';
+  if (TODO_TOP_RE.test(first)) return 'todo';
+  if (OL_TOP_RE.test(first)) return 'ol';
+  if (UL_TOP_RE.test(first)) return 'list';
   return null;
 }
 
@@ -195,14 +193,14 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
     const before = md.slice(prevEnd, blockStart);
 
     // 1. Fenced code block
-    const fence = FENCE_RE.exec(line);
+    const fence = parseFenceOpenLine(line);
     if (fence) {
       const startIdx = i;
-      const marker = fence[1]!;
+      const marker = fence.marker;
       let foundClose = false;
       i += 1;
       while (i < lines.length) {
-        if (isFenceClose(lines[i]!, marker)) {
+        if (isFenceCloseLine(lines[i]!, marker)) {
           foundClose = true;
           i += 1;
           break;
@@ -397,12 +395,12 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
     }
 
     // 9. Blockquote
-    if (QUOTE_RE.test(line)) {
+    if (QUOTE_PREFIX_RE.test(line)) {
       const startIdx = i;
       while (
         i < lines.length &&
         !isBlankLine(lines[i]!) &&
-        QUOTE_RE.test(lines[i]!)
+        QUOTE_PREFIX_RE.test(lines[i]!)
       ) {
         i += 1;
       }
@@ -417,19 +415,19 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
     }
 
     // 10. List (bullet / ordered / todo checklist)
-    const todo = TODO_RE.test(line);
-    const ordered = OL_RE.test(line);
-    if (todo || ordered || UL_RE.test(line)) {
+    const todo = TODO_TOP_RE.test(line);
+    const ordered = OL_TOP_RE.test(line);
+    if (todo || ordered || UL_TOP_RE.test(line)) {
       const startIdx = i;
       i += 1;
       while (i < lines.length) {
         const l = lines[i]!;
         if (isBlankLine(l)) break;
-        if (ordered ? OL_RE.test(l) : UL_RE.test(l) || TODO_RE.test(l)) {
+        if (ordered ? OL_TOP_RE.test(l) : UL_TOP_RE.test(l) || TODO_TOP_RE.test(l)) {
           i += 1;
           continue;
         }
-        if (/^ {2,}/.test(l) && !FENCE_RE.test(l) && !HR_RE.test(l)) {
+        if (/^ {2,}/.test(l) && !parseFenceOpenLine(l) && !HR_RE.test(l)) {
           i += 1;
           continue;
         }
@@ -453,14 +451,14 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       const l = lines[i]!;
       if (
         isBlankLine(l) ||
-        FENCE_RE.test(l) ||
+        parseFenceOpenLine(l) ||
         isSingleLineMathBlock(l) ||
         isMathBlockFence(l) ||
         HEADING_RE.test(l) ||
         HR_RE.test(l) ||
-        QUOTE_RE.test(l) ||
-        UL_RE.test(l) ||
-        OL_RE.test(l) ||
+        QUOTE_PREFIX_RE.test(l) ||
+        UL_TOP_RE.test(l) ||
+        OL_TOP_RE.test(l) ||
         isBearImageLine(l) ||
         isBearImageRowLine(l) ||
         isFootnoteDefStart(l) ||
@@ -555,16 +553,17 @@ export function splitBlock(
 ): ParsedDoc {
   if (index < 0 || index >= doc.blocks.length) return doc;
   const original = doc.blocks[index]!;
-  const leftRawNorm = normalizeMarkdownNewlines(leftRaw);
+  const leftRawNorm = normalizeMarkdownNewlines(leftRaw).replace(/\n+$/, '');
+  const rightRawNorm = normalizeMarkdownNewlines(rightRaw).replace(/^\n+/, '');
   const left: DocBlock = {
     ...classifyBlock(leftRawNorm),
     raw: leftRawNorm,
     before: original.before,
   };
-  const rightMeta = classifyBlock(rightRaw);
+  const rightMeta = classifyBlock(rightRawNorm);
   const right: DocBlock = {
     ...rightMeta,
-    raw: normalizeMarkdownNewlines(rightRaw),
+    raw: rightRawNorm,
     before: '\n\n',
   };
   return {

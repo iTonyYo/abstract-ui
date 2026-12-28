@@ -8,6 +8,14 @@
  * - Lightweight zero-dependency syntax highlighting tokenizer (safe React spans, zero innerHTML)
  */
 
+import {
+  FOOTNOTE_DEF_RE,
+  HTML_COMMENT_START_RE,
+  MATH_FENCE_RE,
+  MATH_SINGLE_LINE_RE,
+  TODO_LINE_RE,
+} from './grammar.ts';
+
 /* -------------------------------------------------------------------------- */
 /* Image resize metadata (`<!-- {"width":562} -->`)                            */
 /* -------------------------------------------------------------------------- */
@@ -312,8 +320,6 @@ export function setBearImageFullWidth(rawLine: string, fullWidth: boolean): stri
 /* Bear 2 Todo Checklists (`- [ ]`, `- [x]`)                                   */
 /* -------------------------------------------------------------------------- */
 
-const TODO_LINE_RE = /^(\s{0,6}[-*+]\s+\[)([ xX])(\])([ \t]*.*)$/;
-
 export interface ParsedTodoLine {
   checked: boolean;
   prefix: string;
@@ -460,7 +466,8 @@ export function parsePipeTable(raw: string): ParsedPipeTable | null {
 }
 
 function escapeCell(value: string): string {
-  return value.replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
+  // Preserve inline `<br>` soft breaks while normalizing raw newlines into `<br>` for lossless pipe tables.
+  return value.replace(/\r?\n/g, '<br>').replace(/(?<!\\)\|/g, '\\|').trim();
 }
 
 function normalizeColWidths(
@@ -650,8 +657,6 @@ export function moveTableRow(
 /* Bear 2 Footnote Definitions (`[^1]: text`)                                  */
 /* -------------------------------------------------------------------------- */
 
-const FOOTNOTE_DEF_RE = /^\s{0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)$/;
-
 export interface ParsedFootnoteDef {
   id: string;
   body: string;
@@ -672,7 +677,7 @@ export function isFootnoteDefStart(line: string): boolean {
 /* -------------------------------------------------------------------------- */
 
 export function isHtmlCommentBlockStart(line: string): boolean {
-  return /^\s*<!--/.test(line ?? '');
+  return HTML_COMMENT_START_RE.test(line ?? '');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -849,9 +854,6 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
 /* -------------------------------------------------------------------------- */
 /* LaTeX Display Math Blocks (`$$...$$`)                                      */
 /* -------------------------------------------------------------------------- */
-
-const MATH_FENCE_RE = /^\s{0,3}\$\$\s*$/;
-const MATH_SINGLE_LINE_RE = /^\s{0,3}\$\$(.+?)\$\$\s*$/;
 
 export function isMathBlockFence(line: string): boolean {
   return MATH_FENCE_RE.test(line ?? '');
