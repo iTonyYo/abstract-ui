@@ -54,6 +54,8 @@ export interface ActiveLiveBlockProps {
   onRedo?: () => boolean;
   onSplitBlock?: (leftRaw: string, rightRaw: string, kind?: 'paragraph' | 'block') => void;
   onMergeWithPrev?: (tailRaw: string) => void;
+  /** Handle forward Delete when caret is collapsed at the end of a non-fenced block. Returns true if handled. */
+  onDeleteAtEnd?: (curRaw: string) => boolean;
   onNavigateBlock?: (dir: -1 | 1, caretX?: number) => void;
   /** Exit block and open an empty paragraph line directly beneath it (optionally replacing current raw). */
   onInsertLineBelow?: (trimmedRaw?: string) => void;
@@ -503,6 +505,7 @@ export function ActiveLiveBlock({
   onRedo,
   onSplitBlock,
   onMergeWithPrev,
+  onDeleteAtEnd,
   onNavigateBlock,
   onInsertLineBelow,
   onExit,
@@ -1041,14 +1044,26 @@ export function ActiveLiveBlock({
       const visualDown = isCaretOnVisualLineEdge(elRef.current, 'last');
       const clsNow = activeBlockClass(curRaw);
       // Code blocks use `white-space: pre` (no soft-wrap), so last logical line is reliably the bottom edge
-      // even if Chromium collapses `getClientRects()` on trailing ZWSP blank lines.
+      // even if Chromium collapses `getClientRects()` on trailing ZWSP blank lines. Math blocks apply the same
+      // safeguard when on an empty/trailing blank line or when DOM line rects cannot be measured.
       const atCodeLastLogicalLine =
         clsNow === 'code' &&
         fenceBounds !== null &&
         !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n');
+      const atMathTrailingLastLine =
+        clsNow === 'math' &&
+        fenceBounds !== null &&
+        !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n') &&
+        (!visualDown.measured ||
+          fenceBounds.bodyStart === fenceBounds.bodyEnd ||
+          curRaw.slice(fenceBounds.bodyStart, end).endsWith('\n'));
       const atEndOffset =
         end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd);
-      if (atCodeLastLogicalLine || (visualDown.measured ? visualDown.onEdge : atEndOffset)) {
+      if (
+        atCodeLastLogicalLine ||
+        atMathTrailingLastLine ||
+        (visualDown.measured ? visualDown.onEdge : atEndOffset)
+      ) {
         ev.preventDefault();
         onNavigateBlock?.(1, visualDown.caretX);
         return;
@@ -1086,16 +1101,21 @@ export function ActiveLiveBlock({
         : ev.altKey
           ? applyLiveDeleteWordBackward(curRaw, start, end, revealOpt)
           : applyLiveBackspace(curRaw, start, end, revealOpt);
+      if (next.raw === curRaw && next.selStart === start && next.selEnd === end) return;
       applyEdit(next.raw, next.selStart, next.selEnd, 'boundary');
       return;
     }
 
     if (ev.key === 'Delete') {
       ev.preventDefault();
+      if (!ev.altKey && start === end && end >= curRaw.length && !fenceBounds && onDeleteAtEnd?.(curRaw)) {
+        return;
+      }
       const revealOpt = { revealMarkSyntax: revealHighlightSyntax };
       const next = ev.altKey
         ? applyLiveDeleteWordForward(curRaw, start, end, revealOpt)
         : applyLiveDeleteForward(curRaw, start, end, revealOpt);
+      if (next.raw === curRaw && next.selStart === start && next.selEnd === end) return;
       applyEdit(next.raw, next.selStart, next.selEnd, 'boundary');
       return;
     }
@@ -1159,6 +1179,23 @@ export function ActiveLiveBlock({
         applyEdit(nextRaw, caret, caret, 'boundary');
         return;
       }
+      if (
+        cls === 'code' &&
+        !ev.shiftKey &&
+        start === end &&
+        end === curRaw.length &&
+        /(?:^|\n)(?: {4}|\t)$/.test(curRaw)
+      ) {
+        const trimmedRaw = curRaw.replace(/(?:^|\n)(?: {4}|\t)$/, '');
+        if (trimmedRaw.length === 0) {
+          applyEdit('', 0, 0, 'boundary');
+          return;
+        }
+        if (onInsertLineBelow) {
+          onInsertLineBelow(trimmedRaw);
+          return;
+        }
+      }
       const nextRaw = curRaw.slice(0, start) + '\n    ' + curRaw.slice(end);
       const caret = start + 5;
       applyEdit(nextRaw, caret, caret, 'boundary');
@@ -1176,6 +1213,10 @@ export function ActiveLiveBlock({
         return;
       }
       if (cls && /^h[1-6]$/.test(cls) && onSplitBlock) {
+        if (headingPrefix && start === end && start <= headingPrefix.prefixLen) {
+          onSplitBlock('', curRaw);
+          return;
+        }
         onSplitBlock(curRaw.slice(0, start), curRaw.slice(end));
         return;
       }
@@ -1213,8 +1254,38 @@ export function ActiveLiveBlock({
       }
     }
 
+    if (ev.key === 'Enter' && !ev.shiftKey && cls === 'quote' && start === end) {
+      const lineStart = curRaw.lastIndexOf('\n', start - 1) + 1;
+      let lineEnd = curRaw.indexOf('\n', start);
+      if (lineEnd < 0) lineEnd = curRaw.length;
+      const curLine = curRaw.slice(lineStart, lineEnd);
+      if (/^\s{0,3}>\s?$/.test(curLine)) {
+        ev.preventDefault();
+        const before = curRaw.slice(0, lineStart).replace(/\n$/, '');
+        const after = curRaw.slice(lineEnd).replace(/^\n/, '');
+        if (before.length === 0 && after.length === 0) {
+          applyEdit('', 0, 0, 'boundary');
+        } else if (before.length === 0) {
+          applyEdit(after, 0, 0, 'boundary');
+        } else if (onSplitBlock) {
+          onSplitBlock(before, after);
+        } else {
+          applyEdit(`${before}\n${after}`, before.length, before.length, 'boundary');
+        }
+        return;
+      }
+    }
+
     if (ev.key === 'Enter' && !ev.shiftKey && onSplitBlock) {
       ev.preventDefault();
+      if (
+        start === end &&
+        ((headingPrefix && start <= headingPrefix.prefixLen) ||
+          (firstQuote && !revealHighlightSyntax && start <= firstQuote.prefixLen))
+      ) {
+        onSplitBlock('', curRaw, 'block');
+        return;
+      }
       const left = curRaw.slice(0, start);
       const right = curRaw.slice(end);
       onSplitBlock(left, right, cls === null ? 'paragraph' : 'block');

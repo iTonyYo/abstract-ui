@@ -115,6 +115,12 @@
   margin-bottom: 0;
 }
 
+/* Collapse heading top margin directly beneath a blank line so gaps never double. */
+.qe-blank-line + .qe-block-row[data-kind="heading"],
+.qe-block-row[data-md-virtual-empty] + .qe-block-row[data-kind="heading"] {
+  margin-top: 0;
+}
+
 .qe-blank-line,
 .qe-block-row[data-md-virtual-empty] {
   min-height: calc(var(--qe-line-height) * 1em);
@@ -3373,10 +3379,15 @@ ol.qe-list > li::marker {
   top: 12px;
 }
 
+.qe-block-row[data-kind="hr"] {
+  min-height: 0;
+  cursor: pointer;
+}
+
 .qe-hr {
   border: 0;
   border-top: 1px solid var(--qe-border-strong);
-  margin: 18px 0;
+  margin: 12px 0;
 }
 
 /* Wiki-link autocomplete popup */

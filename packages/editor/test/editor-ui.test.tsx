@@ -5262,4 +5262,198 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('```ts\nconst d = 4;\n```\n\n\n');
   });
+
+  test('newline & blank-line audit matrix: fence/widget Backspace guard, Delete merge/blank removal, block-0 blank lines, indented code & empty quote exit, multiline paste, and CSS rhythm', async () => {
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    expect(css).toMatch(/\.qe-blank-line\s*\+\s*\.qe-block-row\[data-kind="heading"\][^}]*margin-top:\s*0;/);
+    expect(css).toMatch(/\.qe-block-row\[data-kind="hr"\]\s*\{[^}]*min-height:\s*0;/);
+
+    let latest = '';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    const placeCaret = (el: HTMLElement, where: 'start' | 'end') => {
+      const textNodes: Text[] = [];
+      const walk = (n: Node) => {
+        if (n.nodeType === Node.TEXT_NODE) {
+          textNodes.push(n as Text);
+          return;
+        }
+        if (n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).hasAttribute('data-md-decor')) return;
+        for (let i = 0; i < n.childNodes.length; i += 1) walk(n.childNodes[i]!);
+      };
+      walk(el);
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      const target = where === 'start' ? textNodes[0] : textNodes[textNodes.length - 1];
+      if (!target) {
+        r.setStart(el, 0);
+      } else {
+        r.setStart(target, where === 'start' ? 0 : (target.textContent ?? '').length);
+      }
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      fireEvent.mouseUp(el);
+    };
+
+    // 1. Backspace at offset 0 of paragraph below fenced code block or math block NEVER corrupts closing fence
+    latest = '```ts\nconst a = 1;\n```\n\n后文';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="1"]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('```ts\nconst a = 1;\n```\n\n后文');
+    expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
+
+    latest = '$$\nx^2\n$$\n\n说明';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="1"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('$$\nx^2\n$$\n\n说明');
+    expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
+
+    // 2. Backspace at offset 0 below hr widget NEVER appends text onto `---`
+    latest = '---\n\n正文';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="1"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('---\n\n正文');
+
+    // 3. Forward Delete removes blank line below paragraph, merges next paragraph, and skips code block
+    latest = '甲\n\n\n\n乙';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('甲\n\n\n乙');
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('甲\n\n乙');
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('甲乙');
+
+    // Forward Delete refuses to merge into a fenced code block
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '前言\n\n```js\n1\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('前言\n\n```js\n1\n```');
+
+    // Forward Delete inside a blank line removes that blank line cleanly
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '上\n\n\n\n下';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('[data-md-blank-line]')[0]!);
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('上\n\n\n下');
+
+    // 4. Block 0 Enter at visual start of heading/quote/paragraph creates a clickable leading blank line (never orphan `# ` / `> `)
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '# 标题';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('\n# 标题');
+    expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-blank-line]')!);
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('# 标题');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '首段';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('\n首段');
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('首段');
+
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '> 引用';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'start');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('\n> 引用');
+
+    // 5. Indented code block double-Enter trims trailing empty indent line and exits cleanly
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '    const x = 1;';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('    const x = 1;\n    ');
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('    const x = 1;');
+    expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+
+    // 6. Plain Enter on trailing empty quote line trims ghost `> ` and exits cleanly
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '> 第一句\n> ';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaret(active, 'end');
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('> 第一句\n\n');
+    expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+
+    // 7. Multiline paste into blank line splits blocks and preserves trailing blank lines
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '顶\n\n\n底';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-blank-line]')!);
+    sync();
+    const vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.paste(vInput, {
+      clipboardData: {
+        getData: (t: string) => (t === 'text/plain' ? '中1\n\n中2\n\n\n' : ''),
+        items: [],
+        files: [],
+      },
+    });
+    sync();
+    expect(latest).toBe('顶\n\n中1\n\n中2\n\n\n底');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    window.getSelection()?.removeAllRanges();
+  });
 });
