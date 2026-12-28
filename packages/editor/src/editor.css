@@ -106,6 +106,15 @@
   margin-bottom: 0;
 }
 
+/* Collapse dead bottom spacing directly above a real blank line or active virtual empty row
+   so pressing Enter produces exactly 1 clickable blank row instead of margin + 1 row. */
+.qe-block-row:has(+ .qe-blank-line),
+.qe-block-row:has(+ [data-md-virtual-empty]),
+.qe-block-row[data-kind="heading"]:has(+ .qe-blank-line),
+.qe-block-row[data-kind="heading"]:has(+ [data-md-virtual-empty]) {
+  margin-bottom: 0;
+}
+
 .qe-blank-line,
 .qe-block-row[data-md-virtual-empty] {
   min-height: calc(var(--qe-line-height) * 1em);

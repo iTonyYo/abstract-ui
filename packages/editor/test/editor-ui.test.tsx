@@ -3942,6 +3942,32 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(css).toMatch(
       /\.qe-blank-line,\s*\.qe-block-row\[data-md-virtual-empty\],\s*\.qe-block-row\[data-soft-next="true"\]\s*\{[^}]*margin-bottom:\s*0;/,
     );
+    expect(css).toMatch(
+      /\.qe-block-row:has\(\+\s*\.qe-blank-line\),\s*\.qe-block-row:has\(\+\s*\[data-md-virtual-empty\]\),\s*\.qe-block-row\[data-kind="heading"\]:has\(\+\s*\.qe-blank-line\),\s*\.qe-block-row\[data-kind="heading"\]:has\(\+\s*\[data-md-virtual-empty\]\)\s*\{[^}]*margin-bottom:\s*0;/,
+    );
+  });
+
+  test('clicking in the left margin aligned with a blank line focuses that exact blank line slot', () => {
+    const editorRef = { current: null as import('../src/MarkdownEditor.tsx').MarkdownEditorHandle | null };
+    const { container } = render(
+      <MarkdownEditor editorRef={editorRef} value={'第一段\n\n\n第二段'} onChange={() => {}} />,
+    );
+    const blank = container.querySelector<HTMLElement>('[data-md-blank-line]')!;
+    expect(blank.getAttribute('data-blank-insert-at')).toBe('1');
+    expect(blank.getAttribute('data-blank-slot')).toBe('0');
+    const mkRect = (top: number, bottom: number): DOMRect =>
+      ({ left: 80, right: 500, top, bottom, width: 420, height: bottom - top, x: 80, y: top, toJSON: () => ({}) }) as DOMRect;
+    const rows = container.querySelectorAll<HTMLElement>('[data-block-index]');
+    rows[0]!.getBoundingClientRect = () => mkRect(20, 46);
+    blank.getBoundingClientRect = () => mkRect(46, 72);
+    rows[1]!.getBoundingClientRect = () => mkRect(72, 98);
+
+    // Click in left margin (x=40) vertically aligned with the blank line (y=58)
+    act(() => {
+      editorRef.current!.focusAtPoint?.(40, 58);
+    });
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
   });
 
   test('ArrowUp and ArrowDown cross blocks from mid-line when visual rects place caret on edge line', () => {

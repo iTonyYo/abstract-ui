@@ -3560,7 +3560,9 @@ export function MarkdownEditor({
         return;
       }
       const rows = Array.from(
-        root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]'),
+        root.querySelectorAll<HTMLElement>(
+          '[data-block-index], [data-active-block-index], [data-md-blank-line], [data-md-virtual-empty]',
+        ),
       );
       if (rows.length === 0) {
         focusBottomCanvas();
@@ -3585,6 +3587,33 @@ export function MarkdownEditor({
       }
       if (!bestRow || (Number.isFinite(maxBottom) && clientY > maxBottom + 16)) {
         focusBottomCanvas();
+        return;
+      }
+
+      if (bestRow.hasAttribute('data-md-virtual-empty')) {
+        bestRow.querySelector<HTMLElement>('[data-md-block-active-input]')?.focus({ preventScroll: true });
+        return;
+      }
+      if (bestRow.hasAttribute('data-md-blank-line')) {
+        const insertAt = Number(bestRow.getAttribute('data-blank-insert-at'));
+        const slotIndex = Number(bestRow.getAttribute('data-blank-slot'));
+        if (Number.isInteger(insertAt) && Number.isInteger(slotIndex)) {
+          if (virtualEmptyStateRef.current.index !== null) {
+            persistPendingVirtualBlank({
+              activeIndex: null,
+              selStart: 0,
+              selEnd: 0,
+              virtualEmptyIndex: insertAt,
+            });
+          }
+          virtualEmptyPersistRef.current = false;
+          virtualEmptyStateRef.current = { index: insertAt, slot: slotIndex, join: '\n\n' };
+          setVirtualEmptyJoin('\n\n');
+          setVirtualEmptyIndex(insertAt);
+          setVirtualEmptySlot(slotIndex);
+          setActiveSel({ start: 0, end: 0 });
+          setActiveBlock({ index: insertAt, raw: '' });
+        }
         return;
       }
 
@@ -3629,7 +3658,7 @@ export function MarkdownEditor({
         setActiveIndexAt(idx, targetBlock.raw);
       }
     },
-    [activeIndex, doc.blocks, focusBottomCanvas, mode, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
+    [activeIndex, doc.blocks, focusBottomCanvas, mode, persistPendingVirtualBlank, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
   );
 
   useEffect(() => {
@@ -3984,6 +4013,8 @@ export function MarkdownEditor({
                 key={`${keyPrefix}-${slotIndex}`}
                 className="qe-block-row qe-blank-line"
                 data-md-blank-line=""
+                data-blank-insert-at={insertAt}
+                data-blank-slot={slotIndex}
                 aria-hidden="true"
                 onClick={() => {
                   if (readOnly || hasActiveTextSelection()) return;
