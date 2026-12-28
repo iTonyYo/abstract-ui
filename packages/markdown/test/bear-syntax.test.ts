@@ -538,4 +538,29 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
       ['math', '$$\na + b = c\n$$'],
     ]);
   });
+
+  test('never swallows trailing blank lines into unclosed code, math, or comment blocks', () => {
+    const codeMd = '```\n阿大使萨方法\n\n\n';
+    const codeDoc = parseMarkdownDocument(codeMd);
+    expect(codeDoc.blocks).toEqual([{ kind: 'code', raw: '```\n阿大使萨方法', before: '' }]);
+    expect(codeDoc.tail).toBe('\n\n\n');
+
+    const mathMd = '$$\nx^2\n\n\n';
+    const mathDoc = parseMarkdownDocument(mathMd);
+    expect(mathDoc.blocks).toEqual([{ kind: 'math', raw: '$$\nx^2', before: '' }]);
+    expect(mathDoc.tail).toBe('\n\n\n');
+
+    const commentMd = '<!-- draft\n\n\n';
+    const commentDoc = parseMarkdownDocument(commentMd);
+    expect(commentDoc.blocks).toEqual([{ kind: 'comment', raw: '<!-- draft', before: '' }]);
+    expect(commentDoc.tail).toBe('\n\n\n');
+
+    // Interior blank lines before code content & closed fences remain 100% intact.
+    const inner = parseMarkdownDocument('```ts\nconst a = 1;\n\nconst b = 2;\n\n\n');
+    expect(inner.blocks).toEqual([{ kind: 'code', raw: '```ts\nconst a = 1;\n\nconst b = 2;', before: '' }]);
+    expect(inner.tail).toBe('\n\n\n');
+    const closed = parseMarkdownDocument('```ts\nconst a = 1;\n\n```');
+    expect(closed.blocks).toEqual([{ kind: 'code', raw: '```ts\nconst a = 1;\n\n```', before: '' }]);
+    expect(closed.tail).toBe('');
+  });
 });

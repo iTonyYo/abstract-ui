@@ -197,16 +197,25 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
     // 1. Fenced code block
     const fence = FENCE_RE.exec(line);
     if (fence) {
+      const startIdx = i;
       const marker = fence[1]!;
+      let foundClose = false;
       i += 1;
       while (i < lines.length) {
         if (isFenceClose(lines[i]!, marker)) {
+          foundClose = true;
           i += 1;
           break;
         }
         i += 1;
       }
-      const rawEnd = lineEnds[i - 1]!;
+      let endIdx = i - 1;
+      if (!foundClose) {
+        while (endIdx > startIdx && isBlankLine(lines[endIdx]!)) {
+          endIdx -= 1;
+        }
+      }
+      const rawEnd = lineEnds[endIdx]!;
       blocks.push({ kind: 'code', raw: md.slice(blockStart, rawEnd), before });
       prevEnd = rawEnd;
       continue;
@@ -221,15 +230,24 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       continue;
     }
     if (isMathBlockFence(line)) {
+      const startIdx = i;
+      let foundClose = false;
       i += 1;
       while (i < lines.length) {
         if (isMathBlockFence(lines[i]!)) {
+          foundClose = true;
           i += 1;
           break;
         }
         i += 1;
       }
-      const rawEnd = lineEnds[i - 1]!;
+      let endIdx = i - 1;
+      if (!foundClose) {
+        while (endIdx > startIdx && isBlankLine(lines[endIdx]!)) {
+          endIdx -= 1;
+        }
+      }
+      const rawEnd = lineEnds[endIdx]!;
       blocks.push({ kind: 'math', raw: md.slice(blockStart, rawEnd), before });
       prevEnd = rawEnd;
       continue;
@@ -246,7 +264,13 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
         }
         i += 1;
       }
-      const rawEnd = lineEnds[i - 1]!;
+      let endIdx = i - 1;
+      if (!foundClose) {
+        while (endIdx > startIdx && isBlankLine(lines[endIdx]!)) {
+          endIdx -= 1;
+        }
+      }
+      const rawEnd = lineEnds[endIdx]!;
       blocks.push({
         kind: 'comment',
         raw: md.slice(lineStarts[startIdx]!, rawEnd),
