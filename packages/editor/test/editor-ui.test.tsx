@@ -4030,4 +4030,152 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       else Reflect.deleteProperty(document, 'caretRangeFromPoint');
     }
   });
+
+  test('manually entered blank lines persist when moving caret to another block or deleting nothing', () => {
+    const placeCaretAtEnd = (activeEl: HTMLElement) => {
+      const leaves = activeEl.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+      const last = Array.from(leaves)
+        .reverse()
+        .find((el) => !el.hasAttribute('data-md-decor') && el.firstChild?.nodeType === Node.TEXT_NODE);
+      const node = last?.firstChild;
+      if (!node) return;
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.setStart(node, node.textContent?.length ?? 0);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      fireEvent.mouseUp(activeEl);
+    };
+
+    // 1. Todo item: Enter -> new empty todo, Enter -> exit into blank row, click another block -> keeps 1 blank line
+    let latest = '- [ ] 【丙中洛】->\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-todo-text')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+
+    // Click bottom paragraph and ensure the blank row below the todo stays persisted
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    sync();
+    expect(latest).toBe('- [ ] 【丙中洛】->\n\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // 2. Two blank lines created via Enter stay exactly 2 blank lines both while focused and after moving caret
+    latest = '- [ ] 【丙中洛】->\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-todo-text')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    let vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    sync();
+    expect(latest).toBe('- [ ] 【丙中洛】->\n\n\n\n## 芒康 -> 拉萨市\n\n南南线/喜马拉雅边境线');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
+
+    // 3. Paragraph double & triple Enter between blocks preserve 1 and 2 blank lines on blur/jump
+    latest = '第一段\n\n第二段';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
+    sync();
+    expect(latest).toBe('第一段\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // Paragraph triple Enter between blocks preserves both blank lines
+    latest = '第一段\n\n第二段';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Enter' });
+    sync();
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
+    sync();
+    expect(latest).toBe('第一段\n\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
+
+    // Backspace on unpersisted blank row after todo exit returns cleanly without leaving extra blank line
+    latest = '- [ ] 事项\n\n下文';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-todo-text')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    placeCaretAtEnd(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    vInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    fireEvent.keyDown(vInput, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('- [ ] 事项\n\n下文');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+
+    // 4. Deleting an entire middle block does not leave a phantom extra blank line when moving caret away
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '前文\n\n待删\n\n后文';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[1]!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    active.textContent = '';
+    fireEvent.input(active);
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('.qe-block-row[data-kind="paragraph"][data-block-index]')[0]!);
+    sync();
+    expect(latest).toBe('前文\n\n后文');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    window.getSelection()?.removeAllRanges();
+  });
 });
