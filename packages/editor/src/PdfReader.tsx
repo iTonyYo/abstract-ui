@@ -162,11 +162,8 @@ function PdfPageItem({
         canvas.height = Math.max(1, Math.floor(vp.height));
         canvas.style.width = `${Math.round(targetWidth)}px`;
         canvas.style.height = `${Math.round(targetWidth * nextAspect)}px`;
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) return;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        renderTask = page.render({ canvas, canvasContext: ctx, viewport: vp });
+        // PDF.js v6 contract: pass `canvas` without `canvasContext`.
+        renderTask = page.render({ canvas, viewport: vp, background: '#ffffff' });
         await renderTask.promise;
 
         // Lightweight selectable text layer for digital PDFs (hidden during annotation placement).
