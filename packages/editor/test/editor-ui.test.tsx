@@ -5091,7 +5091,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('```typescript\nconst x = 1;\n```');
   });
 
-  test('fixes empty code/math typing fence leakage and math Enter/exit', () => {
+  test('fixes empty code/math typing fence leakage, empty block deletion (keys + button), and math Enter/exit', () => {
     // 1. Typing inside empty ` ```hedddddd\n``` ` MUST insert between fences (never ` ```fdsafas `)
     let latest = '```hedddddd\n```';
     const { container, rerender } = render(
@@ -5099,7 +5099,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     );
     const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
     fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
-    const activeCode = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    let activeCode = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
     expect(activeCode.getAttribute('data-body-empty')).toBe('true');
     const codeZwsp = activeCode.querySelector('[data-rs]')!.firstChild!;
     codeZwsp.textContent = 'fdsafas';
@@ -5107,7 +5107,22 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('```hedddddd\nfdsafas\n```');
 
-    // 3. Empty math block hides `$$`, types cleanly between fences, Enter adds newline (never splits!), Cmd+Enter exits
+    // 2. Empty code block deletes cleanly with Delete key or Cmd+Backspace or delete button
+    latest = '```hedddddd\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    activeCode = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    fireEvent.keyDown(activeCode, { key: 'Delete' });
+    sync();
+    expect(latest).toBe('');
+
+    latest = '```ts\nconst a = 1;\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-md-code-delete]')!);
+    sync();
+    expect(latest).toBe('');
+
+    // 3. Empty math block hides `$$`, types cleanly between fences, Enter adds newline (never splits!), Cmd+Enter exits, delete button works
     latest = '$$\n$$';
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('[data-md-math-block]')!);
@@ -5137,5 +5152,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     });
     sync();
     expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-md-math-delete]')!);
+    sync();
+    expect(latest).toBe('');
   });
 });

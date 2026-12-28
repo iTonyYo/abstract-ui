@@ -96,14 +96,18 @@ export interface MathBlockProps {
   raw: string;
   copyLabel?: string;
   copiedLabel?: string;
+  deleteLabel?: string;
   onClick?: (ev: React.MouseEvent<HTMLDivElement>) => void;
+  onDelete?: () => void;
 }
 
 export function MathBlock({
   raw,
   copyLabel = '复制',
   copiedLabel = '已复制',
+  deleteLabel = '删除',
   onClick,
+  onDelete,
 }: MathBlockProps) {
   const tex = parseMathBlockContent(raw);
   const [copied, setCopied] = useState(false);
@@ -129,21 +133,41 @@ export function MathBlock({
       >
         {tex || '点击输入 LaTeX 行间公式'}
       </div>
-      {tex && (
-        <button
-          type="button"
-          className="qe-code-copy qe-math-copy-btn"
-          aria-label={copyLabel}
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={(ev) => {
-            ev.stopPropagation();
-            void navigator.clipboard?.writeText(tex);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1400);
-          }}
-        >
-          {copied ? copiedLabel : copyLabel}
-        </button>
+      {(tex || onDelete) && (
+        <div className="qe-math-actions">
+          {tex && (
+            <button
+              type="button"
+              className="qe-code-copy qe-math-copy-btn"
+              aria-label={copyLabel}
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                void navigator.clipboard?.writeText(tex);
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1400);
+              }}
+            >
+              {copied ? copiedLabel : copyLabel}
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="qe-code-copy qe-block-delete-btn"
+              aria-label={deleteLabel}
+              title={deleteLabel}
+              data-md-math-delete=""
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onDelete();
+              }}
+            >
+              {deleteLabel}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

@@ -2380,6 +2380,9 @@ export function applyLiveDeleteForward(
     if (s < e) {
       return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
     }
+    if (fence.bodyStart >= fence.bodyEnd) {
+      return { raw: '', selStart: 0, selEnd: 0 };
+    }
     if (s >= fence.bodyEnd) {
       return { raw, selStart: fence.bodyEnd, selEnd: fence.bodyEnd };
     }
@@ -2466,6 +2469,9 @@ function prepareBackwardBlockDelete(
     return { early: { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s } };
   }
   if (s <= minClamp) {
+    if (fence && fence.bodyStart >= fence.bodyEnd) {
+      return { early: { raw: '', selStart: 0, selEnd: 0 } };
+    }
     return { early: { raw, selStart: minClamp, selEnd: minClamp } };
   }
   const heading = inspectActiveHeadingPrefix(raw);
@@ -2553,6 +2559,9 @@ export function applyLiveDeleteWordForward(
   const e = Math.max(minClamp, Math.min(Math.max(selStart, selEnd), maxClamp));
   if (s < e) {
     return { raw: raw.slice(0, s) + raw.slice(e), selStart: s, selEnd: s };
+  }
+  if (fence && fence.bodyStart >= fence.bodyEnd) {
+    return { raw: '', selStart: 0, selEnd: 0 };
   }
   if (s >= maxClamp) return { raw, selStart: maxClamp, selEnd: maxClamp };
   if (raw[s] === '\n') {

@@ -930,10 +930,12 @@ function CodeBlockView({
   raw,
   labels,
   onClick,
+  onDelete,
 }: {
   raw: string;
   labels: EditorLabels;
   onClick: (ev: React.MouseEvent<HTMLElement>) => void;
+  onDelete?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const fence = inspectActiveCodeFenceBounds(raw);
@@ -969,9 +971,27 @@ function CodeBlockView({
     <div className="qe-code-wrap" onClick={onClick}>
       <div className="qe-code-header">
         <span>{lang || 'text'}</span>
-        <button type="button" className="qe-code-copy" onClick={handleCopy}>
-          {copied ? labels.copiedCode : labels.copyCode}
-        </button>
+        <div className="qe-code-actions">
+          <button type="button" className="qe-code-copy" onClick={handleCopy}>
+            {copied ? labels.copiedCode : labels.copyCode}
+          </button>
+          {onDelete && (
+            <button
+              type="button"
+              className="qe-code-copy qe-block-delete-btn"
+              aria-label="删除代码块"
+              title="删除代码块"
+              data-md-code-delete=""
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onDelete();
+              }}
+            >
+              删除
+            </button>
+          )}
+        </div>
       </div>
       <pre className="qe-code-pre">
         <code>
@@ -6048,6 +6068,20 @@ export function MarkdownEditor({
                             {labels.copyCode}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="qe-code-copy qe-block-delete-btn"
+                          aria-label="删除公式块"
+                          title="删除公式块"
+                          data-md-math-delete=""
+                          onMouseDown={(ev) => ev.preventDefault()}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            deleteBlockAndReset(index, true);
+                          }}
+                        >
+                          删除
+                        </button>
                       </div>
                     </div>
                   )}
@@ -6084,17 +6118,33 @@ export function MarkdownEditor({
                     ) : (
                       <span>text</span>
                     )}
-                    <button
-                      type="button"
-                      className="qe-code-copy"
-                      onMouseDown={(ev) => ev.preventDefault()}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        void navigator.clipboard?.writeText(activeCodeCopyBody);
-                      }}
-                    >
-                      {labels.copyCode}
-                    </button>
+                    <div className="qe-code-actions">
+                      <button
+                        type="button"
+                        className="qe-code-copy"
+                        onMouseDown={(ev) => ev.preventDefault()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          void navigator.clipboard?.writeText(activeCodeCopyBody);
+                        }}
+                      >
+                        {labels.copyCode}
+                      </button>
+                      <button
+                        type="button"
+                        className="qe-code-copy qe-block-delete-btn"
+                        aria-label="删除代码块"
+                        title="删除代码块"
+                        data-md-code-delete=""
+                        onMouseDown={(ev) => ev.preventDefault()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          deleteBlockAndReset(index, true);
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
                   {activeEl}
                 </div>
@@ -6169,7 +6219,12 @@ export function MarkdownEditor({
         if (block.kind === 'code') {
           nodes.push(
             <div key={renderKey} className="qe-block-row" data-kind="code" data-block-index={index}>
-              <CodeBlockView raw={block.raw} labels={labels} onClick={(ev) => enterBlock(ev)} />
+              <CodeBlockView
+                raw={block.raw}
+                labels={labels}
+                onClick={(ev) => enterBlock(ev)}
+                onDelete={!readOnly ? () => deleteBlockAndReset(index, true) : undefined}
+              />
             </div>,
           );
           return nodes;
@@ -6183,6 +6238,7 @@ export function MarkdownEditor({
                 copyLabel={labels.copyCode}
                 copiedLabel={labels.copiedCode}
                 onClick={(ev) => enterBlock(ev)}
+                onDelete={!readOnly ? () => deleteBlockAndReset(index, true) : undefined}
               />
             </div>,
           );
