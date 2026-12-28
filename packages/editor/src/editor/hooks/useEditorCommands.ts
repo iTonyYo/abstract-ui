@@ -33,6 +33,7 @@ import { isInsideEmbeddedNonMarkdownControl } from '../dom/clipboard-selection.t
 
 export interface EditorHandleBridge {
   insertSnippet: (snippet: string, kind?: 'block' | 'inline', atBlockIndex?: number | null) => void;
+  replaceValue: (nextValue: string) => void;
   insertImageFiles: (files: File[]) => Promise<void>;
   applyFormat: (cmd: MarkdownFormatCommand, highlightColor?: BearHighlightColor | null) => void;
   focusBlock: (target: 'start' | 'title' | 'end') => void;
@@ -280,10 +281,44 @@ export function useEditorCommands({
     [activeIndex, applyInlineFormatToSelection, applyTransaction, doc, editorRef, emitLocalChange, getSnapshot, mode, readOnly, sourceTextareaRef],
   );
 
+  const replaceValue = useCallback(
+    (nextValue: string) => {
+      if (readOnly) return;
+      const curValue = getLatestValue();
+      if (curValue === nextValue) return;
+      if (mode === 'source') {
+        emitLocalChange(nextValue, 'boundary', {
+          activeIndex: null,
+          selStart: nextValue.length,
+          selEnd: nextValue.length,
+          virtualEmptyIndex: null,
+        });
+        return;
+      }
+      applyTransaction({
+        nextValue,
+        undoKind: 'boundary',
+        nextCursor: IDLE_CURSOR,
+        nextSel: { start: 0, end: 0 },
+        nextFenceDraft: null,
+        nextPendingSoftNl: null,
+        bumpSyncRev: true,
+        afterCursor: {
+          activeIndex: null,
+          selStart: 0,
+          selEnd: 0,
+          virtualEmptyIndex: null,
+        },
+      });
+    },
+    [applyTransaction, emitLocalChange, getLatestValue, mode, readOnly],
+  );
+
   useEffect(() => {
     if (!hostEditorRef) return;
     hostEditorRef.current = {
       insertSnippet,
+      replaceValue,
       insertImageFiles: (files) => handleInsertImageFiles(files),
       applyFormat: applyHostFormat,
       focusBlock: focusHostBlock,
@@ -299,7 +334,7 @@ export function useEditorCommands({
     return () => {
       hostEditorRef.current = null;
     };
-  }, [applyHostFormat, focusAtClientPoint, focusHostBlock, focusMode, handleInsertImageFiles, hostEditorRef, insertSnippet, onFlush, redo, sourceTextareaRef, undo]);
+  }, [applyHostFormat, focusAtClientPoint, focusHostBlock, focusMode, handleInsertImageFiles, hostEditorRef, insertSnippet, onFlush, redo, replaceValue, sourceTextareaRef, undo]);
 
   return { isWidgetAt, deleteRenderedSelection, applyInlineFormatToSelection, applyHostFormat };
 }
