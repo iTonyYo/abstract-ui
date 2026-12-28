@@ -16,6 +16,10 @@ import {
 import { inspectSelectionFormats } from '../model/inline-ast-commands.ts';
 import { isPointInsideDomSelection, resolveBlockSelectionPoint } from '../dom/dom-coordinates.ts';
 import { buildSelectionAnnotationDraft } from '../dom/annotation-locator.ts';
+import {
+  extractSelectionMarkdownFromDom,
+  isInsideEmbeddedNonMarkdownControl,
+} from '../dom/clipboard-selection.ts';
 
 interface SelectionFabState {
   top: number;
@@ -169,6 +173,7 @@ export function SelectionFloatingToolbar({
         if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return hideFab();
         const range = sel.getRangeAt(0);
         if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return hideFab();
+        if (isInsideEmbeddedNonMarkdownControl(null, range)) return hideFab();
         const rawRects =
           typeof range.getClientRects === 'function'
             ? Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 0)
@@ -420,7 +425,7 @@ export function SelectionFloatingToolbar({
         title={selectionCopied ? '已复制' : '复制 (⌘C)'}
         onClick={(ev) => {
           ev.stopPropagation();
-          const text = selectionFab.text;
+          const text = extractSelectionMarkdownFromDom(editorRef.current, latestRef.current.doc) ?? selectionFab.text;
           if (!text) return;
           const markCopied = () => {
             if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);

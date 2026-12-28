@@ -5,6 +5,13 @@ import { MarkdownEditor } from '../src/MarkdownEditor.tsx';
 import { EditorBlockRow, type EditorRowCallbacks } from '../src/editor/components/EditorBlockRow.tsx';
 import * as widgetRowMod from '../src/editor/components/EditorWidgetRow.tsx';
 import * as shortcutsMod from '../src/editor/hooks/useGlobalEditorShortcuts.ts';
+import {
+  balanceInlineMarkdownSlice,
+  extractBlockCutSlice,
+  extractBlockMarkdownSlice,
+  extractRangeMarkdown,
+  QIPAO_MARKDOWN_MIME,
+} from '../src/editor/model/clipboard-markdown.ts';
 import { computeImageMediaMetaSig } from '../src/editor/model/render-meta.ts';
 import { assignStableBlockIds, createBlockIdTable } from '../src/editor/model/doc-blocks.ts';
 import { DEFAULT_EDITOR_LABELS } from '../src/types.ts';
@@ -247,5 +254,237 @@ describe('@qipao/editor performance & re-render isolation guards', () => {
     expect(new Set(ids2).size).toBe(301);
     expect(ids2[1]).toBe(ids1[299]);
     expect(ids2[300]).toBe(ids1[0]);
+  });
+});
+
+describe('@qipao/editor lossless cross-note Markdown copy/paste guards', () => {
+  test('pure Markdown slicer balances Bear 2 inline syntax, prefixes, fences, and blank lines', () => {
+    expect(balanceInlineMarkdownSlice('前 **粗体** 后', 4, 6)).toBe('**粗体**');
+    expect(balanceInlineMarkdownSlice('前 **粗体** 后', 4, 5)).toBe('**粗**');
+    expect(balanceInlineMarkdownSlice('==🟢绿色高亮==', 4, 8)).toBe('==🟢绿色高亮==');
+    expect(balanceInlineMarkdownSlice('访问 [气泡](https://qipao.world) 吧', 4, 6)).toBe('[气泡](https://qipao.world)');
+    expect(balanceInlineMarkdownSlice('查看 [[笔记A|别名]]', 9, 11)).toBe('[[笔记A|别名]]');
+    expect(balanceInlineMarkdownSlice('标签 #旅行/西藏', 3, 5)).toBe('#旅行/西藏');
+    expect(extractBlockMarkdownSlice({ kind: 'heading', raw: '# **加粗标题**' }, 4, 8, 'single')).toBe('# **加粗标题**');
+    expect(extractBlockMarkdownSlice({ kind: 'heading', raw: '# 这是标题内容' }, 4, 6, 'single')).toBe('标题');
+    expect(
+      extractBlockMarkdownSlice({ kind: 'code', raw: '```ts\nconst x = 1;\n```' }, 6, 18, 'single'),
+    ).toBe('```ts\nconst x = 1;\n```');
+    expect(
+      extractBlockMarkdownSlice({ kind: 'code', raw: '```ts\nconst x = 1;\n```' }, 6, 13, 'single'),
+    ).toBe('const x');
+
+    const full = '# 标题\n\n第一段 **粗体** 与 ==🔴重要==\n\n- [x] 任务';
+    const doc = mdPkg.parseMarkdownDocument(full);
+    expect(
+      extractRangeMarkdown(doc, { kind: 'block', index: 0, offset: 2 }, { kind: 'block', index: 2, offset: 8 }),
+    ).toBe('# 标题\n\n第一段 **粗体** 与 ==🔴重要==\n\n- [x] 任务');
+  });
+
+  test('cross-note copy from Note A (single partial, cross-block, Select-All, readOnly) and paste into Note B preserves formatting identically with zero innerHTML', () => {
+    const noteA = [
+      '# 行程标题',
+      '正文包含 **加粗**、*斜体*、~下划线~、~~删除线~~、==🟢绿高亮==、[官网](https://qipao.world) 和 [[目标笔记]]',
+      '- [x] 订机票',
+      '```ts\nconst ok = true;\n```',
+      '![封面](/api/uploads/files/cover.png)<!-- {"width":420} -->',
+    ].join('\n\n');
+
+    const renderedA = render(<MarkdownEditor value={noteA} readOnly onChange={() => {}} />);
+    const rootA = renderedA.container.querySelector<HTMLElement>('.qe-editor')!;
+
+    // 1. Copy entire rendered readOnly note via selectNodeContents (Cmd+A)
+    const rangeAll = document.createRange();
+    rangeAll.selectNodeContents(rootA);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(rangeAll);
+
+    const store = new Map<string, string>();
+    const copyEv = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(copyEv, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => store.set(type, val),
+        getData: (type: string) => store.get(type) ?? '',
+      },
+    });
+    rootA.dispatchEvent(copyEv);
+    expect(store.get(QIPAO_MARKDOWN_MIME)).toBe(noteA);
+    expect(store.get('text/plain')).toBe(noteA);
+
+    // 2. Partial copy inside `<strong>加粗</strong>` preserves `**加粗**`
+    const strongText = rootA.querySelector('strong [data-rs]')!.firstChild!;
+    const rBold = document.createRange();
+    rBold.setStart(strongText, 0);
+    rBold.setEnd(strongText, strongText.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(rBold);
+    store.clear();
+    const copyBold = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(copyBold, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => store.set(type, val),
+        getData: (type: string) => store.get(type) ?? '',
+      },
+    });
+    rootA.dispatchEvent(copyBold);
+    expect(store.get(QIPAO_MARKDOWN_MIME)).toBe('**加粗**');
+    expect(store.get('text/plain')).toBe('**加粗**');
+
+    // 3. Re-copy full note and paste into Note B (empty live editor)
+    sel.removeAllRanges();
+    sel.addRange(rangeAll);
+    store.clear();
+    const copyAll2 = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(copyAll2, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => store.set(type, val),
+        getData: (type: string) => store.get(type) ?? '',
+      },
+    });
+    rootA.dispatchEvent(copyAll2);
+
+    let noteB = '';
+    const renderedB = render(
+      <MarkdownEditor value={noteB} onChange={(v) => { noteB = v; }} />,
+    );
+    fireEvent.click(renderedB.container.querySelector('.qe-block-row')!);
+    const inpB = renderedB.container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.paste(inpB, {
+      clipboardData: {
+        getData: (type: string) => store.get(type) ?? '',
+        items: [],
+        files: [],
+      },
+    });
+    renderedB.rerender(<MarkdownEditor value={noteB} onChange={(v) => { noteB = v; }} />);
+    expect(noteB).toBe(noteA);
+    expect(renderedB.container.querySelector('strong')).not.toBeNull();
+    expect(renderedB.container.querySelector('mark[data-highlight-color="green"]')).not.toBeNull();
+    expect(renderedB.container.querySelector('.qe-code-wrap')).not.toBeNull();
+    expect(renderedB.container.querySelector('[data-md-image]')).not.toBeNull();
+
+    // 4. Security: pasting unsafe URL / raw HTML never executes javascript: links or injects raw elements
+    let noteC = '';
+    const renderedC = render(<MarkdownEditor value={noteC} onChange={(v) => { noteC = v; }} />);
+    fireEvent.click(renderedC.container.querySelector('.qe-block-row')!);
+    const inpC = renderedC.container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.paste(inpC, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === QIPAO_MARKDOWN_MIME ? '[点我](javascript:alert(1)) <img src=x onerror=alert(1)>' : '',
+        items: [],
+        files: [],
+      },
+    });
+    renderedC.rerender(<MarkdownEditor value={noteC} onChange={(v) => { noteC = v; }} />);
+    fireEvent.keyDown(renderedC.container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    expect(renderedC.container.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(renderedC.container.querySelector('img[onerror]')).toBeNull();
+  });
+
+  test('clipboard regressions: balanced cross-block fences, clean widget/prefix edges, zombie-free ActiveLiveBlock cut, and embedded widget copy guard', () => {
+    // 1. Cross-block partial code/math fences remain balanced
+    const codeCrossStart = mdPkg.parseMarkdownDocument('```ts\nconst a = 1;\nconst b = 2;\n```\n\n下一段文字');
+    expect(
+      extractRangeMarkdown(codeCrossStart, { kind: 'block', index: 0, offset: 12 }, { kind: 'block', index: 1, offset: 3 }),
+    ).toBe('```ts\na = 1;\nconst b = 2;\n```\n\n下一段');
+
+    const codeCrossEnd = mdPkg.parseMarkdownDocument('上一段文字\n\n```ts\nconst a = 1;\nconst b = 2;\n```');
+    expect(
+      extractRangeMarkdown(codeCrossEnd, { kind: 'block', index: 0, offset: 2 }, { kind: 'block', index: 1, offset: 12 }),
+    ).toBe('段文字\n\n```ts\nconst \n```');
+
+    const closedMath = mdPkg.parseMarkdownDocument('$$\nE = mc^2\n$$\n\n后文');
+    expect(
+      extractRangeMarkdown(closedMath, { kind: 'block', index: 0, offset: 7 }, { kind: 'block', index: 1, offset: 2 }),
+    ).toBe('$$\nmc^2\n$$\n\n后文');
+
+    const unclosedMath = mdPkg.parseMarkdownDocument('$$\nE = mc^2');
+    expect(
+      extractBlockMarkdownSlice(unclosedMath.blocks[0]!, 7, unclosedMath.blocks[0]!.raw.length, 'cross-start'),
+    ).toBe('$$\nmc^2\n$$');
+
+    // 2. Stopping at offset 0 of a trailing widget never leaks widget raw or dangling separator
+    for (const widgetMd of [
+      '上一段\n\n![img](/a.png)',
+      '上一段\n\n| a | b |\n| - | - |\n| 1 | 2 |',
+      '上一段\n\n---',
+      '上一段\n\n![a](/1.png) ![b](/2.png)',
+      '上一段\n\n[report.pdf](/api/uploads/files/abc.pdf)<!-- {"embed":"true"} -->',
+    ]) {
+      const d = mdPkg.parseMarkdownDocument(widgetMd);
+      expect(
+        extractRangeMarkdown(d, { kind: 'block', index: 0, offset: 0 }, { kind: 'block', index: 1, offset: 0 }),
+      ).toBe('上一段');
+    }
+
+    // 3. Grazing the prefix of a trailing list item emits no dangling empty `- [x] ` line
+    expect(
+      extractBlockMarkdownSlice({ kind: 'list', raw: '- item 1\n  - sub 1\n- [x] task 2' }, 4, 24, 'single'),
+    ).toBe('em 1\n  - sub 1');
+
+    // 4. ActiveLiveBlock onCut removes full inline wrappers cleanly (no zombie **** / ==🟢== / []() / # ****)
+    const cutBold = extractBlockCutSlice({ kind: 'paragraph', raw: '前 **加粗** 后' }, 4, 6);
+    expect(cutBold).toEqual({ markdown: '**加粗**', deleteStart: 2, deleteEnd: 8 });
+    const cutPartialBold = extractBlockCutSlice({ kind: 'paragraph', raw: '前 **加粗** 后' }, 5, 6);
+    expect(cutPartialBold).toEqual({ markdown: '**粗**', deleteStart: 5, deleteEnd: 6 });
+    const cutNested = extractBlockCutSlice({ kind: 'paragraph', raw: '前 **~==🔴文本==~** 后' }, 9, 11);
+    expect(cutNested).toEqual({ markdown: '**~==🔴文本==~**', deleteStart: 2, deleteEnd: 16 });
+
+    for (const [mdIn, word, expectedClip, expectedRest] of [
+      ['前 [官网](https://qipao.world) 后', '官网', '[官网](https://qipao.world)', '前  后'],
+      ['前 **加粗** 后', '加粗', '**加粗**', '前  后'],
+      ['前 ==🟢高亮== 后', '高亮', '==🟢高亮==', '前  后'],
+      ['# **加粗标题**', '加粗标题', '# **加粗标题**', ''],
+    ] as const) {
+      let cur: string = mdIn;
+      const r = render(<MarkdownEditor value={cur} onChange={(v) => { cur = v; }} />);
+      fireEvent.click(r.container.querySelector('[data-block-index="0"]')!);
+      r.rerender(<MarkdownEditor value={cur} onChange={(v) => { cur = v; }} />);
+      const inp = r.container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+      const span = Array.from(inp.querySelectorAll('span[data-rs]')).find((e) => e.textContent?.includes(word))!;
+      const idx = span.textContent!.indexOf(word);
+      const rng = document.createRange();
+      rng.setStart(span.firstChild!, idx);
+      rng.setEnd(span.firstChild!, idx + word.length);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(rng);
+      const st = new Map<string, string>();
+      const cutEv = new window.Event('cut', { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(cutEv, 'clipboardData', {
+        value: { setData: (k: string, v: string) => st.set(k, v), getData: (k: string) => st.get(k) ?? '' },
+      });
+      inp.dispatchEvent(cutEv);
+      expect(st.get(QIPAO_MARKDOWN_MIME)).toBe(expectedClip);
+      expect(cur).toBe(expectedRest);
+      sel.removeAllRanges();
+      r.unmount();
+    }
+
+    // 5. Embedded PdfReader copy MUST NOT be hijacked into attachment Markdown
+    const attMd = '[report.pdf](/api/uploads/files/abc.pdf)<!-- {"embed":"true", "preview":"true"} -->';
+    const attRender = render(<MarkdownEditor value={attMd} readOnly onChange={() => {}} />);
+    const pdfEl = attRender.container.querySelector('[data-pdf-reader]')!;
+    const pdfSpan = document.createElement('span');
+    pdfSpan.textContent = 'PDF inner sentence';
+    pdfEl.appendChild(pdfSpan);
+    const pr = document.createRange();
+    pr.setStart(pdfSpan.firstChild!, 0);
+    pr.setEnd(pdfSpan.firstChild!, 9);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(pr);
+    const stPdf = new Map<string, string>();
+    const cePdf = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(cePdf, 'clipboardData', {
+      value: { setData: (k: string, v: string) => stPdf.set(k, v), getData: (k: string) => stPdf.get(k) ?? '' },
+    });
+    document.dispatchEvent(cePdf);
+    expect(cePdf.defaultPrevented).toBe(false);
+    expect(stPdf.size).toBe(0);
+    sel.removeAllRanges();
+    attRender.unmount();
   });
 });

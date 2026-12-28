@@ -29,6 +29,7 @@ import {
 } from '../model/selection-transactions.ts';
 import { computeHostFormatTransaction } from '../model/host-format-transaction.ts';
 import { resolveBlockSelectionPoint, resolveSelectionEndpoint } from '../dom/dom-coordinates.ts';
+import { isInsideEmbeddedNonMarkdownControl } from '../dom/clipboard-selection.ts';
 
 export interface EditorHandleBridge {
   insertSnippet: (snippet: string, kind?: 'block' | 'inline', atBlockIndex?: number | null) => void;
@@ -91,6 +92,7 @@ export function useEditorCommands({
     if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
     const range = sel.getRangeAt(0);
     if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;
+    if (isInsideEmbeddedNonMarkdownControl(null, range)) return false;
 
     const startEl =
       range.startContainer.nodeType === Node.ELEMENT_NODE

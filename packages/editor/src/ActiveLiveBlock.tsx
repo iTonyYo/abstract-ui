@@ -12,6 +12,7 @@ import {
   applyLiveDeleteWordBackward,
   applyLiveDeleteWordForward,
   applyWikiLink,
+  classifyBlock,
   compileActiveBlockSegments,
   escalateFencedBlock,
   formatPasteForIndentedCode,
@@ -48,6 +49,8 @@ import {
   restoreDomSelectionInElement,
 } from './editor/dom/selection-controller.ts';
 import { ensureCaretVisibleInViewport } from './editor/dom/caret-viewport.ts';
+import { extractBlockCutSlice, extractBlockMarkdownSlice } from './editor/model/clipboard-markdown.ts';
+import { readMarkdownFromClipboardData, writeMarkdownToClipboardData } from './editor/dom/clipboard-selection.ts';
 import { resolveBlockEnterAction, resolveBlockTabAction } from './editor/model/block-behaviors.ts';
 
 export interface ActiveLiveBlockProps {
@@ -1242,6 +1245,40 @@ export function ActiveLiveBlock({
         }
         handleInput();
       }}
+      onCopy={(ev) => {
+        const el = elRef.current;
+        const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+        if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+        const range = sel.getRangeAt(0);
+        if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+        const curRaw = lastRawRef.current;
+        const directed = readDirectedSelectionFromDom(el);
+        const s = directed ? Math.min(directed.anchor, directed.focus) : selRef.current.start;
+        const e = directed ? Math.max(directed.anchor, directed.focus) : selRef.current.end;
+        if (s >= e) return;
+        const md = extractBlockMarkdownSlice({ ...classifyBlock(curRaw), raw: curRaw }, s, e, 'single');
+        ev.preventDefault();
+        ev.stopPropagation();
+        writeMarkdownToClipboardData(ev.clipboardData, md || curRaw.slice(s, e));
+      }}
+      onCut={(ev) => {
+        if (readOnly) return;
+        const el = elRef.current;
+        const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+        if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+        const range = sel.getRangeAt(0);
+        if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+        const curRaw = lastRawRef.current;
+        const directed = readDirectedSelectionFromDom(el);
+        const s = directed ? Math.min(directed.anchor, directed.focus) : selRef.current.start;
+        const e = directed ? Math.max(directed.anchor, directed.focus) : selRef.current.end;
+        if (s >= e) return;
+        const cut = extractBlockCutSlice({ ...classifyBlock(curRaw), raw: curRaw }, s, e);
+        ev.preventDefault();
+        ev.stopPropagation();
+        writeMarkdownToClipboardData(ev.clipboardData, cut.markdown || curRaw.slice(s, e));
+        applyEdit(curRaw.slice(0, cut.deleteStart) + curRaw.slice(cut.deleteEnd), cut.deleteStart, cut.deleteStart, 'boundary');
+      }}
       onPaste={(ev) => {
         if (readOnly) return;
         const images = extractClipboardImageFiles(ev.clipboardData);
@@ -1252,9 +1289,8 @@ export function ActiveLiveBlock({
           return;
         }
         ev.preventDefault();
-        const rawText = ev.clipboardData.getData('text/plain');
-        if (!rawText) return;
-        const text = rawText.replace(/\r\n?/g, '\n');
+        const text = readMarkdownFromClipboardData(ev.clipboardData);
+        if (!text) return;
         const curRaw = lastRawRef.current;
         const cls = activeBlockClass(curRaw);
         const fence = !revealHighlightSyntax && !isFenceDraft

@@ -1,7 +1,7 @@
 /**
  * Global editor keyboard & clipboard shortcut coordinator:
- * Undo/Redo, rendered cross-block selection Backspace/Delete & cut, inline & block formatting,
- * and `⌘⇧T` annotation tagging shortcut.
+ * Undo/Redo, lossless Markdown copy/cut (even in readOnly), rendered cross-block selection
+ * Backspace/Delete, inline & block formatting, and `⌘⇧T` annotation tagging shortcut.
  */
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
@@ -16,6 +16,11 @@ import {
   type MarkdownFormatCommand,
 } from '../model/format-commands.ts';
 import { buildSelectionAnnotationDraft } from '../dom/annotation-locator.ts';
+import {
+  extractSelectionMarkdownFromDom,
+  isInsideEmbeddedNonMarkdownControl,
+  writeMarkdownToClipboardData,
+} from '../dom/clipboard-selection.ts';
 
 export interface UseGlobalEditorShortcutsOptions {
   editorRef: React.RefObject<HTMLDivElement | null>;
@@ -64,6 +69,22 @@ export function useGlobalEditorShortcuts({
       redo,
     };
   });
+
+  useEffect(() => {
+    if (mode !== 'live') return;
+    const onCopy = (ev: ClipboardEvent) => {
+      if (ev.defaultPrevented) return;
+      if (isInsideEmbeddedNonMarkdownControl(ev.target)) return;
+      const root = editorRef.current;
+      if (!root) return;
+      const md = extractSelectionMarkdownFromDom(root, latestRef.current.doc);
+      if (md === null) return;
+      ev.preventDefault();
+      writeMarkdownToClipboardData(ev.clipboardData, md);
+    };
+    document.addEventListener('copy', onCopy);
+    return () => document.removeEventListener('copy', onCopy);
+  }, [editorRef, mode]);
 
   useEffect(() => {
     if (readOnly) return;
@@ -131,13 +152,17 @@ export function useGlobalEditorShortcuts({
       }
     };
     const onCut = (ev: ClipboardEvent) => {
-      if (mode !== 'live') return;
+      if (ev.defaultPrevented || mode !== 'live') return;
+      if (isInsideEmbeddedNonMarkdownControl(ev.target)) return;
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) return;
-      const text = sel.toString();
-      if (latestRef.current.deleteRenderedSelection()) {
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const cur = latestRef.current;
+      const md = extractSelectionMarkdownFromDom(editorRef.current, cur.doc);
+      if (md === null && !editorRef.current?.contains(sel.getRangeAt(0).startContainer)) return;
+      const fallback = sel.toString();
+      if (cur.deleteRenderedSelection()) {
         ev.preventDefault();
-        ev.clipboardData?.setData('text/plain', text);
+        writeMarkdownToClipboardData(ev.clipboardData, md ?? fallback);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
