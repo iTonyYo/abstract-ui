@@ -4682,4 +4682,22 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('object.qe-attachment-pdf')).toBeNull();
     expect(container.querySelector('.qe-attachment-pdf-empty')).not.toBeNull();
   });
+
+  test('switching between adjacent blank lines focuses the newly clicked slot on the very first click', () => {
+    const { container } = render(
+      <MarkdownEditor value={'上段\n\n\n\n\n下段'} onChange={() => {}} />,
+    );
+    // Click slot 2 first
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-blank-line][data-blank-slot="2"]')!);
+    const firstInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    expect(container.querySelector('[data-md-virtual-empty]')!.getAttribute('data-blank-slot')).toBe('2');
+    expect(document.activeElement).toBe(firstInput);
+
+    // Click slot 0 directly -> must remount (never move a focused contenteditable) and hold focus on click #1
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-blank-line][data-blank-slot="0"]')!);
+    const secondInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    expect(container.querySelector('[data-md-virtual-empty]')!.getAttribute('data-blank-slot')).toBe('0');
+    expect(secondInput).not.toBe(firstInput);
+    expect(document.activeElement).toBe(secondInput);
+  });
 });

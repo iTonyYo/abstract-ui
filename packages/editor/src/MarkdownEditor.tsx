@@ -1363,12 +1363,18 @@ export function MarkdownEditor({
     return false;
   };
 
-  const renderVirtualEmptyRow = (insertAt: number) => (
+  const renderVirtualEmptyRow = (insertAt: number, slotIndex?: number | null) => (
     <div
-      key={`b-${insertAt}`}
+      key={`b-${insertAt}-${slotIndex ?? 'end'}`}
       className="qe-block-row"
       data-kind="paragraph"
       data-md-virtual-empty=""
+      data-blank-slot={slotIndex ?? undefined}
+      onClick={(ev) => {
+        if (ev.target === ev.currentTarget) {
+          ev.currentTarget.querySelector<HTMLElement>('[data-md-block-active-input]')?.focus({ preventScroll: true });
+        }
+      }}
     >
       <ActiveLiveBlock
         raw=""
@@ -3894,6 +3900,7 @@ export function MarkdownEditor({
           setVirtualEmptySlot(slotIndex);
           setActiveSel({ start: 0, end: 0 });
           setActiveBlock({ index: insertAt, raw: '' });
+          setSyncRev((r) => r + 1);
         }
         return;
       }
@@ -4729,7 +4736,7 @@ export function MarkdownEditor({
               : null;
           const out: React.ReactNode[] = Array.from({ length: extraCount }, (_, slotIndex) =>
             activeSlot === slotIndex ? (
-              renderVirtualEmptyRow(insertAt)
+              renderVirtualEmptyRow(insertAt, slotIndex)
             ) : (
               <div
                 key={`${keyPrefix}-${slotIndex}`}
@@ -4755,6 +4762,7 @@ export function MarkdownEditor({
                   setVirtualEmptySlot(slotIndex);
                   setActiveSel({ start: 0, end: 0 });
                   setActiveBlock({ index: insertAt, raw: '' });
+                  setSyncRev((r) => r + 1);
                 }}
               />
             ),
