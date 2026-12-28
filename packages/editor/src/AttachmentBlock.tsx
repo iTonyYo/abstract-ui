@@ -98,10 +98,7 @@ export function AttachmentBlock({
   const expanded = isPdf && viewMode !== 'note';
 
   useLayoutEffect(() => {
-    if (viewMode !== 'editor') {
-      setEditorRect(null);
-      return;
-    }
+    if (viewMode !== 'editor') return;
     const pane = cardRef.current?.closest<HTMLElement>('.ed-main-pane');
     if (!pane) return;
     const sync = () => {
@@ -330,12 +327,13 @@ export function AttachmentBlock({
   }
 
   const isFull = viewMode === 'fullscreen';
-  const overlayStyle = !isFull && editorRect
+  const activeEditorRect = viewMode === 'editor' ? editorRect : null;
+  const overlayStyle = !isFull && activeEditorRect
     ? {
-        top: `${editorRect.top}px`,
-        left: `${editorRect.left}px`,
-        width: `${editorRect.width}px`,
-        height: `${editorRect.height}px`,
+        top: `${activeEditorRect.top}px`,
+        left: `${activeEditorRect.left}px`,
+        width: `${activeEditorRect.width}px`,
+        height: `${activeEditorRect.height}px`,
       }
     : undefined;
 

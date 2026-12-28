@@ -155,7 +155,23 @@ function hasWhiteboardOverlay(): boolean {
   return Boolean(document.querySelector('[data-wb-editor-overlay], [data-wb-fullscreen-overlay]'));
 }
 
-function ScrollMetricHeaderAndPresets(props: {
+function ScrollMetricHeaderAndPresets({
+  isEditing,
+  label,
+  value,
+  unit,
+  dblClickTitle,
+  inputAria,
+  presetsAria,
+  presets,
+  draft,
+  attachInput,
+  onBeginEdit,
+  onDraftChange,
+  onCommitEdit,
+  onCancelEdit,
+  onPickPreset,
+}: {
   isEditing: boolean;
   label: string;
   value: number;
@@ -165,7 +181,7 @@ function ScrollMetricHeaderAndPresets(props: {
   presetsAria: string;
   presets: ReadonlyArray<{ label: string; value: number }>;
   draft: string;
-  inputRef: (el: HTMLInputElement | null) => void;
+  attachInput: (el: HTMLInputElement | null) => void;
   onBeginEdit: () => void;
   onDraftChange: (next: string) => void;
   onCommitEdit: () => void;
@@ -175,53 +191,53 @@ function ScrollMetricHeaderAndPresets(props: {
   return (
     <>
       <div className="qe-sa-row">
-        <span className="qe-sa-label">{props.label}</span>
+        <span className="qe-sa-label">{label}</span>
         <span className="qe-sa-val">
           <span className="qe-sa-val-slot">
             <span
-              className={`qe-sa-val-display${props.isEditing ? ' is-hidden' : ''}`}
-              title={props.dblClickTitle}
-              onDoubleClick={props.onBeginEdit}
+              className={`qe-sa-val-display${isEditing ? ' is-hidden' : ''}`}
+              title={dblClickTitle}
+              onDoubleClick={onBeginEdit}
             >
-              {props.value}
+              {value}
             </span>
-            {props.isEditing && (
+            {isEditing && (
               <input
-                ref={props.inputRef}
+                ref={attachInput}
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
                 maxLength={3}
                 className="qe-sa-val-input"
-                aria-label={props.inputAria}
-                value={props.draft}
-                onChange={(e) => props.onDraftChange(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3))}
+                aria-label={inputAria}
+                value={draft}
+                onChange={(e) => onDraftChange(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
-                    props.onCommitEdit();
+                    onCommitEdit();
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
-                    props.onCancelEdit();
+                    onCancelEdit();
                   }
                 }}
-                onBlur={props.onCommitEdit}
+                onBlur={onCommitEdit}
               />
             )}
           </span>
-          <span className="qe-sa-val-unit">{props.unit}</span>
+          <span className="qe-sa-val-unit">{unit}</span>
         </span>
       </div>
-      <div className="qe-sa-presets" role="group" aria-label={props.presetsAria}>
-        {props.presets.map((p) => (
+      <div className="qe-sa-presets" role="group" aria-label={presetsAria}>
+        {presets.map((p) => (
           <button
             key={p.value}
             type="button"
-            className={`qe-sa-chip${props.value === p.value ? ' is-active' : ''}`}
-            aria-pressed={props.value === p.value}
-            onClick={() => props.onPickPreset(p.value)}
+            className={`qe-sa-chip${value === p.value ? ' is-active' : ''}`}
+            aria-pressed={value === p.value}
+            onClick={() => onPickPreset(p.value)}
           >
             {p.label}
           </button>
@@ -736,7 +752,7 @@ export function ScrollAssist({
               presetsAria="滚动速度预设"
               presets={SPEED_PRESETS}
               draft={numericDraft}
-              inputRef={focusAndSelectInput}
+              attachInput={focusAndSelectInput}
               onBeginEdit={() => beginNumericEdit('speed')}
               onDraftChange={setNumericDraft}
               onCommitEdit={() => commitNumericEdit('speed')}
@@ -766,7 +782,7 @@ export function ScrollAssist({
               presetsAria="按屏步进预设"
               presets={STEP_PRESETS}
               draft={numericDraft}
-              inputRef={focusAndSelectInput}
+              attachInput={focusAndSelectInput}
               onBeginEdit={() => beginNumericEdit('step')}
               onDraftChange={setNumericDraft}
               onCommitEdit={() => commitNumericEdit('step')}

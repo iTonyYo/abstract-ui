@@ -101,7 +101,15 @@ function PdfPageItem({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [inView, setInView] = useState(pageNumber <= 2);
-  const [aspect, setAspect] = useState<number>(defaultAspect);
+  const [aspectState, setAspectState] = useState<{ defaultAspect: number; rotation: number; value: number }>(() => ({
+    defaultAspect,
+    rotation,
+    value: defaultAspect,
+  }));
+  const aspect =
+    aspectState.defaultAspect === defaultAspect && aspectState.rotation === rotation
+      ? aspectState.value
+      : defaultAspect;
   const [renderError, setRenderError] = useState<string | null>(null);
   const dragRef = useRef<{
     id: string;
@@ -113,10 +121,6 @@ function PdfPageItem({
     rectH: number;
     moved: boolean;
   } | null>(null);
-
-  useEffect(() => {
-    setAspect(defaultAspect);
-  }, [defaultAspect, rotation]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -148,7 +152,12 @@ function PdfPageItem({
         const baseRot = ((page.rotate ?? 0) + rotation) % 360;
         const baseVp = page.getViewport({ scale: 1, rotation: baseRot });
         const nextAspect = baseVp.width > 0 ? baseVp.height / baseVp.width : defaultAspect;
-        setAspect((prev) => (Math.abs(prev - nextAspect) > 0.005 ? nextAspect : prev));
+        setAspectState((prev) => {
+          const cur = prev.defaultAspect === defaultAspect && prev.rotation === rotation ? prev.value : defaultAspect;
+          return Math.abs(cur - nextAspect) > 0.005
+            ? { defaultAspect, rotation, value: nextAspect }
+            : prev;
+        });
         onMeasureAspect(pageNumber, nextAspect);
 
         const canvas = canvasRef.current;
@@ -358,12 +367,22 @@ export function PdfReader({
   onAnnotationsChange,
 }: PdfReaderProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [scrollRootEl, setScrollRootEl] = useState<HTMLDivElement | null>(null);
+  const attachScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el;
+    setScrollRootEl(el);
+  }, []);
+  const [pdfDocState, setPdfDocState] = useState<PDFDocumentProxy | null>(null);
+  const [numPagesState, setNumPagesState] = useState(0);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [loadErrorState, setLoadErrorState] = useState<{ src: string; message: string } | null>(null);
+  const pdfDoc = loadedSrc === src ? pdfDocState : null;
+  const numPages = loadedSrc === src ? numPagesState : 0;
+  const loadError = loadErrorState?.src === src ? loadErrorState.message : null;
+  const loading = loadedSrc !== src && loadError === null;
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageInput, setPageInput] = useState('1');
+  const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
+  const pageInput = pageInputDraft ?? String(currentPage);
   const [zoom, setZoom] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
   const [rotation, setRotation] = useState(0);
@@ -380,13 +399,15 @@ export function PdfReader({
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
   const downloadMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const downloadBtnRef = useRef<HTMLButtonElement | null>(null);
-  const aspectCacheRef = useRef<Map<number, number>>(new Map());
+  const [aspectMapState, setAspectMapState] = useState<{ src: string; map: Record<number, number> }>(() => ({
+    src,
+    map: {},
+  }));
+  const aspectMap = aspectMapState.src === src ? aspectMapState.map : {};
   const annotationsRef = useRef(annotations);
-  annotationsRef.current = annotations;
-
-  useEffect(() => {
-    setPageInput(String(currentPage));
-  }, [currentPage]);
+  useLayoutEffect(() => {
+    annotationsRef.current = annotations;
+  }, [annotations]);
 
   useEffect(() => {
     if (toolMode !== 'text' && !editingId) return;
@@ -436,12 +457,6 @@ export function PdfReader({
   useEffect(() => {
     let cancelled = false;
     let activeTask: { destroy: () => Promise<void> } | null = null;
-    setLoading(true);
-    setLoadError(null);
-    setPdfDoc(null);
-    setNumPages(0);
-    setCurrentPage(1);
-    aspectCacheRef.current.clear();
 
     void (async () => {
       try {
@@ -472,14 +487,17 @@ export function PdfReader({
         const vp = firstPage.getViewport({ scale: 1 });
         if (!cancelled) {
           if (vp.width > 0) setDefaultAspect(vp.height / vp.width);
-          setPdfDoc(doc);
-          setNumPages(doc.numPages);
-          setLoading(false);
+          setPdfDocState(doc);
+          setNumPagesState(doc.numPages);
+          setCurrentPage(1);
+          setPageInputDraft(null);
+          setAspectMapState({ src, map: {} });
+          setLoadErrorState(null);
+          setLoadedSrc(src);
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : 'PDF 加载失败');
-          setLoading(false);
+          setLoadErrorState({ src, message: err instanceof Error ? err.message : 'PDF 加载失败' });
         }
       }
     })();
@@ -535,8 +553,13 @@ export function PdfReader({
   );
 
   const handleMeasureAspect = useCallback((pageNum: number, nextAspect: number) => {
-    aspectCacheRef.current.set(pageNum, nextAspect);
-  }, []);
+    setAspectMapState((prev) => {
+      if (prev.src !== src) return { src, map: { [pageNum]: nextAspect } };
+      const existing = prev.map[pageNum];
+      if (existing !== undefined && Math.abs(existing - nextAspect) <= 0.005) return prev;
+      return { src, map: { ...prev.map, [pageNum]: nextAspect } };
+    });
+  }, [src]);
 
   const jumpToPage = useCallback(
     (rawPage: number) => {
@@ -701,19 +724,20 @@ export function PdfReader({
           className="qe-pdf-page-input"
           value={pageInput}
           aria-label="当前页码"
-          onChange={(ev) => setPageInput(ev.target.value.replace(/[^\d]/g, ''))}
+          onChange={(ev) => setPageInputDraft(ev.target.value.replace(/[^\d]/g, ''))}
           onKeyDown={(ev) => {
             ev.stopPropagation();
             if (ev.key === 'Enter') {
               const n = Number(pageInput);
+              setPageInputDraft(null);
               if (n >= 1) jumpToPage(n);
               ev.currentTarget.blur();
             }
           }}
           onBlur={() => {
             const n = Number(pageInput);
+            setPageInputDraft(null);
             if (n >= 1) jumpToPage(n);
-            else setPageInput(String(currentPage));
           }}
         />
         <span className="qe-pdf-page-total">/ {numPages || '–'}</span>
@@ -1066,7 +1090,7 @@ export function PdfReader({
         </div>
       )}
 
-      <div ref={scrollRef} className="qe-pdf-scroll" onScroll={handleScroll}>
+      <div ref={attachScrollRef} className="qe-pdf-scroll" onScroll={handleScroll}>
         {loading && (
           <div className="qe-attachment-pdf-empty">正在加载 PDF 页面…</div>
         )}
@@ -1089,7 +1113,7 @@ export function PdfReader({
                       pdfDoc={pdfDoc}
                       pageNumber={leftPage}
                       targetWidth={targetWidth}
-                      defaultAspect={aspectCacheRef.current.get(leftPage) ?? effectiveDefaultAspect}
+                      defaultAspect={aspectMap[leftPage] ?? effectiveDefaultAspect}
                       rotation={rotation}
                       toolMode={toolMode}
                       annotations={annotationsByPage.get(leftPage) ?? []}
@@ -1097,7 +1121,7 @@ export function PdfReader({
                       selectedId={selectedId}
                       editingId={editingId}
                       readOnly={readOnly}
-                      scrollRoot={scrollRef.current}
+                      scrollRoot={scrollRootEl}
                       onMeasureAspect={handleMeasureAspect}
                       onAddAnnotation={handleAddAnnotation}
                       onSelectAnnotation={(id, startEdit) => {
@@ -1113,7 +1137,7 @@ export function PdfReader({
                         pdfDoc={pdfDoc}
                         pageNumber={rightPage}
                         targetWidth={targetWidth}
-                        defaultAspect={aspectCacheRef.current.get(rightPage) ?? effectiveDefaultAspect}
+                        defaultAspect={aspectMap[rightPage] ?? effectiveDefaultAspect}
                         rotation={rotation}
                         toolMode={toolMode}
                         annotations={annotationsByPage.get(rightPage) ?? []}
@@ -1121,7 +1145,7 @@ export function PdfReader({
                         selectedId={selectedId}
                         editingId={editingId}
                         readOnly={readOnly}
-                        scrollRoot={scrollRef.current}
+                        scrollRoot={scrollRootEl}
                         onMeasureAspect={handleMeasureAspect}
                         onAddAnnotation={handleAddAnnotation}
                         onSelectAnnotation={(id, startEdit) => {
@@ -1149,7 +1173,7 @@ export function PdfReader({
                     pdfDoc={pdfDoc}
                     pageNumber={pageNum}
                     targetWidth={targetWidth}
-                    defaultAspect={aspectCacheRef.current.get(pageNum) ?? effectiveDefaultAspect}
+                    defaultAspect={aspectMap[pageNum] ?? effectiveDefaultAspect}
                     rotation={rotation}
                     toolMode={toolMode}
                     annotations={annotationsByPage.get(pageNum) ?? []}
@@ -1157,7 +1181,7 @@ export function PdfReader({
                     selectedId={selectedId}
                     editingId={editingId}
                     readOnly={readOnly}
-                    scrollRoot={scrollRef.current}
+                    scrollRoot={scrollRootEl}
                     onMeasureAspect={handleMeasureAspect}
                     onAddAnnotation={handleAddAnnotation}
                     onSelectAnnotation={(id, startEdit) => {
