@@ -783,7 +783,13 @@ export function ActiveLiveBlock({
     return out.replaceAll('\u200B', '');
   };
 
-  const handleInput = () => {
+  const handleInput = (ev?: React.FormEvent<HTMLDivElement>) => {
+    const nativeInput = ev?.nativeEvent as InputEvent | undefined;
+    // Recover cleanly if macOS Emoji Picker (⌃⌘Space) or an IME fired `input` with `isComposing === false`
+    // without a preceding `compositionend`, so emojis and committed text are never dropped.
+    if (composingRef.current && nativeInput && !nativeInput.isComposing) {
+      composingRef.current = false;
+    }
     if (composingRef.current || readOnly) return;
     const el = elRef.current;
     if (!el) return;
@@ -1144,7 +1150,7 @@ export function ActiveLiveBlock({
       data-md-block-active-input=""
       data-placeholder={placeholder ?? labels.placeholder}
       data-empty={raw.length === 0 ? 'true' : 'false'}
-      onInput={handleInput}
+      onInput={(ev) => handleInput(ev)}
       onKeyDown={handleKeyDown}
       onClick={(ev) => {
         const sel = window.getSelection();
