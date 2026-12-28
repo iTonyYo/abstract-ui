@@ -27,6 +27,8 @@ export interface PdfReaderProps {
 const PDF_WORKER_SRC = '/pdf/pdf.worker.min.mjs';
 const PDF_CMAP_URL = '/pdf/cmaps/';
 const PDF_STANDARD_FONTS_URL = '/pdf/standard_fonts/';
+const PDF_WASM_URL = '/pdf/wasm/';
+const PDF_ICC_URL = '/pdf/iccs/';
 const STICKER_BASE_WIDTH_PX = 700;
 const MAX_CANVAS_SIDE = 4096;
 const MIN_ZOOM = 0.5;
@@ -446,12 +448,15 @@ export function PdfReader({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const pdfBytes = new Uint8Array(await res.arrayBuffer());
         if (cancelled) return;
-        pdfjs.GlobalWorkerOptions.workerSrc = PDF_WORKER_SRC;
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        pdfjs.GlobalWorkerOptions.workerSrc = `${origin}${PDF_WORKER_SRC}`;
         const task = pdfjs.getDocument({
           data: pdfBytes,
-          cMapUrl: PDF_CMAP_URL,
+          cMapUrl: `${origin}${PDF_CMAP_URL}`,
           cMapPacked: true,
-          standardFontDataUrl: PDF_STANDARD_FONTS_URL,
+          standardFontDataUrl: `${origin}${PDF_STANDARD_FONTS_URL}`,
+          wasmUrl: `${origin}${PDF_WASM_URL}`,
+          iccUrl: `${origin}${PDF_ICC_URL}`,
         });
         activeTask = task;
         const doc = await task.promise;
