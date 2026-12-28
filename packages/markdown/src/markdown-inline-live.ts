@@ -330,6 +330,79 @@ export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds
   };
 }
 
+export interface ActiveMathFenceBounds {
+  isSingleLine: boolean;
+  bodyStart: number;
+  bodyEnd: number;
+  hasClosingFence: boolean;
+  closeNeedsLeadingNewline: boolean;
+}
+
+/**
+ * Inspect display math block boundaries (`$$\n...\n$$`, unclosed `$$\n...`, or single-line `$$expr$$`)
+ * so live mode can hide `$$` fences while preserving exact raw UTF-16 offsets.
+ */
+export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds | null {
+  const src = raw ?? '';
+  const firstNl = src.indexOf('\n');
+  if (firstNl < 0) {
+    const single = /^(\s{0,3}\$\$)([\s\S]*?)(\$\$\s*)$/.exec(src);
+    if (single && src.trim().length >= 4) {
+      const bodyStart = single[1]!.length;
+      const bodyEnd = src.length - single[3]!.length;
+      if (bodyEnd >= bodyStart) {
+        return {
+          isSingleLine: true,
+          bodyStart,
+          bodyEnd,
+          hasClosingFence: true,
+          closeNeedsLeadingNewline: false,
+        };
+      }
+    }
+    if (/^\s{0,3}\$\$\s*$/.test(src)) {
+      return {
+        isSingleLine: false,
+        bodyStart: src.length,
+        bodyEnd: src.length,
+        hasClosingFence: false,
+        closeNeedsLeadingNewline: false,
+      };
+    }
+    return null;
+  }
+  const firstLine = src.slice(0, firstNl);
+  if (!/^\s{0,3}\$\$\s*$/.test(firstLine)) return null;
+  const bodyStart = firstNl + 1;
+  const lastNl = src.lastIndexOf('\n');
+  const lastLine = src.slice(lastNl + 1);
+  if (/^\s{0,3}\$\$\s*$/.test(lastLine)) {
+    if (lastNl === firstNl) {
+      return {
+        isSingleLine: false,
+        bodyStart,
+        bodyEnd: bodyStart,
+        hasClosingFence: true,
+        closeNeedsLeadingNewline: true,
+      };
+    }
+    return {
+      isSingleLine: false,
+      bodyStart,
+      bodyEnd: lastNl,
+      hasClosingFence: true,
+      closeNeedsLeadingNewline: false,
+    };
+  }
+  return {
+    isSingleLine: false,
+    bodyStart,
+    bodyEnd: src.length,
+    hasClosingFence: false,
+    closeNeedsLeadingNewline: false,
+  };
+}
+
 export function inspectActiveHeadingPrefix(
   raw: string,
 ): { level: number; prefixLen: number } | null {
@@ -1737,6 +1810,97 @@ export function compileActiveBlockSegments(
     return { kind: 'code', nodes, signature: serializeSignature(nodes, 'code:sym') };
   }
 
+  // 1a. Display math block (`$$...$$` or fenced `$$\n...\n$$`)
+  const mathBounds = inspectActiveMathFenceBounds(raw);
+  if (mathBounds) {
+    const nodes: ActiveDomNode[] = [];
+    if (!revealMarkSyntax) {
+      const bodyRaw = raw.slice(mathBounds.bodyStart, mathBounds.bodyEnd);
+      const bodyLines = splitLineRecords(bodyRaw);
+      for (let li = 0; li < bodyLines.length; li += 1) {
+        const rec = bodyLines[li]!;
+        const absStart = mathBounds.bodyStart + rec.start;
+        const absEnd = mathBounds.bodyStart + rec.end;
+        const lineStr = bodyRaw.slice(rec.start, rec.end);
+        if (rec.end > rec.start) {
+          nodes.push({
+            type: 'leaf',
+            kind: 'text',
+            rawStart: absStart,
+            rawEnd: absEnd,
+            text: lineStr,
+          });
+        } else {
+          nodes.push({
+            type: 'leaf',
+            kind: 'zwsp',
+            rawStart: absStart,
+            rawEnd: absEnd,
+            text: '\u200B',
+          });
+        }
+        if (rec.hasNewline) {
+          nodes.push({
+            type: 'leaf',
+            kind: 'text',
+            rawStart: absEnd,
+            rawEnd: absEnd + 1,
+            text: '\n',
+          });
+        }
+      }
+      if (nodes.length === 0) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'zwsp',
+          rawStart: mathBounds.bodyStart,
+          rawEnd: mathBounds.bodyStart,
+          text: '\u200B',
+        });
+      }
+      return {
+        kind: 'math',
+        nodes,
+        signature: serializeSignature(nodes, 'math:clean'),
+      };
+    }
+    const lines = splitLineRecords(raw);
+    for (let li = 0; li < lines.length; li += 1) {
+      const rec = lines[li]!;
+      const lineStr = raw.slice(rec.start, rec.end);
+      const isFence =
+        !mathBounds.isSingleLine &&
+        (li === 0 || (li === lines.length - 1 && /^\s{0,3}\$\$\s*$/.test(lineStr)));
+      if (rec.end > rec.start) {
+        nodes.push({
+          type: 'leaf',
+          kind: isFence ? 'syntax' : 'text',
+          rawStart: rec.start,
+          rawEnd: rec.end,
+          text: lineStr,
+        });
+      }
+      if (rec.hasNewline) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'text',
+          rawStart: rec.end,
+          rawEnd: rec.end + 1,
+          text: '\n',
+        });
+      } else if (rec.start === rec.end) {
+        nodes.push({
+          type: 'leaf',
+          kind: 'zwsp',
+          rawStart: rec.start,
+          rawEnd: rec.start,
+          text: '\u200B',
+        });
+      }
+    }
+    return { kind: 'math', nodes, signature: serializeSignature(nodes, 'math:sym') };
+  }
+
   // 1b. Indented 4-space / tab code block
   const allIndentedLines = splitLineRecords(raw);
   const isIndentedCode =
@@ -2124,7 +2288,9 @@ export function applyLiveBackspace(
   options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
   const revealMarkSyntax = options?.revealMarkSyntax ?? true;
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const fence = !revealMarkSyntax
+    ? inspectActiveCodeFenceBounds(raw) ?? inspectActiveMathFenceBounds(raw)
+    : null;
   if (fence) {
     const s = Math.max(fence.bodyStart, Math.min(Math.min(selStart, selEnd), fence.bodyEnd));
     const e = Math.max(fence.bodyStart, Math.min(Math.max(selStart, selEnd), fence.bodyEnd));
@@ -2205,7 +2371,9 @@ export function applyLiveDeleteForward(
   options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
   const revealMarkSyntax = options?.revealMarkSyntax ?? true;
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const fence = !revealMarkSyntax
+    ? inspectActiveCodeFenceBounds(raw) ?? inspectActiveMathFenceBounds(raw)
+    : null;
   if (fence) {
     const s = Math.max(fence.bodyStart, Math.min(Math.min(selStart, selEnd), fence.bodyEnd));
     const e = Math.max(fence.bodyStart, Math.min(Math.max(selStart, selEnd), fence.bodyEnd));
@@ -2287,7 +2455,9 @@ function prepareBackwardBlockDelete(
       heading: { prefixLen: number } | null;
       quoteLine: { prefixLen: number } | null;
     } {
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const fence = !revealMarkSyntax
+    ? inspectActiveCodeFenceBounds(raw) ?? inspectActiveMathFenceBounds(raw)
+    : null;
   const minClamp = fence ? fence.bodyStart : 0;
   const maxClamp = fence ? fence.bodyEnd : raw.length;
   const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
@@ -2374,7 +2544,9 @@ export function applyLiveDeleteWordForward(
   options?: { revealMarkSyntax?: boolean },
 ): LiveSelectionState {
   const revealMarkSyntax = options?.revealMarkSyntax ?? true;
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const fence = !revealMarkSyntax
+    ? inspectActiveCodeFenceBounds(raw) ?? inspectActiveMathFenceBounds(raw)
+    : null;
   const minClamp = fence ? fence.bodyStart : 0;
   const maxClamp = fence ? fence.bodyEnd : raw.length;
   const s = Math.max(minClamp, Math.min(Math.min(selStart, selEnd), maxClamp));
@@ -2514,7 +2686,9 @@ export function stepRawHorizontalArrow(
   options?: { revealMarkSyntax?: boolean },
 ): { handled: boolean; selStart: number; selEnd: number } {
   const revealMarkSyntax = options?.revealMarkSyntax ?? true;
-  const fence = !revealMarkSyntax ? inspectActiveCodeFenceBounds(raw) : null;
+  const fence = !revealMarkSyntax
+    ? inspectActiveCodeFenceBounds(raw) ?? inspectActiveMathFenceBounds(raw)
+    : null;
   if (fence) {
     const s = Math.max(fence.bodyStart, Math.min(selStart, fence.bodyEnd));
     const e = Math.max(fence.bodyStart, Math.min(selEnd, fence.bodyEnd));

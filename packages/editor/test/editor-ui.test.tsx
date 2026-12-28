@@ -5079,9 +5079,19 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(virtualInput!, { key: 'Enter' });
     sync();
     expect(latest).toBe('```typescript\n\n\n```\n\n\n');
+
+    // Cmd+Enter inside active code block also exits to a new paragraph outside the fence
+    latest = '```typescript\nconst x = 1;\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    const activeCode = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    fireEvent.keyDown(activeCode, { key: 'Enter', metaKey: true });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+    expect(latest).toBe('```typescript\nconst x = 1;\n```');
   });
 
-  test('fixes empty code typing fence leakage', () => {
+  test('fixes empty code/math typing fence leakage and math Enter/exit', () => {
     // 1. Typing inside empty ` ```hedddddd\n``` ` MUST insert between fences (never ` ```fdsafas `)
     let latest = '```hedddddd\n```';
     const { container, rerender } = render(
@@ -5096,5 +5106,36 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.input(activeCode);
     sync();
     expect(latest).toBe('```hedddddd\nfdsafas\n```');
+
+    // 3. Empty math block hides `$$`, types cleanly between fences, Enter adds newline (never splits!), Cmd+Enter exits
+    latest = '$$\n$$';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-math-block]')!);
+    const activeMath = container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!;
+    expect(activeMath.textContent?.replaceAll('\u200B', '')).not.toContain('$$');
+    expect(activeMath.getAttribute('data-body-empty')).toBe('true');
+    activeMath.querySelector('[data-rs]')!.firstChild!.textContent = 'x^2';
+    fireEvent.input(activeMath);
+    sync();
+    expect(latest).toBe('$$\nx^2\n$$');
+
+    const mathBody = container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!;
+    const mTxt = mathBody.querySelector('[data-rs]')!.firstChild!;
+    const mr = document.createRange();
+    mr.setStart(mTxt, mTxt.textContent!.length);
+    mr.collapse(true);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(mr);
+    fireEvent.mouseUp(mathBody);
+    fireEvent.keyDown(mathBody, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('$$\nx^2\n\n$$');
+
+    fireEvent.keyDown(container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!, {
+      key: 'Enter',
+      metaKey: true,
+    });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
   });
 });

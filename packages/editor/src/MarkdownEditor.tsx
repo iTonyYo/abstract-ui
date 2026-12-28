@@ -11,6 +11,7 @@ import {
   insertFootnote,
   insertHorizontalRule,
   inspectActiveCodeFenceBounds,
+  inspectActiveMathFenceBounds,
   isRawPhotoUrl,
   isSafeLiveUrl,
   nextFootnoteLabel,
@@ -1831,7 +1832,9 @@ export function MarkdownEditor({
             if (target < 0) return;
             const destBlock = doc.blocks[target]!;
             const destRaw = destBlock.raw;
-            const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+            const destFence = !revealHighlightSyntax
+              ? inspectActiveCodeFenceBounds(destRaw) ?? inspectActiveMathFenceBounds(destRaw)
+              : null;
             let destPos = destFence ? destFence.bodyEnd : destRaw.length;
             let destAffinity: 'upstream' | 'downstream' | undefined;
             if (caretX !== undefined && !destFence && editorRef.current) {
@@ -1853,7 +1856,9 @@ export function MarkdownEditor({
             if (target >= doc.blocks.length) return;
             const destBlock = doc.blocks[target]!;
             const destRaw = destBlock.raw;
-            const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+            const destFence = !revealHighlightSyntax
+              ? inspectActiveCodeFenceBounds(destRaw) ?? inspectActiveMathFenceBounds(destRaw)
+              : null;
             let destPos = destFence ? destFence.bodyStart : 0;
             let destAffinity: 'upstream' | 'downstream' | undefined;
             if (caretX !== undefined && !destFence && editorRef.current) {
@@ -2276,8 +2281,8 @@ export function MarkdownEditor({
       clientY: number,
     ): { offset: number; affinity?: 'upstream' | 'downstream' } => {
       const codeFence =
-        block.kind === 'code' && !revealHighlightSyntax
-          ? inspectActiveCodeFenceBounds(block.raw)
+        !revealHighlightSyntax && (block.kind === 'code' || block.kind === 'math')
+          ? inspectActiveCodeFenceBounds(block.raw) ?? inspectActiveMathFenceBounds(block.raw)
           : null;
       const minVisibleOffset =
         codeFence
@@ -3301,11 +3306,11 @@ export function MarkdownEditor({
       if (isBlankMarginTarget(root, target, ev.clientX)) {
         const hit = findBlockHitAtY(root, ev.clientY, true);
         if (hit) {
-          // Never hijack clicks/micro-jitters in the bottom canvas beneath a code block into a selection drag.
+          // Never hijack clicks/micro-jitters in the bottom canvas beneath a code or math block into a selection drag.
           const rr = hit.row.getBoundingClientRect();
           if (
             target?.hasAttribute('data-md-bottom-hit-zone') &&
-            hit.block.kind === 'code' &&
+            (hit.block.kind === 'code' || hit.block.kind === 'math') &&
             ev.clientY > rr.bottom + 2
           ) {
             return;
@@ -5572,7 +5577,13 @@ export function MarkdownEditor({
               initialCaretAffinity={activeSel.affinity}
               revealHighlightSyntax={revealHighlightSyntax}
               labels={labels}
-              placeholder={block.kind === 'code' ? '输入代码…' : undefined}
+              placeholder={
+                block.kind === 'math'
+                  ? '输入 LaTeX 公式…'
+                  : block.kind === 'code'
+                    ? '输入代码…'
+                    : undefined
+              }
               onChange={(nextRaw, s, e, undoKind) => {
                 const prevSel = { start: activeSel.start, end: activeSel.end };
                 if (nextRaw.length === 0) {
@@ -5937,7 +5948,9 @@ export function MarkdownEditor({
                 if (target >= 0 && target < doc.blocks.length) {
                   const destBlock = doc.blocks[target]!;
                   const destRaw = destBlock.raw;
-                  const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+                  const destFence = !revealHighlightSyntax
+                    ? inspectActiveCodeFenceBounds(destRaw) ?? inspectActiveMathFenceBounds(destRaw)
+                    : null;
                   let destPos =
                     dir < 0
                       ? (destFence ? destFence.bodyEnd : destRaw.length)
@@ -5963,7 +5976,11 @@ export function MarkdownEditor({
                   }
                   setActiveSel({ start: destPos, end: destPos, affinity: destAffinity });
                   setActiveIndexAt(target, destRaw);
-                } else if (dir === 1 && index === doc.blocks.length - 1 && block.kind === 'code') {
+                } else if (
+                  dir === 1 &&
+                  index === doc.blocks.length - 1 &&
+                  (block.kind === 'code' || block.kind === 'math')
+                ) {
                   virtualEmptyPersistRef.current = false;
                   virtualEmptyStateRef.current = { index: doc.blocks.length, slot: null, join: '\n\n' };
                   setVirtualEmptyIndex(doc.blocks.length);
@@ -6014,6 +6031,26 @@ export function MarkdownEditor({
                 </div>
               ) : block.kind === 'math' ? (
                 <div className="qe-math-block is-active">
+                  {!revealHighlightSyntax && (
+                    <div className="qe-math-header">
+                      <span>LaTeX</span>
+                      <div className="qe-code-actions">
+                        {parseMathBlockContent(block.raw) && (
+                          <button
+                            type="button"
+                            className="qe-code-copy"
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void navigator.clipboard?.writeText(parseMathBlockContent(block.raw));
+                            }}
+                          >
+                            {labels.copyCode}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {activeEl}
                   <div className="qe-math-block-preview" aria-live="polite">
                     <MathFormula tex={parseMathBlockContent(block.raw)} displayMode />

@@ -18,6 +18,7 @@ import {
   insertFootnote,
   inspectActiveCodeFenceBounds,
   inspectActiveHeadingPrefix,
+  inspectActiveMathFenceBounds,
   inspectActiveQuoteLinePrefix,
   LiveUndoHistory,
   stepRawHorizontalArrow,
@@ -576,8 +577,8 @@ export function ActiveLiveBlock({
       el.setAttribute('data-block-cls', cls ?? '');
       el.setAttribute('data-empty', nextRaw.length === 0 ? 'true' : 'false');
       const bodyFence =
-        !revealHighlightSyntax && cls === 'code'
-          ? inspectActiveCodeFenceBounds(nextRaw)
+        !revealHighlightSyntax && (cls === 'code' || cls === 'math')
+          ? inspectActiveCodeFenceBounds(nextRaw) ?? inspectActiveMathFenceBounds(nextRaw)
           : null;
       el.setAttribute(
         'data-body-empty',
@@ -828,11 +829,13 @@ export function ActiveLiveBlock({
       return;
     }
 
-    const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(prevRaw) : null;
+    const fence = !revealHighlightSyntax
+      ? inspectActiveCodeFenceBounds(prevRaw) ?? inspectActiveMathFenceBounds(prevRaw)
+      : null;
     const isPureInsert = visDelStart === visDelEnd;
     let rawDelStart: number;
     if (isPureInsert && leaves.length === 0 && zwspAnchors.length > 0) {
-      // Empty hidden-fence blocks (e.g. ` ```lang\n``` `) have no visible text leaves;
+      // Empty hidden-fence blocks (e.g. ` ```lang\n``` ` or `$$\n$$`) have no visible text leaves;
       // map straight to the ZWSP caret anchor instead of falling back to `prevRaw.length` (after closing fence!).
       const caretAnchor = zwspAnchors.find((a) => a.rawOffset === selRef.current.start);
       rawDelStart = (caretAnchor ?? zwspAnchors[0]!).rawOffset;
@@ -890,7 +893,8 @@ export function ActiveLiveBlock({
         selectionEnd: end,
       };
       if ((k === 'a' || code === 'KeyA') && !ev.shiftKey && !revealHighlightSyntax) {
-        const fence = inspectActiveCodeFenceBounds(curRaw);
+        const fence =
+          inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw);
         if (fence) {
           ev.preventDefault();
           selRef.current = { start: fence.bodyStart, end: fence.bodyEnd };
@@ -1007,7 +1011,9 @@ export function ActiveLiveBlock({
     }
 
     const firstQuote = inspectActiveQuoteLinePrefix(curRaw, 0);
-    const fenceBounds = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(curRaw) : null;
+    const fenceBounds = !revealHighlightSyntax
+      ? inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw)
+      : null;
     const headingPrefix = !revealHighlightSyntax ? inspectActiveHeadingPrefix(curRaw) : null;
     if (ev.key === 'ArrowUp') {
       const visualUp = isCaretOnVisualLineEdge(elRef.current, 'first');
@@ -1085,14 +1091,43 @@ export function ActiveLiveBlock({
     }
 
     const cls = activeBlockClass(curRaw);
-    if (ev.key === 'Enter' && cls === 'code') {
+    if (ev.key === 'Enter' && (cls === 'code' || cls === 'math')) {
       ev.preventDefault();
+      if (mod && !ev.altKey && !ev.shiftKey && onNavigateBlock) {
+        onNavigateBlock(1);
+        return;
+      }
       if (fenceBounds) {
         const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
         const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
+        const isSingleMath = cls === 'math' && 'isSingleLine' in fenceBounds && fenceBounds.isSingleLine;
+        if (isSingleMath) {
+          const inner = curRaw.slice(fenceBounds.bodyStart, s) + '\n' + curRaw.slice(e, fenceBounds.bodyEnd);
+          const nextRaw = `$$\n${inner}\n$$`;
+          const caret = 3 + (s - fenceBounds.bodyStart) + 1;
+          applyEdit(nextRaw, caret, caret, 'boundary');
+          return;
+        }
         const extra = fenceBounds.closeNeedsLeadingNewline ? '\n\n' : '\n';
         const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
         const caret = s + 1;
+        applyEdit(nextRaw, caret, caret, 'boundary');
+        return;
+      }
+      if (cls === 'math') {
+        const mathRawBounds = inspectActiveMathFenceBounds(curRaw);
+        if (mathRawBounds?.isSingleLine) {
+          const inner =
+            curRaw.slice(mathRawBounds.bodyStart, Math.max(mathRawBounds.bodyStart, Math.min(start, mathRawBounds.bodyEnd))) +
+            '\n' +
+            curRaw.slice(Math.max(mathRawBounds.bodyStart, Math.min(end, mathRawBounds.bodyEnd)), mathRawBounds.bodyEnd);
+          const nextRaw = `$$\n${inner}\n$$`;
+          const caret = 3 + Math.max(0, start - mathRawBounds.bodyStart) + 1;
+          applyEdit(nextRaw, caret, caret, 'boundary');
+          return;
+        }
+        const nextRaw = curRaw.slice(0, start) + '\n' + curRaw.slice(end);
+        const caret = start + 1;
         applyEdit(nextRaw, caret, caret, 'boundary');
         return;
       }
@@ -1235,7 +1270,9 @@ export function ActiveLiveBlock({
         if (!rawText) return;
         const text = rawText.replace(/\r\n?/g, '\n');
         const curRaw = lastRawRef.current;
-        const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(curRaw) : null;
+        const fence = !revealHighlightSyntax
+          ? inspectActiveCodeFenceBounds(curRaw) ?? inspectActiveMathFenceBounds(curRaw)
+          : null;
         const s = fence
           ? Math.max(fence.bodyStart, Math.min(selRef.current.start, fence.bodyEnd))
           : selRef.current.start;
