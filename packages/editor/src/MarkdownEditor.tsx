@@ -169,6 +169,8 @@ export interface MarkdownEditorProps {
   activeTagDraft?: AnnotationDraft | null;
   /** Whether clicking inside inline style tokens reveals raw Markdown syntax markers (default: false). */
   revealHighlightSyntax?: boolean;
+  /** Whether selecting body text shows the floating high-frequency action toolbar (default: true). */
+  selectionToolbarEnabled?: boolean;
   /** Optional editor content width override in px (clamped 480..1600) or `'full'` for edge-to-edge measure. */
   measureWidth?: number | 'full' | null;
   /** Optional default metadata embedded when exporting whiteboard blocks as images. */
@@ -787,6 +789,7 @@ export function MarkdownEditor({
   focusedAnnotation,
   activeTagDraft = null,
   revealHighlightSyntax = false,
+  selectionToolbarEnabled = true,
   measureWidth = null,
   exportMetaDefaults,
   whiteboardDocId,
@@ -2575,7 +2578,10 @@ export function MarkdownEditor({
   // Show a zero-flicker frosted icon toolbar above settled non-collapsed selections (format + copy + tag).
   // Suppresses mid-drag popup and seamlessly promotes active-block drags across block boundaries (Bear-style).
   useEffect(() => {
-    if (mode !== 'live') return;
+    if (mode !== 'live' || !selectionToolbarEnabled) {
+      setSelectionFab(null);
+      return;
+    }
     let raf = 0;
     const findBlockHitAtY = (
       root: HTMLElement,
@@ -2831,6 +2837,7 @@ export function MarkdownEditor({
     readOnly,
     resolveBlockOffsetAtClientPoint,
     resolveBlockSelectionPoint,
+    selectionToolbarEnabled,
     setActiveIndexAt,
   ]);
 
@@ -4768,7 +4775,7 @@ export function MarkdownEditor({
         />
       )}
 
-      {selectionFab && (
+      {selectionToolbarEnabled && selectionFab && (
         <div
           role="toolbar"
           aria-label="选区操作工具栏"
