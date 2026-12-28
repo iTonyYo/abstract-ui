@@ -762,6 +762,169 @@ function updateFencedCodeLanguage(raw: string, nextLang: string): string {
   return nl < 0 ? nextFirst : `${nextFirst}${raw.slice(nl)}`;
 }
 
+const CODE_LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'text' },
+  { value: 'typescript', label: 'typescript' },
+  { value: 'tsx', label: 'tsx' },
+  { value: 'javascript', label: 'javascript' },
+  { value: 'jsx', label: 'jsx' },
+  { value: 'python', label: 'python' },
+  { value: 'rust', label: 'rust' },
+  { value: 'go', label: 'go' },
+  { value: 'bash', label: 'bash' },
+  { value: 'shell', label: 'shell' },
+  { value: 'json', label: 'json' },
+  { value: 'yaml', label: 'yaml' },
+  { value: 'toml', label: 'toml' },
+  { value: 'sql', label: 'sql' },
+  { value: 'html', label: 'html' },
+  { value: 'css', label: 'css' },
+  { value: 'markdown', label: 'markdown' },
+  { value: 'swift', label: 'swift' },
+  { value: 'c', label: 'c' },
+  { value: 'cpp', label: 'cpp' },
+  { value: 'java', label: 'java' },
+  { value: 'kotlin', label: 'kotlin' },
+  { value: 'dockerfile', label: 'dockerfile' },
+  { value: 'nginx', label: 'nginx' },
+  { value: 'graphql', label: 'graphql' },
+  { value: 'xml', label: 'xml' },
+  { value: 'diff', label: 'diff' },
+];
+
+function CodeLanguageSelect({
+  value,
+  colorScheme = 'dark',
+  onChange,
+}: {
+  value: string;
+  colorScheme?: 'light' | 'dark';
+  onChange: (nextLang: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const normalized = value.trim();
+
+  const options = useMemo(() => {
+    if (!normalized || CODE_LANGUAGE_OPTIONS.some((o) => o.value === normalized)) {
+      return CODE_LANGUAGE_OPTIONS;
+    }
+    return [{ value: normalized, label: normalized }, ...CODE_LANGUAGE_OPTIONS];
+  }, [normalized]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setOpen(false);
+      }
+    };
+    const onScrollOrResize = () => setOpen(false);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [open]);
+
+  const toggleMenu = (ev: React.MouseEvent<HTMLButtonElement>) => {
+    ev.stopPropagation();
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const r = ev.currentTarget.getBoundingClientRect();
+    const menuW = 160;
+    const menuH = 280;
+    const top = r.bottom + 4 + menuH > window.innerHeight && r.top > menuH + 8
+      ? Math.max(8, r.top - menuH - 4)
+      : r.bottom + 4;
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.left));
+    setPos({ top, left });
+    setOpen(true);
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className="qe-code-lang-btn"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="代码语言"
+        data-md-code-lang-btn=""
+        onMouseDown={(ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }}
+        onClick={toggleMenu}
+      >
+        <span>{normalized || 'text'}</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4.5 6 7.5 9 4.5" />
+        </svg>
+      </button>
+      {open && pos && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={menuRef}
+          className="qe-root qe-code-lang-menu"
+          data-color-scheme={colorScheme}
+          data-md-code-lang-menu=""
+          role="listbox"
+          aria-label="选择代码语言"
+          style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
+          onMouseDown={(ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }}
+        >
+          {options.map((opt) => {
+            const active = (normalized || '') === opt.value;
+            return (
+              <button
+                key={opt.value || '__text__'}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-md-code-lang-option={opt.value || 'text'}
+                className={`qe-code-lang-option${active ? ' is-active' : ''}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setOpen(false);
+                  onChange(opt.value);
+                }}
+              >
+                <span>{opt.label}</span>
+                {active && (
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m3 8.5 3.2 3.2L13 4.8" />
+                  </svg>
+                )}
+              </button>
+            );
+          })}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
 function CodeBlockView({
   raw,
   labels,
@@ -2112,19 +2275,26 @@ export function MarkdownEditor({
       clientX: number,
       clientY: number,
     ): { offset: number; affinity?: 'upstream' | 'downstream' } => {
+      const codeFence =
+        block.kind === 'code' && !revealHighlightSyntax
+          ? inspectActiveCodeFenceBounds(block.raw)
+          : null;
+      const minVisibleOffset =
+        codeFence
+          ? codeFence.bodyStart
+          : block.kind === 'heading'
+            ? /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0
+            : block.kind === 'quote'
+              ? /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0
+              : 0;
+      const maxVisibleOffset = codeFence ? codeFence.bodyEnd : block.raw.length;
       if (typeof document === 'undefined' || (clientX === 0 && clientY === 0)) {
-        return { offset: block.raw.length };
+        return { offset: maxVisibleOffset };
       }
       const contentEl = row.matches('.qe-block-rendered')
         ? row
         : row.querySelector<HTMLElement>('.qe-block-rendered') ?? row;
-      const minVisibleOffset =
-        block.kind === 'heading'
-          ? /^\s{0,3}#{1,6}[ \t]+/.exec(block.raw)?.[0].length ?? 0
-          : block.kind === 'quote'
-            ? /^\s{0,3}>\s?/.exec(block.raw)?.[0].length ?? 0
-            : 0;
-      const clampRaw = (v: number) => Math.max(minVisibleOffset, Math.min(block.raw.length, v));
+      const clampRaw = (v: number) => Math.max(minVisibleOffset, Math.min(maxVisibleOffset, v));
 
       const probeCaret = (x: number, y: number): { node: Node; offset: number } | null => {
         const docAny = document as Document & {
@@ -3012,7 +3182,7 @@ export function MarkdownEditor({
       clientX: number,
     ): boolean => {
       if (!target) return false;
-      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette], [data-scroll-rail]')) return false;
+      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette], [data-md-code-lang-menu], [data-scroll-rail]')) return false;
       const scrollHost =
         root.parentElement && root.parentElement.classList.contains('ed-editor-scroll')
           ? root.parentElement
@@ -4861,7 +5031,7 @@ export function MarkdownEditor({
         if (!ev.currentTarget.contains(rel)) {
           // Persist pending blank lines only when focus moves to another real DOM target,
           // so OS Emoji Picker (relatedTarget === null) never collapses the line under the caret.
-          if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette]')) {
+          if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette], [data-md-code-lang-menu]')) {
             persistPendingVirtualBlank();
           }
           onFlush?.();
@@ -5843,26 +6013,21 @@ export function MarkdownEditor({
                 <div className="qe-code-wrap is-active">
                   <div className="qe-code-header">
                     {activeFence ? (
-                      <input
-                        type="text"
-                        className="qe-code-lang-input"
+                      <CodeLanguageSelect
                         value={activeFence.lang}
-                        placeholder="text"
-                        aria-label="代码语言"
-                        onMouseDown={(ev) => ev.stopPropagation()}
-                        onClick={(ev) => ev.stopPropagation()}
-                        onKeyDown={(ev) => {
-                          if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
-                            ev.preventDefault();
-                            setActiveSel({ start: activeFence.bodyStart, end: activeFence.bodyStart });
-                            setSyncRev((r) => r + 1);
-                          }
-                        }}
-                        onChange={(ev) => {
-                          const nextRaw = updateFencedCodeLanguage(block.raw, ev.target.value);
+                        colorScheme={colorScheme}
+                        onChange={(nextLang) => {
+                          const nextRaw = updateFencedCodeLanguage(block.raw, nextLang);
+                          const nextFence = inspectActiveCodeFenceBounds(nextRaw);
                           const delta = nextRaw.length - block.raw.length;
-                          const ns = Math.max(0, activeSel.start + delta);
-                          const ne = Math.max(ns, activeSel.end + delta);
+                          const rawStart = Math.max(0, activeSel.start + delta);
+                          const rawEnd = Math.max(rawStart, activeSel.end + delta);
+                          const ns = nextFence
+                            ? Math.max(nextFence.bodyStart, Math.min(rawStart, nextFence.bodyEnd))
+                            : rawStart;
+                          const ne = nextFence
+                            ? Math.max(ns, Math.min(rawEnd, nextFence.bodyEnd))
+                            : rawEnd;
                           setActiveSel({ start: ns, end: ne });
                           setActiveIndexAt(index, nextRaw);
                           setSyncRev((r) => r + 1);

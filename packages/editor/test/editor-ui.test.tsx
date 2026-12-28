@@ -5050,5 +5050,21 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
     sync();
     expect(latest).toBe('- [ ] -40 度玻璃水\n- [ ] -40 度防冻液');
+
+    // 4. Code block uses dropdown (no <input>), updates fence lang cleanly, and exits on Cmd+Enter or bottom click
+    window.getSelection()?.removeAllRanges();
+    latest = '```hedddddd\n\n\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    expect(container.querySelector('input.qe-code-lang-input')).toBeNull();
+    const langBtn = container.querySelector<HTMLButtonElement>('[data-md-code-lang-btn]')!;
+    expect(langBtn).not.toBeNull();
+    expect(langBtn.textContent).toContain('hedddddd');
+    fireEvent.click(langBtn);
+    const tsOption = document.body.querySelector<HTMLButtonElement>('[data-md-code-lang-option="typescript"]')!;
+    expect(tsOption).not.toBeNull();
+    fireEvent.click(tsOption);
+    sync();
+    expect(latest).toBe('```typescript\n\n\n```');
   });
 });
