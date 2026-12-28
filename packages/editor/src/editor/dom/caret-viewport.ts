@@ -1,8 +1,8 @@
 /**
- * CaretViewportCoordinator:
- * Keeps the active caret (including empty-line ZWSP nodes) visibly inside the scroll container
- * (`.ed-editor-scroll` or nearest scrollable ancestor), accounting for sticky headers and the
- * floating `EditorFormatBar`, and keeps `scrollLeft` synced inside horizontally scrollable code blocks.
+ * CaretViewportCoordinator (0 React):
+ * Keeps the active caret visibly inside the scroll container (`.ed-editor-scroll` or nearest
+ * scrollable ancestor), accounting for sticky headers and the floating `EditorFormatBar`, and
+ * keeps `scrollLeft` synced inside horizontally scrollable code blocks.
  */
 
 export interface CaretScrollOptions {
@@ -49,7 +49,6 @@ function measureCaretClientRect(activeEl: HTMLElement): DOMRect | null {
   const bbox = range.getBoundingClientRect();
   if (bbox && bbox.height > 0) return bbox;
 
-  // Fallback for empty / ZWSP lines where Range.getClientRects() may collapse in some browsers.
   const containerEl =
     range.startContainer.nodeType === Node.ELEMENT_NODE
       ? (range.startContainer as HTMLElement)
@@ -94,7 +93,6 @@ function measureBottomOverlayTop(scrollRect: DOMRect): number {
   return bottomBound;
 }
 
-/** Ensure the active caret is visible both vertically (scroll container) and horizontally (code block). */
 export function ensureCaretVisibleInViewport(
   activeEl: HTMLElement | null,
   opts?: CaretScrollOptions,
@@ -105,7 +103,6 @@ export function ensureCaretVisibleInViewport(
 
   let scrolled = false;
 
-  // 1. Horizontal scroll inside `white-space: pre; overflow-x: auto` code/math blocks.
   const horizContainer =
     activeEl.matches('[data-block-cls="code"], [data-block-cls="math"]') &&
     activeEl.scrollWidth > activeEl.clientWidth + 1
@@ -126,7 +123,6 @@ export function ensureCaretVisibleInViewport(
     }
   }
 
-  // 2. Vertical scroll inside `.ed-editor-scroll` (or nearest scrollable ancestor).
   const scrollContainer = findVerticalScrollContainer(activeEl);
   if (!scrollContainer || scrollContainer.clientHeight <= 0) {
     return scrolled;

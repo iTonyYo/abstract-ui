@@ -4,7 +4,7 @@ import {
   BEAR_HIGHLIGHT_SWATCHES,
   type BearHighlightColor,
   type MarkdownFormatCommand,
-} from './MarkdownEditor.tsx';
+} from './editor/model/format-commands.ts';
 
 export interface FormatBarPos {
   x: number;

@@ -1,11 +1,18 @@
 /**
- * Directed real-time selection model & DOM <-> Raw boundary mapper.
+ * Directed real-time selection model & DOM <-> Raw boundary mapper (0 React).
  * - Replaces undirected `{ start, end }` with `DirectedSelection` (`anchor`, `focus`, `affinity`).
  * - Fixes the `\n` leaf `offset = 1` ambiguity so line-start positions always land on the
  *   current line's first editable text/ZWSP node at `offset = 0`.
- * - Respects macOS Cocoa Ctrl+ movement keys (`Ctrl+A/E/N/P/F/B/D/H/K`).
  * - Strictly guards vertical cross-block arrow jumps so `Shift+↑/↓` selection never jumps out.
  */
+
+import type { ShortcutKeyEvent } from '../model/platform.ts';
+
+export {
+  hasPrimaryCommandModifier,
+  isMacCocoaControlMovement,
+  isMacPlatform,
+} from '../model/platform.ts';
 
 export type DirectedSelection =
   | {
@@ -31,35 +38,6 @@ export function normalizeTextSelection(anchor: number, focus: number): {
   return anchor <= focus
     ? { start: anchor, end: focus, isBackward: false }
     : { start: focus, end: anchor, isBackward: true };
-}
-
-export function isMacPlatform(): boolean {
-  if (typeof navigator === 'undefined') return true;
-  const plat = (navigator.platform || navigator.userAgent || '').toLowerCase();
-  return plat.includes('mac') || plat.includes('iphone') || plat.includes('ipad');
-}
-
-const MAC_COCOA_CONTROL_KEYS = new Set(['a', 'e', 'n', 'p', 'f', 'b', 'd', 'h', 'k']);
-
-/**
- * On macOS, `Ctrl+A/E/N/P/F/B/D/H/K` (without Cmd/Alt) are native Cocoa caret movements,
- * not app shortcuts (`Cmd+A` is Select All; `Ctrl+A` moves to line start).
- */
-export function isMacCocoaControlMovement(ev: KeyboardEvent | React.KeyboardEvent): boolean {
-  if (!isMacPlatform()) return false;
-  if (!ev.ctrlKey || ev.metaKey || ev.altKey) return false;
-  return MAC_COCOA_CONTROL_KEYS.has(ev.key.toLowerCase());
-}
-
-/**
- * Detect whether a keydown should be treated as a platform primary modifier command
- * (avoiding treating macOS `Ctrl+A` as `Cmd+A`).
- */
-export function hasPrimaryCommandModifier(ev: KeyboardEvent | React.KeyboardEvent): boolean {
-  if (isMacPlatform()) {
-    return ev.metaKey && !ev.ctrlKey;
-  }
-  return ev.ctrlKey || ev.metaKey;
 }
 
 function isNewlineLeafElement(el: HTMLElement | null): boolean {
@@ -97,7 +75,6 @@ export function readDomTextOffset(root: HTMLElement, targetNode: Node, targetOff
     }
   }
 
-  // Element-node boundary (e.g., triple-click, Cmd+A, or dragging across spans)
   const pt = document.createRange();
   try {
     pt.setStart(targetNode, targetOffset);
@@ -130,9 +107,8 @@ export function readDomTextOffset(root: HTMLElement, targetNode: Node, targetOff
 
 /**
  * Map a raw UTF-16 offset to a concrete DOM text node & offset inside `root`.
- * CRITICAL newline-boundary invariant:
  * When `rawOffset` sits at the start of a line (equal to the previous `\n` leaf's `data-re`),
- * NEVER stop at the `\n` text node's `offset = 1`; prefer the next editable text/ZWSP leaf at `offset = 0`!
+ * prefer the next editable text/ZWSP leaf at `offset = 0`.
  */
 export function findDomPosition(
   root: HTMLElement,
@@ -157,13 +133,10 @@ export function findDomPosition(
 
     if (rawOffset >= start && rawOffset <= end) {
       const off = start === end ? 0 : Math.min(textLen, rawOffset - start);
-      // Skip landing at offset 1 of a `\n` leaf so the browser renders the caret on the NEW line, not glued to prev line end.
       if (!opts?.preferUpstreamNewline && isNlLeaf && off === 1 && rawOffset === end) {
         newlineEndFallback = { node: textNode, offset: 1 };
         continue;
       }
-      // If landing at the exact end of a non-ZWSP span immediately before a ZWSP or next-line text node,
-      // prefer the non-newline editable node.
       return { node: textNode, offset: off };
     }
     const dist = Math.min(Math.abs(rawOffset - start), Math.abs(rawOffset - end));
@@ -248,22 +221,15 @@ export function isCaretOnVisualLineEdge(
 
 /** Strict guard: cross-block vertical arrow jumps only fire on unmodified collapsed carets. */
 export function isPlainCollapsedVerticalArrow(
-  ev: KeyboardEvent | React.KeyboardEvent,
+  ev: ShortcutKeyEvent,
   anchor: number,
   focus: number,
 ): boolean {
-  return (
-    !ev.shiftKey &&
-    !ev.metaKey &&
-    !ev.ctrlKey &&
-    !ev.altKey &&
-    anchor === focus
-  );
+  return !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey && anchor === focus;
 }
 
 /**
- * Restore the DOM caret/selection directly onto a mounted editable block element
- * (used when clicking bottom blank space below an already-mounted virtual empty row).
+ * Restore the DOM caret/selection directly onto a mounted editable block element.
  */
 export function restoreDomSelectionInElement(
   el: HTMLElement,

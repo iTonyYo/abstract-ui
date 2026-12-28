@@ -1,6 +1,6 @@
 /**
  * Markdown formatting command definitions, highlight swatches, and platform-aware
- * keyboard shortcut resolvers (respecting macOS Cocoa Ctrl+ cursor movement keys).
+ * keyboard shortcut resolvers (0 DOM, 0 React).
  */
 
 import {
@@ -27,7 +27,7 @@ import {
   type LiveInlineNode,
   type MarkdownEditState,
 } from '@qipao/markdown';
-import { isMacPlatform } from './selection-controller.ts';
+import { hasPrimaryCommandModifier, isMacPlatform, type ShortcutKeyEvent } from './platform.ts';
 
 export type MarkdownFormatCommand =
   | 'bold'
@@ -167,13 +167,11 @@ export function applyFormatCommandToState(
 export { setHeadingLevel };
 
 /** Check whether `ev` uses the platform primary modifier (`Cmd` on macOS, `Ctrl` or `Meta` elsewhere). */
-export function isPrimaryMod(ev: KeyboardEvent | React.KeyboardEvent): boolean {
-  return isMacPlatform() ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey || ev.metaKey;
+export function isPrimaryMod(ev: ShortcutKeyEvent): boolean {
+  return hasPrimaryCommandModifier(ev);
 }
 
-export function resolveBlockFormatShortcut(
-  ev: KeyboardEvent | React.KeyboardEvent,
-): MarkdownFormatCommand | null {
+export function resolveBlockFormatShortcut(ev: ShortcutKeyEvent): MarkdownFormatCommand | null {
   const k = ev.key.toLowerCase();
   const code = ev.code;
   const mac = isMacPlatform();
@@ -213,9 +211,7 @@ export function resolveBlockFormatShortcut(
   return null;
 }
 
-export function resolveInlineShortcut(
-  ev: KeyboardEvent | React.KeyboardEvent,
-): InlineFormatCommand | null {
+export function resolveInlineShortcut(ev: ShortcutKeyEvent): InlineFormatCommand | null {
   if (!isPrimaryMod(ev) || ev.altKey) return null;
   const k = ev.key.toLowerCase();
   const code = ev.code;

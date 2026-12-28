@@ -1,5 +1,5 @@
 /**
- * Per-block keyboard behavior strategies extracted from `ActiveLiveBlock.tsx`:
+ * Per-block keyboard behavior strategies (0 DOM, 0 React):
  * - Code/Math blocks: auto-indent, multi-line Tab/Shift+Tab, 2nd Enter preserves blank line,
  *   3rd consecutive empty Enter trims trailing 2 empty lines & exits, Cmd/Ctrl+Enter exits below,
  *   Shift+Cmd/Ctrl+Enter opens line above.
@@ -25,7 +25,7 @@ import {
   type ActiveMathFenceBounds,
   type FenceInputRuleResult,
 } from '@qipao/markdown';
-import { isMacPlatform } from './selection-controller.ts';
+import { isMacPlatform } from './platform.ts';
 
 export interface BlockEnterContext {
   curRaw: string;
@@ -111,8 +111,6 @@ export function resolveBlockEnterAction(ctx: BlockEnterContext): BlockEnterActio
       const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
       const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
       const isSingleMath = cls === 'math' && 'isSingleLine' in fenceBounds && fenceBounds.isSingleLine;
-      // Only exit on the 3rd consecutive empty Enter (body already ends with `\n\n`, i.e. 2 blank lines).
-      // Pressing Enter 1 or 2 times preserves blank lines inside the block!
       if (
         !shiftKey &&
         s === e &&
@@ -159,7 +157,6 @@ export function resolveBlockEnterAction(ctx: BlockEnterContext): BlockEnterActio
       return { type: 'edit', raw: nextRaw, selStart: start + 1, selEnd: start + 1 };
     }
 
-    // Indented 4-space / tab code block: only exit on 3rd consecutive empty Enter (2 blank lines already).
     if (!shiftKey && start === end && end === curRaw.length) {
       const matchTwoEmpty = hasTwoTrailingEmptyIndentedLines(curRaw);
       if (matchTwoEmpty) {
@@ -221,7 +218,6 @@ export function resolveBlockEnterAction(ctx: BlockEnterContext): BlockEnterActio
         }
         return { type: 'edit', raw: `${before}\n${after}`, selStart: before.length, selEnd: before.length };
       }
-      // Enter at visual start of first quote line creates a blank line above (matching existing contract).
       if (firstQuote && !ctx.revealHighlightSyntax && lineStart === 0 && start <= firstQuote.prefixLen && ctx.hasSplitBlock) {
         return { type: 'splitBlock', left: '', right: curRaw, kind: 'block' };
       }
@@ -236,7 +232,6 @@ export function resolveBlockEnterAction(ctx: BlockEnterContext): BlockEnterActio
   const isListCls = cls === 'list' || cls === 'ol' || cls === 'todo';
   if (isListCls) {
     if (shiftKey) {
-      // Find owning item header line so soft breaks align under its actual indent depth.
       const lineStart = curRaw.lastIndexOf('\n', start - 1) + 1;
       let headerLine = curRaw.slice(lineStart, curRaw.indexOf('\n', lineStart) < 0 ? curRaw.length : curRaw.indexOf('\n', lineStart));
       if (/^[ \t]+/.test(headerLine) && !/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/.test(headerLine)) {
@@ -302,7 +297,6 @@ export function resolveBlockEnterAction(ctx: BlockEnterContext): BlockEnterActio
     return { type: 'edit', raw: nextRaw, selStart: start + 1, selEnd: start + 1 };
   }
 
-  // Check Fence InputRule (` ``` `, ` ```ts `, `~~~`, `$$`) on Enter!
   if (cls === null && start === end && ctx.hasFenceInputRule) {
     const rule = tryApplyFenceInputRule(curRaw, start);
     if (rule) {

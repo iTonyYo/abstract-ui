@@ -1,0 +1,363 @@
+import { describe, expect, test } from 'bun:test';
+import { StrictMode, createElement } from 'react';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { parseMarkdownDocument } from '@qipao/markdown';
+import {
+  alignActiveBlockIndex,
+  blockCursor,
+  gapCursor,
+  IDLE_CURSOR,
+  toUndoCursor,
+  txClearPendingSoftNl,
+  txPersistPendingVirtualBlank,
+  txSealFenceDraft,
+} from '../src/editor/model/cursor-types.ts';
+import {
+  txBuildImageInsert,
+  txCommitBlock,
+  txDeleteBlock,
+  txEmptyDocChange,
+  txFenceInputRule,
+  txOpenLineAbove,
+  txOpenLineBelow,
+} from '../src/editor/model/block-transactions.ts';
+import { useEditorSession } from '../src/editor/model/session-store.ts';
+import { txCommitVirtualBlock, txGapDeleteAtEnd, txGapMergeWithPrev, txGapSplitBlock } from '../src/editor/model/gap-transactions.ts';
+import { txActiveChange, txActiveDeleteAtEnd, txActiveMergeWithPrev, txActiveSplitBlock } from '../src/editor/model/active-edit-transactions.ts';
+import {
+  applyAstInlineFormatToBlock,
+  computeInlineFormatTransaction,
+  inspectBlockSliceFormats,
+  inspectSelectionFormats,
+} from '../src/editor/model/inline-ast-commands.ts';
+import {
+  computeDeleteSelectionTransaction,
+  computeInsertSnippetTransaction,
+  computeTextDragTransaction,
+} from '../src/editor/model/selection-transactions.ts';
+import { computeHostFormatTransaction } from '../src/editor/model/host-format-transaction.ts';
+import { computeBlockOffsets, computeUtf16Splice } from '../src/editor/model/doc-blocks.ts';
+
+describe('@qipao/editor pure model layer unit tests', () => {
+  test('EditorCursorMode discriminated union aligns across remote insertions and maps undo cursors cleanly', () => {
+    const blocks = parseMarkdownDocument('顶部远端插入\n\n目标段落\n\n尾部').blocks;
+    expect(alignActiveBlockIndex(blocks, IDLE_CURSOR)).toBeNull();
+    expect(alignActiveBlockIndex(blocks, gapCursor(1, 0))).toBeNull();
+    expect(alignActiveBlockIndex(blocks, blockCursor(0, '目标段落'))).toBe(1);
+    expect(alignActiveBlockIndex(blocks, blockCursor(99, '不存在'))).toBe(2);
+
+    expect(toUndoCursor(IDLE_CURSOR, { start: 3, end: 5 })).toEqual({
+      activeIndex: null,
+      selStart: 0,
+      selEnd: 0,
+      virtualEmptyIndex: null,
+    });
+    expect(toUndoCursor(gapCursor(2, 1), { start: 3, end: 5 })).toEqual({
+      activeIndex: null,
+      selStart: 0,
+      selEnd: 0,
+      virtualEmptyIndex: 2,
+    });
+    expect(toUndoCursor(blockCursor(1, 'abc'), { start: 1, end: 3 })).toEqual({
+      activeIndex: 1,
+      selStart: 1,
+      selEnd: 3,
+      virtualEmptyIndex: null,
+    });
+  });
+
+  test('UTF-16 splice delta respects surrogate pair boundaries (emoji safe)', () => {
+    expect(computeUtf16Splice('hello', 'hello')).toBeUndefined();
+    const s = computeUtf16Splice('a😀b', 'a🎉b');
+    expect(s).toEqual({ utf16Index: 1, utf16DeleteCount: 2, insertText: '🎉' });
+  });
+
+  test('flush transitions seal unclosed fence drafts, strip trailing soft newlines, and persist pending blanks', () => {
+    const sealed = txSealFenceDraft('正文\n\n下段', { index: 1, raw: '```ts', isVirtual: true });
+    expect(sealed?.nextFenceDraft).toBeNull();
+    expect(sealed?.nextValue).toBe('正文\n\n```ts\n\n```\n\n下段');
+
+    const cleared = txClearPendingSoftNl('首段\n', 0);
+    expect(cleared?.nextPendingSoftNl).toBeNull();
+    expect(cleared?.nextValue).toBe('首段');
+
+    const persisted = txPersistPendingVirtualBlank('上段\n\n下段', gapCursor(1, null, '\n\n', true));
+    expect(persisted?.nextValue).toBe('上段\n\n\n下段');
+    expect(persisted?.nextCursor).toEqual(gapCursor(1, null, '\n\n', false));
+  });
+
+  test('gap transactions handle fence draft hold, soft join, monotonic Enter, Backspace, and Delete', () => {
+    const doc = parseMarkdownDocument('上段\n\n下段');
+    const draftRes = txCommitVirtualBlock(doc, gapCursor(1, null), null, 1, '```py', 5, 5, 'typing');
+    expect(draftRes.nextFenceDraft).toEqual({ index: 1, raw: '```py', isVirtual: true });
+    expect(draftRes.nextValue).toBeUndefined();
+
+    const softDoc = parseMarkdownDocument('第一行\n');
+    const joined = txCommitVirtualBlock(softDoc, gapCursor(1, null, '\n', false), null, 1, '第二行', 3, 3, 'typing');
+    expect(joined.nextValue).toBe('第一行\n第二行');
+    expect(joined.nextCursor).toEqual(blockCursor(0, '第一行\n第二行'));
+
+    const splitMonotonic = txGapSplitBlock(doc, gapCursor(1, null, '\n', false), null, 1, '', '');
+    expect(splitMonotonic.nextValue).toBe('上段\n\n\n\n下段');
+    expect(splitMonotonic.nextCursor).toEqual(gapCursor(1, 1, '\n\n', false));
+
+    const multiBlank = parseMarkdownDocument('上段\n\n\n\n下段');
+    const merged = txGapMergeWithPrev(multiBlank, gapCursor(1, 0), 1);
+    expect(merged.nextValue).toBe('上段\n\n\n下段');
+    expect(merged.nextCursor).toEqual(blockCursor(0, '上段'));
+
+    const deleted = txGapDeleteAtEnd(doc, gapCursor(1, null), 1, false, () => false);
+    expect(deleted.handled).toBe(false);
+
+    const delBlank = txGapDeleteAtEnd(parseMarkdownDocument('上段\n\n\n下段'), gapCursor(1, 0), 1, false, () => false);
+    expect(delBlank.handled).toBe(true);
+    expect(delBlank.nextValue).toBe('上段\n\n下段');
+    expect(delBlank.nextCursor).toEqual(blockCursor(1, '下段'));
+
+    // Splitting inside a gap with text on both sides preserves `right` as the next block
+    const splitBoth = txGapSplitBlock(doc, gapCursor(1, null), null, 1, '左边', '右边');
+    expect(splitBoth.nextValue).toBe('上段\n\n左边\n\n右边\n\n下段');
+    expect(splitBoth.nextCursor).toEqual(blockCursor(2, '右边'));
+    expect(splitBoth.afterCursor).toEqual({
+      activeIndex: 2,
+      selStart: 0,
+      selEnd: 0,
+      virtualEmptyIndex: null,
+    });
+
+    // Soft-joining into previous paragraph keeps next gap within EOF bounds
+    const softSplit = txGapSplitBlock(softDoc, gapCursor(1, null, '\n', false), null, 1, '第二行', '');
+    expect(softSplit.nextValue).toBe('第一行\n第二行');
+    expect(softSplit.nextCursor).toEqual(gapCursor(1, null, '\n\n', true));
+    expect(softSplit.afterCursor).toEqual({
+      activeIndex: null,
+      selStart: 0,
+      selEnd: 0,
+      virtualEmptyIndex: 1,
+    });
+
+    // Multi-block left commit advances next gap past all inserted blocks
+    const multiLeft = txGapSplitBlock(doc, gapCursor(1, null), null, 1, '甲\n\n乙', '');
+    expect(multiLeft.nextValue).toBe('上段\n\n甲\n\n乙\n\n下段');
+    expect(multiLeft.nextCursor).toEqual(gapCursor(3, null, '\n\n', true));
+    expect(multiLeft.afterCursor).toEqual({
+      activeIndex: null,
+      selStart: 0,
+      selEnd: 0,
+      virtualEmptyIndex: 3,
+    });
+  });
+
+  test('block-transactions covers commit, fence rule, open line above/below, empty doc, delete, and image insert', () => {
+    const doc = parseMarkdownDocument('第一段\n\n第二段');
+    const committed = txCommitBlock(doc, 0, '改写', { start: 0, end: 2 }, 'boundary', { start: 2, end: 2 }, { start: 0, end: 2 });
+    expect(committed.nextValue).toBe('改写\n\n第二段');
+    expect(committed.afterCursor).toEqual({ activeIndex: 0, selStart: 2, selEnd: 2, virtualEmptyIndex: null });
+    expect(committed.beforeCursor).toEqual({ activeIndex: 0, selStart: 0, selEnd: 2, virtualEmptyIndex: null });
+
+    const fence = txFenceInputRule('上\n\n下', { start: 0, end: 0 }, 1, true, {
+      handled: true,
+      beforeRaw: '',
+      fenceRaw: '```ts\n\n```',
+      afterRaw: '',
+      caretInFence: 6,
+    });
+    expect(fence.nextValue).toBe('上\n\n```ts\n\n```\n\n下');
+    expect(fence.nextCursor).toEqual(blockCursor(1, '```ts\n\n```'));
+
+    const above = txOpenLineAbove(parseMarkdownDocument('```ts\nconst x = 1'), { start: 5, end: 5 }, 0);
+    expect(above.nextValue).toBe('```ts\nconst x = 1\n```');
+    expect(above.nextCursor).toEqual(gapCursor(0, null, '\n\n', false));
+
+    const below = txOpenLineBelow(doc, { start: 3, end: 3 }, 0);
+    expect(below.nextCursor).toEqual(gapCursor(1, null, '\n\n', true));
+
+    const draft = txEmptyDocChange(null, '```py', 5, 5);
+    expect(draft.nextFenceDraft).toEqual({ index: 0, raw: '```py', isVirtual: false });
+
+    const deleted = txDeleteBlock(doc, 0, true);
+    expect(deleted.nextValue).toBe('第二段');
+    expect(deleted.nextCursor).toEqual(IDLE_CURSOR);
+
+    const img = txBuildImageInsert('甲\n\n乙', 'live', ['![图](/a.png)'], { start: 0, end: 0 }, { insertAtBlockIndex: 1 });
+    expect(img.nextValue).toBe('甲\n\n![图](/a.png)\n\n乙');
+  });
+
+  test('useEditorSession anchors undo across CRDT edits, flushes in order, clears drafts on readOnly, and survives deferred value props under StrictMode', () => {
+    try {
+      const emitted: string[] = [];
+      const wrapper = ({ children }: { children: React.ReactNode }) => createElement(StrictMode, null, children);
+      const { result, rerender } = renderHook(
+        (p: { value: string; readOnly: boolean }) =>
+          useEditorSession({
+            value: p.value,
+            mode: 'live',
+            readOnly: p.readOnly,
+            onChange: (next) => {
+              emitted.push(next);
+            },
+          }),
+        { initialProps: { value: '首段\n\n尾段', readOnly: false }, wrapper },
+      );
+
+      // Remote CRDT insertion above active block aligns cursor and preserves stable IDs
+      act(() => {
+        result.current.focusMode(blockCursor(0, '首段'), { start: 2, end: 2 });
+      });
+      const idFirst = result.current.stableBlockIds[0];
+      rerender({ value: '远端新段\n\n首段\n\n尾段', readOnly: false });
+      expect(result.current.activeIndex).toBe(1);
+      expect(result.current.stableBlockIds[1]).toBe(idFirst);
+
+      // Deferred host value prop: cursor update must not clobber synchronously emitted runtimeRef.value
+      act(() => {
+        result.current.emitLocalChange('远端新段\n\n首段A\n\n尾段', 'typing', {
+          activeIndex: 1,
+          selStart: 3,
+          selEnd: 3,
+          virtualEmptyIndex: null,
+        });
+      });
+      act(() => {
+        result.current.focusMode(gapCursor(2, null, '\n\n', false));
+      });
+      expect(result.current.getLatestValue()).toBe('远端新段\n\n首段A\n\n尾段');
+
+      // Undo restores CRDT-anchored baseline instead of stale initial value
+      act(() => {
+        expect(result.current.undo()).toBe(true);
+      });
+      expect(emitted[emitted.length - 1]).toBe('远端新段\n\n首段\n\n尾段');
+
+      // Flush ordering: seals fenceDraft, strips trailing softNl, persists virtual blank
+      rerender({ value: '首段\n', readOnly: false });
+      act(() => {
+        result.current.applyTransaction({
+          nextPendingSoftNl: 0,
+          nextFenceDraft: { index: 1, raw: '```ts', isVirtual: true },
+          nextCursor: gapCursor(1, null, '\n\n', true),
+        });
+      });
+      act(() => {
+        result.current.flush();
+      });
+      expect(result.current.getLatestValue()).toBe('首段\n\n```ts\n\n```');
+      expect(result.current.fenceDraft).toBeNull();
+      expect(result.current.pendingSoftNlIndex).toBeNull();
+
+      // Toggling readOnly clears fenceDraft and pendingSoftNl so stale drafts never resurrect
+      act(() => {
+        result.current.applyTransaction({
+          nextFenceDraft: { index: 0, raw: '```py', isVirtual: false },
+          nextPendingSoftNl: 0,
+        });
+      });
+      rerender({ value: '首段\n\n```ts\n\n```', readOnly: true });
+      expect(result.current.fenceDraft).toBeNull();
+      expect(result.current.pendingSoftNlIndex).toBeNull();
+      rerender({ value: '首段\n\n```ts\n\n```', readOnly: false });
+      expect(result.current.fenceDraft).toBeNull();
+      expect(result.current.pendingSoftNlIndex).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('active block transactions handle soft-break, empty delete, split, merge, and forward delete', () => {
+    const doc = parseMarkdownDocument('段落一\n\n段落二');
+    const toEmpty = txActiveChange(doc, 0, { start: 3, end: 3 }, null, null, '', 0, 0, 'boundary');
+    expect(toEmpty.nextValue).toBe('段落二');
+    expect(toEmpty.nextCursor).toEqual(gapCursor(0, null, '\n\n', false));
+
+    const soft = txActiveSplitBlock(doc, 0, { start: 3, end: 3 }, '段落一', '', 'paragraph');
+    expect(soft.nextPendingSoftNl).toBe(0);
+
+    const merge = txActiveMergeWithPrev(doc, 1, '段落二', false, () => false);
+    expect(merge.nextValue).toBe('段落一段落二');
+    expect(merge.nextSel).toEqual({ start: 3, end: 3 });
+
+    const fwd = txActiveDeleteAtEnd(doc, 0, '段落一', () => false);
+    expect(fwd.handled).toBe(true);
+    expect(fwd.nextValue).toBe('段落一段落二');
+
+    const guarded = txActiveMergeWithPrev(parseMarkdownDocument('![a](/a.png)\n\n正文'), 1, '正文', false, (i) => i === 0);
+    expect(guarded.nextValue).toBeUndefined();
+  });
+
+  test('inline AST format commands avoid double markers, toggle highlight colors, and handle multi-block selections', () => {
+    const blk = { kind: 'paragraph', raw: '**气泡**文床测试' };
+    const wrapped = applyAstInlineFormatToBlock(blk, 0, blk.raw.length, 'bold', 'wrap');
+    expect(wrapped.value).toBe('**气泡文床测试**');
+
+    const green = applyAstInlineFormatToBlock(
+      { kind: 'paragraph', raw: '==黄字==' },
+      0,
+      8,
+      'highlight',
+      'wrap',
+      'green',
+    );
+    expect(green.value).toBe('==🟢黄字==');
+
+    const slice = inspectBlockSliceFormats({ kind: 'paragraph', raw: '==🟢重点==' }, 0, 9);
+    expect(slice.formats.highlight).toBe(true);
+    expect(slice.highlightColor).toBe('green');
+
+    const multiDoc = parseMarkdownDocument('第一段\n\n第二段');
+    const selFmt = inspectSelectionFormats(multiDoc.blocks, { index: 0, offset: 0 }, { index: 1, offset: 3 });
+    expect(selFmt.formats.bold).toBe(false);
+    const applied = computeInlineFormatTransaction(
+      multiDoc,
+      { index: 0, offset: 0 },
+      { index: 1, offset: 3 },
+      false,
+      'bold',
+    );
+    expect(applied?.nextValue).toBe('**第一段**\n\n**第二段**');
+  });
+
+  test('selection deletion, host format toggles, snippet insert, and text drag move/copy work purely', () => {
+    const doc = parseMarkdownDocument('甲乙丙\n\n丁戊己');
+    const del = computeDeleteSelectionTransaction(
+      doc,
+      { kind: 'block', index: 0, offset: 1 },
+      { kind: 'block', index: 1, offset: 2 },
+    );
+    expect(del.nextValue).toBe('甲己');
+
+    const host = computeHostFormatTransaction(
+      '第一项\n\n第二项',
+      { start: { index: 0, offset: 0 }, end: { index: 1, offset: 3 } },
+      null,
+      { start: 0, end: 0 },
+      'todo',
+    );
+    expect(host?.kind).toBe('apply');
+    if (host?.kind === 'apply') {
+      expect(host.nextValue).toBe('- [ ] 第一项\n\n- [ ] 第二项');
+    }
+
+    const snippet = computeInsertSnippetTransaction('上\n\n下', 'live', '中', 'block', { start: 0, end: 0 }, 0, { start: 1, end: 1 });
+    expect(snippet.nextValue).toBe('上\n\n中\n\n下');
+
+    const md = '甲乙丙\n\n丁戊己';
+    const offsets = computeBlockOffsets(parseMarkdownDocument(md).blocks);
+    const moved = computeTextDragTransaction(
+      md,
+      { startBlock: 0, startOffset: 0, endBlock: 0, endOffset: 3, globalStart: 0, globalEnd: 3, rawMarkdown: '甲乙丙', plainText: '甲乙丙', isFullBlocks: true },
+      { kind: 'block', insertAt: 2 },
+      offsets,
+      false,
+    );
+    expect(moved?.nextValue).toBe('丁戊己\n\n甲乙丙');
+
+    const copied = computeTextDragTransaction(
+      md,
+      { startBlock: 0, startOffset: 1, endBlock: 0, endOffset: 2, globalStart: 1, globalEnd: 2, rawMarkdown: '乙', plainText: '乙', isFullBlocks: false },
+      { kind: 'inline', blockIndex: 1, offset: 1 },
+      offsets,
+      true,
+    );
+    expect(copied?.nextValue).toBe('甲乙丙\n\n丁乙戊己');
+  });
+});

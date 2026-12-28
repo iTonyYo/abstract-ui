@@ -1,0 +1,187 @@
+/**
+ * Pure DOM annotation draft builder & range locator bridge (0 React).
+ */
+
+import { parseBearImageLine, parseInlineLiveTokens, type DocBlock } from '@qipao/markdown';
+import type {
+  AnnotationAnchorRect,
+  AnnotationDraft,
+  AnnotationSelector,
+  EditorAnnotation,
+} from '../../types.ts';
+import { resolveBlockSelectionPoint } from './dom-coordinates.ts';
+
+export function buildSelectionAnnotationDraft(
+  root: HTMLElement | null,
+  fullMd: string,
+  blocks: ReadonlyArray<DocBlock>,
+  blockOffsets: ReadonlyArray<number>,
+  readOnly: boolean,
+  mode: 'live' | 'source',
+  requireNonZeroRect = true,
+): { draft: AnnotationDraft; rect: AnnotationAnchorRect } | null {
+  if (typeof window === 'undefined' || readOnly || mode !== 'live') return null;
+  const sel = window.getSelection();
+  if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+
+  const rawRect = range.getBoundingClientRect();
+  const isZeroRect = rawRect.width === 0 && rawRect.height === 0;
+  if (requireNonZeroRect && isZeroRect) return null;
+  const fallbackEl =
+    range.startContainer.nodeType === Node.ELEMENT_NODE
+      ? (range.startContainer as HTMLElement)
+      : range.startContainer.parentElement;
+  const effRect = isZeroRect && fallbackEl ? fallbackEl.getBoundingClientRect() : rawRect;
+  const rect: AnnotationAnchorRect = {
+    top: effRect.top,
+    left: effRect.left,
+    width: effRect.width,
+    height: effRect.height,
+  };
+
+  const p1 = resolveBlockSelectionPoint(root, blocks, range.startContainer, range.startOffset);
+  const p2 = resolveBlockSelectionPoint(root, blocks, range.endContainer, range.endOffset);
+  if (!p1 || !p2) return null;
+  const [start, end] =
+    p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset) ? [p1, p2] : [p2, p1];
+
+  const startOffset = (blockOffsets[start.index] ?? 0) + start.offset;
+  const endOffset = (blockOffsets[end.index] ?? 0) + end.offset;
+  const isMultiBlock = start.index !== end.index;
+
+  const selectors: AnnotationSelector[] = [];
+  if (endOffset > startOffset) {
+    const exact = fullMd.slice(startOffset, endOffset);
+    const prefix = fullMd.slice(Math.max(0, startOffset - 32), startOffset);
+    const suffix = fullMd.slice(endOffset, Math.min(fullMd.length, endOffset + 32));
+    selectors.push({
+      kind: isMultiBlock ? 'composite' : 'text',
+      startOffset,
+      endOffset,
+      exact,
+      prefix,
+      suffix,
+      blockKind: blocks[start.index]?.kind,
+    });
+  }
+
+  let hasImage = false;
+  for (let idx = start.index; idx <= end.index; idx += 1) {
+    const b = blocks[idx];
+    if (b?.kind === 'image') {
+      const img = parseBearImageLine(b.raw);
+      if (img) {
+        hasImage = true;
+        selectors.push({
+          kind: 'image',
+          startOffset: blockOffsets[idx] ?? 0,
+          endOffset: (blockOffsets[idx] ?? 0) + b.raw.length,
+          resourceRef: img.src,
+          exact: b.raw,
+          blockKind: 'image',
+        });
+      }
+    }
+  }
+
+  const excerpt = (sel.toString().trim() || fullMd.slice(startOffset, endOffset).trim()).slice(0, 240);
+  if (!excerpt && !hasImage) return null;
+  const kind =
+    isMultiBlock || hasImage ? (hasImage && start.index === end.index ? 'image' : 'composite') : 'text';
+  return {
+    draft: { kind, excerpt: excerpt || '图片', selectors },
+    rect,
+  };
+}
+
+export function locateAnnotationTargets(
+  root: HTMLElement,
+  fullMd: string,
+  blocks: ReadonlyArray<DocBlock>,
+  blockOffsets: ReadonlyArray<number>,
+  list: ReadonlyArray<EditorAnnotation>,
+): { ranges: Range[]; blockIndices: number[] } {
+  const ranges: Range[] = [];
+  const blockIndexSet = new Set<number>();
+
+  const locatePoint = (absOffset: number): { node: Node; offset: number; blockIndex: number } | null => {
+    const rows = root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]');
+    for (const row of rows) {
+      const idxAttr =
+        row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
+      if (idxAttr === null) continue;
+      const idx = Number(idxAttr);
+      const blockStart = blockOffsets[idx];
+      const block = blocks[idx];
+      if (blockStart === undefined || !block) continue;
+      const blockEnd = blockStart + block.raw.length;
+      if (absOffset < blockStart || absOffset > blockEnd) continue;
+      const local = absOffset - blockStart;
+      const leaves = row.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+      for (const leaf of leaves) {
+        const rs = Number(leaf.getAttribute('data-rs'));
+        const re = Number(leaf.getAttribute('data-re'));
+        const textNode = leaf.firstChild;
+        if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+        if (local >= rs && local <= re) {
+          return {
+            node: textNode,
+            offset: Math.max(0, Math.min(textNode.textContent?.length ?? 0, local - rs)),
+            blockIndex: idx,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  for (const ann of list) {
+    for (const sel of ann.selectors) {
+      if (sel.kind === 'image') {
+        for (let i = 0; i < blocks.length; i += 1) {
+          const b = blocks[i]!;
+          if (b.kind === 'image') {
+            const img = parseBearImageLine(b.raw);
+            if ((sel.resourceRef && img?.src === sel.resourceRef) || (sel.exact && b.raw === sel.exact)) {
+              blockIndexSet.add(i);
+            }
+          } else if (sel.resourceRef && b.raw.includes(sel.resourceRef)) {
+            const hasRef = parseInlineLiveTokens(b.raw).some(
+              (n) => n.type === 'imageRef' && n.src === sel.resourceRef,
+            );
+            if (hasRef) blockIndexSet.add(i);
+          }
+        }
+        continue;
+      }
+      let s = sel.startOffset;
+      let e = sel.endOffset;
+      if (typeof sel.exact === 'string' && sel.exact.length > 0) {
+        if (typeof s !== 'number' || typeof e !== 'number' || fullMd.slice(s, e) !== sel.exact) {
+          const idx = fullMd.indexOf(sel.exact);
+          if (idx >= 0) {
+            s = idx;
+            e = idx + sel.exact.length;
+          }
+        }
+      }
+      if (typeof s !== 'number' || typeof e !== 'number' || e <= s) continue;
+      const sp = locatePoint(s);
+      const ep = locatePoint(e);
+      if (sp) blockIndexSet.add(sp.blockIndex);
+      if (ep) blockIndexSet.add(ep.blockIndex);
+      if (!sp || !ep) continue;
+      try {
+        const r = document.createRange();
+        r.setStart(sp.node, sp.offset);
+        r.setEnd(ep.node, ep.offset);
+        if (!r.collapsed) ranges.push(r);
+      } catch {
+        // skip invalid range
+      }
+    }
+  }
+  return { ranges, blockIndices: Array.from(blockIndexSet).sort((a, b) => a - b) };
+}

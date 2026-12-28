@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { MarkdownEditor, type MarkdownChangeMeta, type MarkdownEditorHandle } from '../src/index.ts';
-import { findDomPosition } from '../src/editor/selection-controller.ts';
-import { ensureCaretVisibleInViewport } from '../src/editor/caret-viewport.ts';
-import { resolveBlockEnterAction } from '../src/editor/block-behaviors.ts';
-import { resolveBlockFormatShortcut } from '../src/editor/format-commands.ts';
-import { resolveGapOrBlockAtClientPoint } from '../src/editor/gap-cursor.ts';
+import { findDomPosition } from '../src/editor/dom/selection-controller.ts';
+import { ensureCaretVisibleInViewport } from '../src/editor/dom/caret-viewport.ts';
+import { resolveBlockEnterAction } from '../src/editor/model/block-behaviors.ts';
+import { resolveBlockFormatShortcut } from '../src/editor/model/format-commands.ts';
+import { resolveGapOrBlockAtClientPoint } from '../src/editor/dom/gap-cursor.ts';
 
 afterEach(() => {
   cleanup();

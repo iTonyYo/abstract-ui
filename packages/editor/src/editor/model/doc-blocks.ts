@@ -10,6 +10,7 @@ import {
   sealFenceBlockRaw,
   type DocBlock,
 } from '@qipao/markdown';
+import type { ShortcutKeyEvent } from './platform.ts';
 
 export interface MarkdownSpliceDelta {
   utf16Index: number;
@@ -91,7 +92,7 @@ export interface DocUndoFrame extends DocUndoCursor {
 export const DOC_UNDO_MAX = 200;
 export const DOC_UNDO_COALESCE_MS = 450;
 
-export function resolveUndoRedoShortcut(ev: KeyboardEvent): 'undo' | 'redo' | null {
+export function resolveUndoRedoShortcut(ev: ShortcutKeyEvent): 'undo' | 'redo' | null {
   if (ev.altKey) return null;
   const k = ev.key.toLowerCase();
   const code = ev.code;
@@ -122,6 +123,19 @@ export function mapGlobalOffsetToBlock(
     cursor = end;
   }
   return { index: 0, offset: 0 };
+}
+
+export function computeBlockOffsets(
+  blocks: ReadonlyArray<{ before: string; raw: string }>,
+): number[] {
+  const offsets: number[] = [];
+  let cursor = 0;
+  for (const b of blocks) {
+    cursor += b.before.length;
+    offsets.push(cursor);
+    cursor += b.raw.length;
+  }
+  return offsets;
 }
 
 export function countExtraBlankLines(sep: string): number {
@@ -192,7 +206,7 @@ export function assignStableBlockIds(
 ): string[] {
   const prev = table.prevBlocks;
   const prevIds = table.prevIds;
-  const ids = new Array<string>(blocks.length);
+  const ids = Array.from<string>({ length: blocks.length });
   const usedPrev = new Set<number>();
 
   // 1. Exact index & content match

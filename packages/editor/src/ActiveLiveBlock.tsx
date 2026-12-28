@@ -46,9 +46,9 @@ import {
   readDirectedSelectionFromDom,
   readDomTextOffset,
   restoreDomSelectionInElement,
-} from './editor/selection-controller.ts';
-import { ensureCaretVisibleInViewport } from './editor/caret-viewport.ts';
-import { resolveBlockEnterAction, resolveBlockTabAction } from './editor/block-behaviors.ts';
+} from './editor/dom/selection-controller.ts';
+import { ensureCaretVisibleInViewport } from './editor/dom/caret-viewport.ts';
+import { resolveBlockEnterAction, resolveBlockTabAction } from './editor/model/block-behaviors.ts';
 
 export interface ActiveLiveBlockProps {
   raw: string;
