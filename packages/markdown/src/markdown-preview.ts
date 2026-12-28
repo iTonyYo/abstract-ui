@@ -19,6 +19,7 @@ import {
   parseInlineLiveTokens,
   type HighlightColor,
   type LiveInlineNode,
+  type TextColor,
 } from './markdown-inline-live.ts';
 
 export type InlineNode =
@@ -30,6 +31,13 @@ export type InlineNode =
   | {
       type: 'mark';
       color?: HighlightColor;
+      children: InlineNode[];
+      start: number;
+      end: number;
+    }
+  | {
+      type: 'color';
+      color: TextColor;
       children: InlineNode[];
       start: number;
       end: number;
@@ -157,10 +165,26 @@ function mapLiveNodes(
       case 'em':
       case 'u':
       case 'del':
-      case 'mark':
         out.push({
           type: n.type,
-          ...(n.type === 'mark' && n.color ? { color: n.color } : {}),
+          children: mapLiveNodes(n.children, src, baseOffset),
+          start: n.start,
+          end: n.end,
+        });
+        break;
+      case 'mark':
+        out.push({
+          type: 'mark',
+          ...(n.color ? { color: n.color } : {}),
+          children: mapLiveNodes(n.children, src, baseOffset),
+          start: n.start,
+          end: n.end,
+        });
+        break;
+      case 'color':
+        out.push({
+          type: 'color',
+          color: n.color,
           children: mapLiveNodes(n.children, src, baseOffset),
           start: n.start,
           end: n.end,

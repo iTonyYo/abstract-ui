@@ -27,7 +27,30 @@ import {
 import { tokenizeCodeLine } from './bear-syntax.ts';
 import { parseInlineTags } from './hashtags.ts';
 
-export type HighlightColor = 'green' | 'red' | 'blue' | 'yellow' | 'purple';
+export type HighlightColor =
+  | 'gray'
+  | 'brown'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'red';
+
+export type TextColor = HighlightColor;
+
+export const INLINE_COLOR_ORDER: ReadonlyArray<TextColor> = [
+  'gray',
+  'brown',
+  'orange',
+  'yellow',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+  'red',
+];
 
 const BEAR_HIGHLIGHT_COLOR_PREFIXES: ReadonlyArray<readonly [string, HighlightColor]> = [
   ['🟢', 'green'],
@@ -35,16 +58,72 @@ const BEAR_HIGHLIGHT_COLOR_PREFIXES: ReadonlyArray<readonly [string, HighlightCo
   ['🔵', 'blue'],
   ['🟡', 'yellow'],
   ['🟣', 'purple'],
+  ['{gray}', 'gray'],
+  ['{brown}', 'brown'],
+  ['{orange}', 'orange'],
+  ['{pink}', 'pink'],
 ];
 
-function matchBearHighlightColorPrefix(
+const CANONICAL_HIGHLIGHT_PREFIX: Record<HighlightColor, string> = {
+  gray: '{gray}',
+  brown: '{brown}',
+  orange: '{orange}',
+  yellow: '',
+  green: '🟢',
+  blue: '🔵',
+  purple: '🟣',
+  pink: '{pink}',
+  red: '🔴',
+};
+
+const VALID_INLINE_COLORS: ReadonlySet<string> = new Set(INLINE_COLOR_ORDER);
+
+export function isInlineColor(raw: string | null | undefined): raw is HighlightColor {
+  return typeof raw === 'string' && VALID_INLINE_COLORS.has(raw);
+}
+
+/** Return the canonical Markdown prefix inside `==<prefix>text==` (`''` for yellow). */
+export function getHighlightColorPrefix(color: HighlightColor): string {
+  return CANONICAL_HIGHLIGHT_PREFIX[color];
+}
+
+/** Match a Bear 2 emoji prefix or `{color}` prefix at `pos` inside `==...==`. */
+export function matchHighlightColorPrefix(
+  src: string,
+  pos: number,
+  limit = src.length,
+): { color: HighlightColor; prefixLen: number } | null {
+  for (const [prefix, color] of BEAR_HIGHLIGHT_COLOR_PREFIXES) {
+    if (pos + prefix.length <= limit && src.startsWith(prefix, pos)) {
+      return { color, prefixLen: prefix.length };
+    }
+  }
+  return null;
+}
+
+/** Strip a leading highlight color prefix only when non-empty inner text follows it. */
+export function stripHighlightColorPrefix(inner: string): {
+  color: HighlightColor | null;
+  text: string;
+} {
+  const match = matchHighlightColorPrefix(inner, 0, inner.length);
+  if (match && inner.length > match.prefixLen) {
+    return { color: match.color, text: inner.slice(match.prefixLen) };
+  }
+  return { color: null, text: inner };
+}
+
+function matchTextColorAttr(
   src: string,
   pos: number,
   limit: number,
-): { color: HighlightColor; emojiLen: number } | null {
-  for (const [emoji, color] of BEAR_HIGHLIGHT_COLOR_PREFIXES) {
-    if (pos + emoji.length <= limit && src.startsWith(emoji, pos)) {
-      return { color, emojiLen: emoji.length };
+): { color: TextColor; attrLen: number } | null {
+  if (!src.startsWith('color=', pos)) return null;
+  const valStart = pos + 6;
+  for (const color of INLINE_COLOR_ORDER) {
+    const endIdx = valStart + color.length;
+    if (endIdx < limit && src.startsWith(color, valStart) && src[endIdx] === '}') {
+      return { color, attrLen: 6 + color.length };
     }
   }
   return null;
@@ -66,6 +145,15 @@ export type LiveInlineNode =
       openLen: number;
       closeLen: number;
       color?: HighlightColor;
+      children: LiveInlineNode[];
+    }
+  | {
+      type: 'color';
+      start: number;
+      end: number;
+      openLen: number;
+      closeLen: number;
+      color: TextColor;
       children: LiveInlineNode[];
     }
   | {
@@ -169,6 +257,7 @@ export interface ActiveDomWrapNode {
   title?: string;
   className?: string;
   highlightColor?: HighlightColor;
+  textColor?: TextColor;
   rawStart: number;
   rawEnd: number;
   children: ActiveDomNode[];
@@ -825,7 +914,7 @@ function parseInlineSpanRange(
       }
     }
 
-    // Link `[label](url)`
+    // Link `[label](url)` and inline text color `[text]{color=<name>}`
     if (ch === '[') {
       const labelEnd = findClosingBracket(fullSrc.slice(0, rangeEnd), i);
       if (labelEnd > i && labelEnd + 1 < rangeEnd && fullSrc[labelEnd + 1] === '(') {
@@ -853,6 +942,29 @@ function parseInlineSpanRange(
           }
         }
       }
+      if (labelEnd > i + 1 && labelEnd + 1 < rangeEnd && fullSrc[labelEnd + 1] === '{') {
+        const colorMatch = matchTextColorAttr(fullSrc, labelEnd + 2, rangeEnd);
+        if (colorMatch) {
+          flushText(i);
+          const closeLen = 2 + colorMatch.attrLen + 1; // `]{color=<name>}`
+          const children = parseInlineSpanRange(fullSrc, i + 1, labelEnd, baseOffset);
+          items.push({
+            kind: 'node',
+            node: {
+              type: 'color',
+              start: baseOffset + i,
+              end: baseOffset + labelEnd + closeLen,
+              openLen: 1,
+              closeLen,
+              color: colorMatch.color,
+              children,
+            },
+          });
+          i = labelEnd + closeLen;
+          textStart = i;
+          continue;
+        }
+      }
     }
 
     // Delimiter runs: `*`, `_`, `~` (Bear 2: 1=`<u>`, 2=`<del>`), `=` (Bear 2: 2=`<mark>`)
@@ -870,10 +982,10 @@ function parseInlineSpanRange(
       const prevChar = i > 0 ? fullSrc[i - 1]! : '';
       const highlightColorPrefix =
         ch === '=' && run === 2
-          ? matchBearHighlightColorPrefix(fullSrc, i + run, rangeEnd)
+          ? matchHighlightColorPrefix(fullSrc, i + run, rangeEnd)
           : null;
       const nextChar = highlightColorPrefix
-        ? fullSrc[i + run + highlightColorPrefix.emojiLen] ?? ''
+        ? fullSrc[i + run + highlightColorPrefix.prefixLen] ?? ''
         : i + run < rangeEnd
           ? fullSrc[i + run]!
           : '';
@@ -1000,15 +1112,15 @@ function parseInlineSpanRange(
       if (tagType === 'mark') {
         const innerRawStart = spanStart + use - baseOffset;
         const innerRawEnd = closer.start - baseOffset;
-        const colorMatch = matchBearHighlightColorPrefix(
+        const colorMatch = matchHighlightColorPrefix(
           fullSrc,
           innerRawStart,
           innerRawEnd,
         );
-        if (colorMatch && innerRawStart + colorMatch.emojiLen < innerRawEnd) {
+        if (colorMatch && innerRawStart + colorMatch.prefixLen < innerRawEnd) {
           const first = mergedInner[0];
           const prefixRawStart = spanStart + use;
-          const prefixRawEnd = prefixRawStart + colorMatch.emojiLen;
+          const prefixRawEnd = prefixRawStart + colorMatch.prefixLen;
           if (
             first?.type === 'text' &&
             first.start === prefixRawStart &&
@@ -1019,7 +1131,7 @@ function parseInlineSpanRange(
             } else {
               mergedInner[0] = { ...first, start: prefixRawEnd };
             }
-            openLen = use + colorMatch.emojiLen;
+            openLen = use + colorMatch.prefixLen;
             highlightColor = colorMatch.color;
           }
         }
@@ -1111,7 +1223,8 @@ function splitTextByTagPills(
       node.type === 'em' ||
       node.type === 'u' ||
       node.type === 'del' ||
-      node.type === 'mark'
+      node.type === 'mark' ||
+      node.type === 'color'
     ) {
       out.push({ ...node, children: splitTextByTagPills(node.children, pills) });
     } else {
@@ -1326,7 +1439,8 @@ function compileInlineNodesToDom(
       case 'em':
       case 'u':
       case 'del':
-      case 'mark': {
+      case 'mark':
+      case 'color': {
         const revealed = !revealMarkSyntax
           ? false
           : forceRevealed || isTokenRevealed(node.start, node.end, selStart, selEnd);
@@ -1334,6 +1448,7 @@ function compileInlineNodesToDom(
         const closeStart = node.end - node.closeLen;
         const soleChild = node.children.length === 1 ? node.children[0] : undefined;
         const contiguousSameRunChild =
+          node.type !== 'color' &&
           Boolean(soleChild) &&
           (soleChild!.type === 'strong' ||
             soleChild!.type === 'em' ||
@@ -1354,8 +1469,9 @@ function compileInlineNodesToDom(
         }
         out.push({
           type: 'wrap',
-          tag: node.type,
+          tag: node.type === 'color' ? 'span' : node.type,
           ...(node.type === 'mark' && node.color ? { highlightColor: node.color } : {}),
+          ...(node.type === 'color' ? { textColor: node.color } : {}),
           rawStart: openEnd,
           rawEnd: closeStart,
           children: revealed
@@ -1588,6 +1704,7 @@ function compileInlineWithAnchors(
         node.type === 'u' ||
         node.type === 'del' ||
         node.type === 'mark' ||
+        node.type === 'color' ||
         node.type === 'code' ||
         node.type === 'math' ||
         node.type === 'link' ||
@@ -1666,7 +1783,7 @@ function serializeSignature(nodes: ActiveDomNode[], extra: string): string {
       if (n.type === 'leaf') {
         parts.push(`${n.kind}:${n.rawStart}-${n.rawEnd}:${n.text}`);
       } else {
-        parts.push(`<${n.tag}:${n.rawStart}-${n.rawEnd}:${n.href ?? ''}:${n.highlightColor ?? ''}:${n.className ?? ''}>`);
+        parts.push(`<${n.tag}:${n.rawStart}-${n.rawEnd}:${n.href ?? ''}:${n.highlightColor ?? ''}:${n.textColor ?? ''}:${n.className ?? ''}>`);
         walk(n.children);
         parts.push(`</${n.tag}>`);
       }
@@ -2579,6 +2696,7 @@ function isStylableInline(n: LiveInlineNode): boolean {
     n.type === 'u' ||
     n.type === 'del' ||
     n.type === 'mark' ||
+    n.type === 'color' ||
     n.type === 'code' ||
     n.type === 'link' ||
     n.type === 'wikilink' ||
@@ -2622,7 +2740,8 @@ function collectRevealedDelimiterPositions(
         n.type === 'em' ||
         n.type === 'u' ||
         n.type === 'del' ||
-        n.type === 'mark'
+        n.type === 'mark' ||
+        n.type === 'color'
       ) {
         openEnd = n.start + n.openLen;
         closeStart = n.end - n.closeLen;
@@ -2659,7 +2778,8 @@ function collectHiddenSyntaxSpans(
       n.type === 'em' ||
       n.type === 'u' ||
       n.type === 'del' ||
-      n.type === 'mark'
+      n.type === 'mark' ||
+      n.type === 'color'
     ) {
       out.push({ start: n.start, end: n.start + n.openLen });
       out.push({ start: n.end - n.closeLen, end: n.end });

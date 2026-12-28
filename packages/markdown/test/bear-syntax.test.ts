@@ -563,4 +563,72 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     expect(closed.blocks).toEqual([{ kind: 'code', raw: '```ts\nconst a = 1;\n\n```', before: '' }]);
     expect(closed.tail).toBe('');
   });
+
+  test('supports all 9 inline text colors and 9 highlight background colors with syntax hiding and nesting', () => {
+    const line =
+      '=={gray}灰== =={brown}棕== =={orange}橙== ==🟡黄== ==🟢绿== ==🔵蓝== ==🟣紫== =={pink}粉== ==🔴红== =={gray}== =={cyan}原==';
+    const blocks = parseMarkdownBlocks(line);
+    const para = blocks[0]!;
+    expect(para.type).toBe('paragraph');
+    if (para.type !== 'paragraph') return;
+    const marks = para.children.filter((n) => n.type === 'mark');
+    expect(marks.map((m) => (m.type === 'mark' ? m.color : undefined))).toEqual([
+      'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red', undefined, undefined,
+    ]);
+    // Empty `=={gray}==` and unknown `=={cyan}原==` stay literal inside default marks.
+    const emptyMark = marks[9]!;
+    expect(emptyMark.type === 'mark' && emptyMark.children[0]?.type === 'text' ? emptyMark.children[0].text : '').toBe('{gray}');
+    const unknownMark = marks[10]!;
+    expect(unknownMark.type === 'mark' && unknownMark.children[0]?.type === 'text' ? unknownMark.children[0].text : '').toBe('{cyan}原');
+
+    const fgLine =
+      '[灰]{color=gray} [棕]{color=brown} [橙]{color=orange} [黄]{color=yellow} [绿]{color=green} [蓝]{color=blue} [紫]{color=purple} [粉]{color=pink} [红]{color=red} []{color=red} [错]{color=cyan} [注]{color=red;x=1}';
+    const fgPara = parseMarkdownBlocks(fgLine)[0]!;
+    expect(fgPara.type).toBe('paragraph');
+    if (fgPara.type !== 'paragraph') return;
+    const colors = fgPara.children.filter((n) => n.type === 'color');
+    expect(colors.map((c) => (c.type === 'color' ? c.color : undefined))).toEqual([
+      'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red',
+    ]);
+    const fgRawText = JSON.stringify(fgPara.children);
+    expect(fgRawText).toContain('[]{color=red}');
+    expect(fgRawText).toContain('[错]{color=cyan}');
+    expect(fgRawText).toContain('[注]{color=red;x=1}');
+
+    // Active syntax hiding / revealing & arrow navigation skip markers cleanly
+    const hiddenFg = compileActiveBlockSegments('甲[红字]{color=red}乙', 3, 3, { revealMarkSyntax: false });
+    const hiddenWrap = hiddenFg.nodes.find((n) => n.type === 'wrap' && n.textColor === 'red');
+    expect(hiddenWrap).toBeDefined();
+    expect(JSON.stringify(hiddenFg.nodes)).not.toContain('{color=red}');
+    const revealedFg = compileActiveBlockSegments('甲[红字]{color=red}乙', 3, 3, { revealMarkSyntax: true });
+    expect(JSON.stringify(revealedFg.nodes)).toContain(']{color=red}');
+    expect(stepRawHorizontalArrow('甲[红字]{color=red}乙', 1, 1, 1, false, undefined, { revealMarkSyntax: false })).toEqual({
+      handled: true,
+      selStart: 2,
+      selEnd: 2,
+    });
+    expect(stepRawHorizontalArrow('甲[红字]{color=red}乙', 4, 4, 1, false, undefined, { revealMarkSyntax: false })).toEqual({
+      handled: true,
+      selStart: 16,
+      selEnd: 16,
+    });
+
+    // Nesting: text color + highlight + bold + link + hashtag
+    const nested = parseInlineLiveTokens('**[=={orange}重点 #tag==]{color=blue}** [点 [红链](https://example.com)]{color=red}');
+    expect(nested[0]?.type).toBe('strong');
+    if (nested[0]?.type === 'strong') {
+      expect(nested[0].children[0]?.type).toBe('color');
+      const c = nested[0].children[0];
+      if (c?.type === 'color') {
+        expect(c.color).toBe('blue');
+        expect(c.children[0]?.type).toBe('mark');
+        if (c.children[0]?.type === 'mark') {
+          expect(c.children[0].color).toBe('orange');
+          expect(c.children[0].children.some((x) => x.type === 'hashtag' && x.path === 'tag')).toBe(true);
+        }
+      }
+    }
+    const second = nested.find((n) => n.type === 'color');
+    expect(second?.type === 'color' && second.children.some((x) => x.type === 'link')).toBe(true);
+  });
 });
