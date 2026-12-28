@@ -420,7 +420,7 @@ export function PdfReader({
     if (!el) return;
     const sync = () => {
       const w = el.clientWidth;
-      if (w > 80) setContainerWidth(Math.max(220, w - 28));
+      if (w > 80) setContainerWidth(Math.max(220, w - 20));
     };
     sync();
     window.addEventListener('resize', sync);
