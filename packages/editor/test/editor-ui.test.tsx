@@ -4667,4 +4667,19 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       else Reflect.deleteProperty(document, 'caretRangeFromPoint');
     }
   });
+
+  test('AttachmentBlock never mounts <object> with a raw .qpe URL to prevent auto-download on refresh', async () => {
+    const { AttachmentBlock } = await import('../src/AttachmentBlock.tsx');
+    const { container } = render(
+      <AttachmentBlock
+        name="手册.pdf"
+        href="/api/uploads/files/luuVKQJxDNwGhrXG3dN83W0N.qpe"
+        raw='[手册.pdf](/api/uploads/files/luuVKQJxDNwGhrXG3dN83W0N.qpe)<!-- {"preview":"true"} -->'
+        defaultPreview
+        onChange={() => {}}
+      />,
+    );
+    expect(container.querySelector('object.qe-attachment-pdf')).toBeNull();
+    expect(container.querySelector('.qe-attachment-pdf-empty')).not.toBeNull();
+  });
 });

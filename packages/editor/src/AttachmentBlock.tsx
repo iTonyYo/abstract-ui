@@ -239,7 +239,12 @@ export function AttachmentBlock({
     }
   };
 
-  const pdfViewer = effectiveHref ? (
+  // Never mount `<object type="application/pdf">` with a raw `.qpe` ciphertext URL,
+  // which causes browsers to immediately download the encrypted `.qpe` file on refresh.
+  const canRenderPdfObject = Boolean(
+    effectiveHref && !/\.qpe(?:[?#]|$)/i.test(effectiveHref),
+  );
+  const pdfViewer = canRenderPdfObject && effectiveHref ? (
     <div className="qe-attachment-pdf-frame">
       <object
         className="qe-attachment-pdf"
