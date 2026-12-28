@@ -393,6 +393,15 @@ function applyFormatCommandToState(
 function resolveBlockFormatShortcut(ev: KeyboardEvent | React.KeyboardEvent): MarkdownFormatCommand | null {
   const k = ev.key.toLowerCase();
   const code = ev.code;
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 't' || code === 'KeyT')) {
+    return 'todo';
+  }
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 'l' || code === 'KeyL')) {
+    return 'list';
+  }
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.shiftKey && (k === 'l' || code === 'KeyL')) {
+    return 'ol';
+  }
   if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && !ev.altKey && (k === 'e' || code === 'KeyE')) {
     return 'footnote';
   }
@@ -3697,6 +3706,51 @@ export function MarkdownEditor({
 
       // Multi-block structural toggle (e.g. selecting 2 paragraphs and clicking H2 / list / todo / quote).
       if (orderedSel && orderedSel.start.index !== orderedSel.end.index && isBlockToggleCmd) {
+        const skipKind = (k: string) =>
+          k === 'code' || k === 'math' || k === 'image' || k === 'hr' || k === 'comment' || k === 'table';
+        const listPrefixRe = /^(\s*)([-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])\s+/;
+        const selectedLines = curDoc.blocks
+          .slice(orderedSel.start.index, orderedSel.end.index + 1)
+          .filter((b) => !skipKind(b.kind))
+          .flatMap((b) => b.raw.split('\n'))
+          .filter((l) => l.trim().length > 0);
+        const allTodo =
+          selectedLines.length > 0 && selectedLines.every((l) => /^\s*[-*+]\s+\[[ xX]\]\s+/.test(l));
+        const allBullet =
+          selectedLines.length > 0 &&
+          selectedLines.every((l) => /^\s*[-*+]\s+/.test(l) && !/^\s*[-*+]\s+\[[ xX]\]\s+/.test(l));
+        const allOrdered =
+          selectedLines.length > 0 && selectedLines.every((l) => /^\s*\d+[.)]\s+/.test(l));
+        const allQuote =
+          selectedLines.length > 0 && selectedLines.every((l) => /^\s*>\s?/.test(l));
+        let olCounter = 1;
+        const transformGroupBlock = (raw: string, s: number, e: number): MarkdownEditState => {
+          if (cmd !== 'todo' && cmd !== 'list' && cmd !== 'ol' && cmd !== 'quote') {
+            return applyFormatCommandToState({ value: raw, selectionStart: s, selectionEnd: e }, cmd, latestValueRef.current);
+          }
+          const lines = raw.split('\n');
+          const nextLines = lines.map((line) => {
+            if (line.trim().length === 0) return line;
+            if (cmd === 'quote') {
+              return allQuote
+                ? line.replace(/^(\s*)>\s?/, '$1')
+                : line.replace(/^(\s*)>\s?/, '$1').replace(/^(\s*)/, '$1> ');
+            }
+            const stripped = line.replace(listPrefixRe, '$1');
+            const indent = stripped.match(/^\s*/)?.[0] ?? '';
+            const body = stripped.trimStart();
+            if (cmd === 'todo') return allTodo ? stripped : `${indent}- [ ] ${body}`;
+            if (cmd === 'list') return allBullet ? stripped : `${indent}- ${body}`;
+            return allOrdered ? stripped : `${indent}${olCounter++}. ${body}`;
+          });
+          const value = nextLines.join('\n');
+          const delta = value.length - raw.length;
+          return {
+            value,
+            selectionStart: Math.max(0, Math.min(value.length, s === 0 ? 0 : s + delta)),
+            selectionEnd: Math.max(0, Math.min(value.length, e + delta)),
+          };
+        };
         let changedAny = false;
         let nextStartOff = orderedSel.start.offset;
         let nextEndOff = orderedSel.end.offset;
@@ -3710,14 +3764,7 @@ export function MarkdownEditor({
             absCursor += block.raw.length;
             return block;
           }
-          if (
-            block.kind === 'code' ||
-            block.kind === 'math' ||
-            block.kind === 'image' ||
-            block.kind === 'hr' ||
-            block.kind === 'comment' ||
-            block.kind === 'table'
-          ) {
+          if (skipKind(block.kind)) {
             if (idx === orderedSel.start.index) absStart = blockStart + nextStartOff;
             if (idx === orderedSel.end.index) absEnd = blockStart + nextEndOff;
             absCursor += block.raw.length;
@@ -3725,11 +3772,7 @@ export function MarkdownEditor({
           }
           const s = idx === orderedSel.start.index ? orderedSel.start.offset : 0;
           const e = idx === orderedSel.end.index ? orderedSel.end.offset : block.raw.length;
-          const next = applyFormatCommandToState(
-            { value: block.raw, selectionStart: s, selectionEnd: e },
-            cmd,
-            latestValueRef.current,
-          );
+          const next = transformGroupBlock(block.raw, s, e);
           if (next.value !== block.raw) changedAny = true;
           if (idx === orderedSel.start.index) {
             nextStartOff = Math.min(next.selectionStart, next.value.length);
@@ -3972,6 +4015,7 @@ export function MarkdownEditor({
       const blockFmtCmd = resolveBlockFormatShortcut(ev);
       if (blockFmtCmd) {
         ev.preventDefault();
+        ev.stopPropagation();
         applyHostFormat(blockFmtCmd);
       }
     };

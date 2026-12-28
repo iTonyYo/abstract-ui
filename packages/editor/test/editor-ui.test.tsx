@@ -4991,5 +4991,64 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
     expect(css).toContain('.qe-root :not(pre) > code {');
     expect(css).toMatch(/\.qe-code-pre > code\s*\{[^}]*display:\s*block;[^}]*padding:\s*0;[^}]*background:\s*transparent;/);
+
+    // 2. Cmd+T on single wrapped paragraph => 1 checkbox; on 2 lines / 2 paragraphs => 2 checkboxes
+    let latest = '这是一段自动折成两行的长文字';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    sync();
+    expect(latest).toBe('- [ ] 这是一段自动折成两行的长文字');
+
+    fireEvent.keyDown(window, { key: 'l', code: 'KeyL', metaKey: true });
+    sync();
+    expect(latest).toBe('- 这是一段自动折成两行的长文字');
+
+    fireEvent.keyDown(window, { key: 'L', code: 'KeyL', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toBe('1. 这是一段自动折成两行的长文字');
+
+    // Cross-block selection: 2 paragraphs -> 2 checkboxes / bullets / sequential ordered list
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '-40 度玻璃水\n\n-40 度防冻液';
+    sync();
+    const selectAcrossTwo = () => {
+      const p0 = container.querySelector<HTMLElement>('[data-block-index="0"] [data-rs]')!.firstChild!;
+      const p1 = container.querySelector<HTMLElement>('[data-block-index="1"] [data-rs]')!.firstChild!;
+      const r = document.createRange();
+      r.setStart(p0, 0);
+      r.setEnd(p1, p1.textContent!.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(r);
+    };
+    selectAcrossTwo();
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    sync();
+    expect(latest).toBe('- [ ] -40 度玻璃水\n\n- [ ] -40 度防冻液');
+
+    fireEvent.keyDown(window, { key: 'l', code: 'KeyL', metaKey: true });
+    sync();
+    expect(latest).toBe('- -40 度玻璃水\n\n- -40 度防冻液');
+
+    fireEvent.keyDown(window, { key: 'L', code: 'KeyL', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toBe('1. -40 度玻璃水\n\n2. -40 度防冻液');
+
+    // 3. Single block with explicit newline -> 2 checkboxes on Cmd+T
+    window.getSelection()?.removeAllRanges();
+    latest = '-40 度玻璃水\n-40 度防冻液';
+    sync();
+    const pMulti = container.querySelector<HTMLElement>('[data-block-index="0"] [data-rs]')!.firstChild!;
+    const rm = document.createRange();
+    rm.setStart(pMulti, 0);
+    rm.setEnd(pMulti, pMulti.textContent!.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(rm);
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    sync();
+    expect(latest).toBe('- [ ] -40 度玻璃水\n- [ ] -40 度防冻液');
   });
 });

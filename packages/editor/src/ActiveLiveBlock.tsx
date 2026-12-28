@@ -939,7 +939,7 @@ export function ActiveLiveBlock({
         applyEdit(n.value, n.selectionStart, n.selectionEnd, 'boundary');
         return;
       }
-      if (k === 't' || code === 'KeyT') {
+      if ((k === 't' || code === 'KeyT') && !ev.shiftKey) {
         ev.preventDefault();
         const n = toggleTodoList(state);
         applyEdit(n.value, n.selectionStart, n.selectionEnd, 'boundary');
