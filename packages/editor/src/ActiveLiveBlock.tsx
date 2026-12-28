@@ -575,6 +575,14 @@ export function ActiveLiveBlock({
       const cls = activeBlockClass(nextRaw);
       el.setAttribute('data-block-cls', cls ?? '');
       el.setAttribute('data-empty', nextRaw.length === 0 ? 'true' : 'false');
+      const bodyFence =
+        !revealHighlightSyntax && cls === 'code'
+          ? inspectActiveCodeFenceBounds(nextRaw)
+          : null;
+      el.setAttribute(
+        'data-body-empty',
+        bodyFence && bodyFence.bodyStart >= bodyFence.bodyEnd ? 'true' : 'false',
+      );
       onHeadingLevelDetected?.(
         model.kind === 'heading' && model.headingLevel
           ? (model.headingLevel as 1 | 2 | 3 | 4 | 5 | 6)
@@ -820,30 +828,42 @@ export function ActiveLiveBlock({
       return;
     }
 
+    const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(prevRaw) : null;
     const isPureInsert = visDelStart === visDelEnd;
-    let rawDelStart = mapVisOffsetToRaw(
-      visDelStart,
-      leaves,
-      prevRaw.length,
-      isPureInsert && visDelStart === 0 ? 'end' : 'start',
-    );
-    if (isPureInsert) {
-      // Honor zero-width caret anchors (e.g. empty quote continuation line `> `) so typed text
-      // lands AFTER the hidden prefix instead of before it.
-      const matchingAnchors = zwspAnchors.filter(
-        (a) => a.visOffset === visDelStart && a.rawOffset > rawDelStart,
+    let rawDelStart: number;
+    if (isPureInsert && leaves.length === 0 && zwspAnchors.length > 0) {
+      // Empty hidden-fence blocks (e.g. ` ```lang\n``` `) have no visible text leaves;
+      // map straight to the ZWSP caret anchor instead of falling back to `prevRaw.length` (after closing fence!).
+      const caretAnchor = zwspAnchors.find((a) => a.rawOffset === selRef.current.start);
+      rawDelStart = (caretAnchor ?? zwspAnchors[0]!).rawOffset;
+    } else {
+      rawDelStart = mapVisOffsetToRaw(
+        visDelStart,
+        leaves,
+        prevRaw.length,
+        isPureInsert && visDelStart === 0 ? 'end' : 'start',
       );
-      if (matchingAnchors.length > 0) {
-        const caretAnchor = matchingAnchors.find((a) => a.rawOffset === selRef.current.start);
-        rawDelStart = (caretAnchor ?? matchingAnchors[matchingAnchors.length - 1]!).rawOffset;
+      if (isPureInsert) {
+        // Honor zero-width caret anchors (e.g. empty quote continuation line `> `) so typed text
+        // lands AFTER the hidden prefix instead of before it.
+        const matchingAnchors = zwspAnchors.filter(
+          (a) => a.visOffset === visDelStart && a.rawOffset > rawDelStart,
+        );
+        if (matchingAnchors.length > 0) {
+          const caretAnchor = matchingAnchors.find((a) => a.rawOffset === selRef.current.start);
+          rawDelStart = (caretAnchor ?? matchingAnchors[matchingAnchors.length - 1]!).rawOffset;
+        }
       }
     }
     const rawDelEnd = isPureInsert
       ? rawDelStart
       : mapVisOffsetToRaw(visDelEnd, leaves, prevRaw.length, 'end');
-    const safeStart = Math.min(rawDelStart, rawDelEnd);
-    const safeEnd = Math.max(rawDelStart, rawDelEnd);
-    const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(prevRaw) : null;
+    let safeStart = Math.min(rawDelStart, rawDelEnd);
+    let safeEnd = Math.max(rawDelStart, rawDelEnd);
+    if (fence) {
+      safeStart = Math.max(fence.bodyStart, Math.min(safeStart, fence.bodyEnd));
+      safeEnd = Math.max(safeStart, Math.min(safeEnd, fence.bodyEnd));
+    }
     const needsFenceTrailingNl =
       Boolean(fence?.closeNeedsLeadingNewline) &&
       safeStart === fence!.bodyStart &&
@@ -1214,10 +1234,20 @@ export function ActiveLiveBlock({
         const rawText = ev.clipboardData.getData('text/plain');
         if (!rawText) return;
         const text = rawText.replace(/\r\n?/g, '\n');
-        const { start, end } = selRef.current;
         const curRaw = lastRawRef.current;
-        const nextRaw = curRaw.slice(0, start) + text + curRaw.slice(end);
-        const caret = start + text.length;
+        const fence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(curRaw) : null;
+        const s = fence
+          ? Math.max(fence.bodyStart, Math.min(selRef.current.start, fence.bodyEnd))
+          : selRef.current.start;
+        const e = fence
+          ? Math.max(s, Math.min(selRef.current.end, fence.bodyEnd))
+          : selRef.current.end;
+        const extra =
+          fence?.closeNeedsLeadingNewline && s === fence.bodyStart && e === fence.bodyEnd
+            ? `${text}\n`
+            : text;
+        const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
+        const caret = s + text.length;
         applyEdit(nextRaw, caret, caret, 'boundary');
       }}
     />

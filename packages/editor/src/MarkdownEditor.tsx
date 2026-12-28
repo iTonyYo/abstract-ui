@@ -2445,7 +2445,7 @@ export function MarkdownEditor({
         }
       }
       if (rect.width > 0 && clientX <= rect.left + 4) return { offset: minVisibleOffset };
-      return { offset: block.raw.length };
+      return { offset: maxVisibleOffset };
     },
     [resolveBlockSelectionPoint],
   );
@@ -3301,6 +3301,15 @@ export function MarkdownEditor({
       if (isBlankMarginTarget(root, target, ev.clientX)) {
         const hit = findBlockHitAtY(root, ev.clientY, true);
         if (hit) {
+          // Never hijack clicks/micro-jitters in the bottom canvas beneath a code block into a selection drag.
+          const rr = hit.row.getBoundingClientRect();
+          if (
+            target?.hasAttribute('data-md-bottom-hit-zone') &&
+            hit.block.kind === 'code' &&
+            ev.clientY > rr.bottom + 2
+          ) {
+            return;
+          }
           const { offset } = resolveBlockOffsetAtClientPoint(
             hit.row,
             hit.block,
@@ -4321,7 +4330,7 @@ export function MarkdownEditor({
           bestRow = row;
         }
       }
-      if (!bestRow || (Number.isFinite(maxBottom) && clientY > maxBottom + 16)) {
+      if (!bestRow || (Number.isFinite(maxBottom) && clientY > maxBottom + 2)) {
         focusBottomCanvas();
         return;
       }
@@ -5563,6 +5572,7 @@ export function MarkdownEditor({
               initialCaretAffinity={activeSel.affinity}
               revealHighlightSyntax={revealHighlightSyntax}
               labels={labels}
+              placeholder={block.kind === 'code' ? '输入代码…' : undefined}
               onChange={(nextRaw, s, e, undoKind) => {
                 const prevSel = { start: activeSel.start, end: activeSel.end };
                 if (nextRaw.length === 0) {

@@ -5066,5 +5066,35 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.click(tsOption);
     sync();
     expect(latest).toBe('```typescript\n\n\n```');
+
+    // Clicking just below the code block (even 8px below border) exits into a new paragraph outside the fence
+    const codeRow = container.querySelector<HTMLElement>('[data-active-block-index="0"]')!;
+    codeRow.getBoundingClientRect = () =>
+      ({ top: 100, left: 40, right: 600, bottom: 200, width: 560, height: 100, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
+    const editorEl = container.querySelector<HTMLElement>('.qe-editor')!;
+    fireEvent.click(editorEl, { clientX: 80, clientY: 208 });
+    sync();
+    const virtualInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(virtualInput).not.toBeNull();
+    fireEvent.keyDown(virtualInput!, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```typescript\n\n\n```\n\n\n');
+  });
+
+  test('fixes empty code typing fence leakage', () => {
+    // 1. Typing inside empty ` ```hedddddd\n``` ` MUST insert between fences (never ` ```fdsafas `)
+    let latest = '```hedddddd\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    const activeCode = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    expect(activeCode.getAttribute('data-body-empty')).toBe('true');
+    const codeZwsp = activeCode.querySelector('[data-rs]')!.firstChild!;
+    codeZwsp.textContent = 'fdsafas';
+    fireEvent.input(activeCode);
+    sync();
+    expect(latest).toBe('```hedddddd\nfdsafas\n```');
   });
 });
