@@ -1535,6 +1535,9 @@ ol.qe-list > li::marker {
   inset-inline-start: -6px;
   inset-inline-end: auto;
 }
+.qe-image-box[data-full-width="true"] .qe-image-resize-handle {
+  inset-inline-end: 8px;
+}
 .qe-image-box:hover .qe-image-resize-handle,
 .qe-image-box.is-resizing .qe-image-resize-handle {
   opacity: 1;

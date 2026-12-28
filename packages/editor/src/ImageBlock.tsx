@@ -154,6 +154,7 @@ export function ImageBlock({
   const boxRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevLayoutBeforeFullRef = useRef<{ width?: number; align?: BearImageAlign } | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [decodedSrc, setDecodedSrc] = useState<string | null>(null);
   const [erroredSrc, setErroredSrc] = useState<string | null>(null);
@@ -608,14 +609,43 @@ export function ImageBlock({
                 type="button"
                 className={`qe-image-align-btn${isFullWidth ? ' is-active' : ''}`}
                 data-md-image-full-width=""
-                aria-label="铺满笔记宽度"
+                aria-label={isFullWidth ? '缩回原宽' : '铺满笔记宽度'}
                 aria-pressed={isFullWidth}
-                title="铺满笔记宽度"
+                title={isFullWidth ? '缩回原宽' : '铺满笔记宽度'}
                 onMouseDown={(ev) => ev.preventDefault()}
                 onClick={(ev) => {
                   ev.preventDefault();
                   ev.stopPropagation();
-                  onChange(setBearImageFullWidth(raw, !isFullWidth));
+                  if (!isFullWidth) {
+                    prevLayoutBeforeFullRef.current = {
+                      ...(parsed.width !== undefined ? { width: parsed.width } : {}),
+                      ...(parsed.align !== undefined ? { align: parsed.align } : {}),
+                    };
+                    onChange(setBearImageFullWidth(raw, true));
+                    return;
+                  }
+                  const saved = prevLayoutBeforeFullRef.current;
+                  prevLayoutBeforeFullRef.current = null;
+                  let next = setBearImageFullWidth(raw, false);
+                  if (saved?.width !== undefined) {
+                    next = setBearImageWidth(next, saved.width);
+                    if (saved.align && saved.align !== 'center') {
+                      next = setBearImageAlign(next, saved.align);
+                    }
+                  } else {
+                    const curW = boxRef.current?.getBoundingClientRect().width || 0;
+                    const naturallyNarrow =
+                      curW > 0 && cachedMeta !== undefined && cachedMeta.w < curW * 0.9;
+                    if (!naturallyNarrow) {
+                      const fallbackW =
+                        curW > 0 ? Math.round(Math.max(240, Math.min(480, curW * 0.65))) : 480;
+                      next = setBearImageWidth(next, fallbackW);
+                    }
+                    if (saved?.align && saved.align !== 'center') {
+                      next = setBearImageAlign(next, saved.align);
+                    }
+                  }
+                  onChange(next);
                 }}
               >
                 <svg

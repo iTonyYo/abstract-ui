@@ -1262,6 +1262,51 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('![插画](/welcome-hero.jpg)');
   });
 
+  test('restores previous width and alignment when toggling full-width off, or shrinks cleanly when none was saved', () => {
+    let latest = '![插画](/welcome-hero.jpg)<!-- {"width":420,"align":"left"} -->';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    // Toggle full-width ON -> keeps clean Bear fullWidth metadata
+    fireEvent.click(container.querySelector('[data-md-image-full-width]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"fullWidth":true} -->');
+    expect(container.querySelector('[data-md-image-full-width]')?.getAttribute('aria-label')).toBe('缩回原宽');
+
+    // Toggle full-width OFF -> restores prior width + align instead of staying stuck at naturalWidth
+    fireEvent.click(container.querySelector('[data-md-image-full-width]')!);
+    sync();
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"width":420,"align":"left"} -->');
+
+    // Freshly mounted full-width image with no prior width -> falls back to explicit shrink width
+    latest = '![插画](/welcome-hero.jpg)<!-- {"fullWidth":true} -->';
+    const fresh = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    fireEvent.click(fresh.container.querySelector('[data-md-image-full-width]')!);
+    expect(latest).toBe('![插画](/welcome-hero.jpg)<!-- {"width":480} -->');
+  });
+
   test('keeps activeTagDraft visually highlighted via CSS Custom Highlight API until closed', () => {
     const g = globalThis as unknown as {
       CSS?: { highlights?: { set: (k: string, h: unknown) => void; delete: (k: string) => void } };
