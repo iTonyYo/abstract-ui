@@ -1004,6 +1004,7 @@ export function MarkdownEditor({
     anchorOffset: number;
     focusBlock: number;
     focusOffset: number;
+    expectedValue?: string;
   } | null>(null);
   const activeDragRef = useRef<{
     blockIndex: number;
@@ -2899,6 +2900,7 @@ export function MarkdownEditor({
   useLayoutEffect(() => {
     const pending = pendingRestoreSelRef.current;
     if (!pending) return;
+    if (pending.expectedValue !== undefined && value !== pending.expectedValue) return;
     const root = editorRef.current;
     if (!root || typeof window === 'undefined') return;
     const isForward =
@@ -3505,8 +3507,16 @@ export function MarkdownEditor({
         let changedAny = false;
         let nextStartOff = orderedSel.start.offset;
         let nextEndOff = orderedSel.end.offset;
+        let absCursor = 0;
+        let absStart = 0;
+        let absEnd = 0;
         const nextBlocks = curDoc.blocks.map((block, idx) => {
-          if (idx < orderedSel.start.index || idx > orderedSel.end.index) return block;
+          absCursor += block.before.length;
+          const blockStart = absCursor;
+          if (idx < orderedSel.start.index || idx > orderedSel.end.index) {
+            absCursor += block.raw.length;
+            return block;
+          }
           if (
             block.kind === 'code' ||
             block.kind === 'math' ||
@@ -3515,6 +3525,9 @@ export function MarkdownEditor({
             block.kind === 'comment' ||
             block.kind === 'table'
           ) {
+            if (idx === orderedSel.start.index) absStart = blockStart + nextStartOff;
+            if (idx === orderedSel.end.index) absEnd = blockStart + nextEndOff;
+            absCursor += block.raw.length;
             return block;
           }
           const s = idx === orderedSel.start.index ? orderedSel.start.offset : 0;
@@ -3525,20 +3538,32 @@ export function MarkdownEditor({
             latestValueRef.current,
           );
           if (next.value !== block.raw) changedAny = true;
-          if (idx === orderedSel.start.index) nextStartOff = Math.min(next.selectionStart, next.value.length);
-          if (idx === orderedSel.end.index) nextEndOff = Math.min(next.selectionEnd, next.value.length);
+          if (idx === orderedSel.start.index) {
+            nextStartOff = Math.min(next.selectionStart, next.value.length);
+            absStart = blockStart + nextStartOff;
+          }
+          if (idx === orderedSel.end.index) {
+            nextEndOff = Math.min(next.selectionEnd, next.value.length);
+            absEnd = blockStart + nextEndOff;
+          }
+          absCursor += next.value.length;
           return { ...classifyBlock(next.value), raw: next.value, before: block.before };
         });
         if (!changedAny) return;
+        const nextMarkdown = serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail });
+        const reparsed = parseMarkdownDocument(nextMarkdown);
+        const mappedStart = mapGlobalOffsetToBlock(reparsed.blocks, absStart);
+        const mappedEnd = mapGlobalOffsetToBlock(reparsed.blocks, absEnd);
         pendingRestoreSelRef.current = {
-          anchorBlock: orderedSel.start.index,
-          anchorOffset: nextStartOff,
-          focusBlock: orderedSel.end.index,
-          focusOffset: nextEndOff,
+          anchorBlock: mappedStart.index,
+          anchorOffset: mappedStart.offset,
+          focusBlock: mappedEnd.index,
+          focusOffset: mappedEnd.offset,
+          expectedValue: nextMarkdown,
         };
         setActiveIndexAt(null);
         emitLocalChange(
-          serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+          nextMarkdown,
           'boundary',
           { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
         );
@@ -3554,6 +3579,11 @@ export function MarkdownEditor({
 
       if (targetIdx !== null && curDoc.blocks[targetIdx]) {
         const target = curDoc.blocks[targetIdx]!;
+        let curTargetStart = 0;
+        for (let i = 0; i < targetIdx; i += 1) {
+          curTargetStart += curDoc.blocks[i]!.before.length + curDoc.blocks[i]!.raw.length;
+        }
+        curTargetStart += target.before.length;
         const liveMatchesTarget =
           orderedSel &&
           orderedSel.start.index === targetIdx &&
@@ -3582,54 +3612,64 @@ export function MarkdownEditor({
                 latestValueRef.current,
               );
 
-        // Commands like horizontal rule / fenced code / math blocks can split into multiple blocks;
-        // splice cleanly instead of stuffing raw multi-block Markdown into a single block.
+        // Remap selection & active block against the reparsed document so splitting or merging
+        // tight sibling blocks (e.g. toggling/untoggling todo or list on a `\n`-joined line)
+        // never shifts pending selection onto the next paragraph.
         const parsedNext = parseMarkdownDocument(next.value);
+        let nextMarkdown: string;
+        let absStart = curTargetStart + next.selectionStart;
+        let absEnd = curTargetStart + next.selectionEnd;
         if (parsedNext.blocks.length > 1) {
+          const leadTrim = parsedNext.blocks[0]!.before.length;
+          absStart = curTargetStart + Math.max(0, next.selectionStart - leadTrim);
+          absEnd = curTargetStart + Math.max(0, next.selectionEnd - leadTrim);
           const spliced = parsedNext.blocks.map((b, i) =>
-            i === 0 ? { ...b, before: curDoc.blocks[targetIdx]!.before } : b,
+            i === 0 ? { ...b, before: target.before } : b,
           );
           const beforeBlocks = curDoc.blocks.slice(0, targetIdx);
           const afterBlocks = curDoc.blocks.slice(targetIdx + 1).map((b, i) =>
             i === 0 && !b.before ? { ...b, before: '\n\n' } : b,
           );
-          const nextBlocks = [...beforeBlocks, ...spliced, ...afterBlocks];
-          const destIdx = targetIdx + spliced.length - 1;
-          const destRaw = spliced[spliced.length - 1]!.raw;
-          const prefixRemoved = Math.max(0, next.value.length - destRaw.length);
-          const ns = Math.max(0, Math.min(destRaw.length, next.selectionStart - prefixRemoved));
-          const ne = Math.max(ns, Math.min(destRaw.length, next.selectionEnd - prefixRemoved));
-          pendingRestoreSelRef.current = {
-            anchorBlock: destIdx,
-            anchorOffset: ns,
-            focusBlock: destIdx,
-            focusOffset: ne,
-          };
-          setActiveSel({ start: ns, end: ne });
-          setActiveIndexAt(destIdx, destRaw);
+          nextMarkdown = serializeMarkdownDocument({
+            blocks: [...beforeBlocks, ...spliced, ...afterBlocks],
+            tail: curDoc.tail,
+          });
+        } else {
+          nextMarkdown = serializeMarkdownDocument(replaceBlockRaw(curDoc, targetIdx, next.value));
+        }
+        const reparsed = parseMarkdownDocument(nextMarkdown);
+        const mappedStart = mapGlobalOffsetToBlock(reparsed.blocks, absStart);
+        const mappedEnd = mapGlobalOffsetToBlock(reparsed.blocks, absEnd);
+        pendingRestoreSelRef.current = {
+          anchorBlock: mappedStart.index,
+          anchorOffset: mappedStart.offset,
+          focusBlock: mappedEnd.index,
+          focusOffset: mappedEnd.offset,
+          expectedValue: nextMarkdown,
+        };
+        if (mappedStart.index === mappedEnd.index) {
+          const destRaw = reparsed.blocks[mappedStart.index]?.raw ?? '';
+          setActiveSel({ start: mappedStart.offset, end: mappedEnd.offset });
+          setActiveIndexAt(mappedStart.index, destRaw);
           setSyncRev((r) => r + 1);
           emitLocalChange(
-            serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+            nextMarkdown,
             'boundary',
-            { activeIndex: destIdx, selStart: ns, selEnd: ne, virtualEmptyIndex: null },
+            {
+              activeIndex: mappedStart.index,
+              selStart: mappedStart.offset,
+              selEnd: mappedEnd.offset,
+              virtualEmptyIndex: null,
+            },
           );
-          return;
+        } else {
+          setActiveIndexAt(null);
+          emitLocalChange(
+            nextMarkdown,
+            'boundary',
+            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+          );
         }
-
-        pendingRestoreSelRef.current = {
-          anchorBlock: targetIdx,
-          anchorOffset: next.selectionStart,
-          focusBlock: targetIdx,
-          focusOffset: next.selectionEnd,
-        };
-        setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
-        setActiveIndexAt(targetIdx, next.value);
-        setSyncRev((r) => r + 1);
-        emitLocalChange(
-          serializeMarkdownDocument(replaceBlockRaw(curDoc, targetIdx, next.value)),
-          'boundary',
-          { activeIndex: targetIdx, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null },
-        );
         return;
       }
 

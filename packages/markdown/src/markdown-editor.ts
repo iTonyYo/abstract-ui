@@ -320,7 +320,7 @@ function applyLineTransform(
   }
   const nextStart = Math.max(
     start,
-    Math.min(nextValue.length, s + delta >= 0 ? s + Math.min(delta, 0) : s),
+    Math.min(nextValue.length, delta < 0 ? s + delta : s),
   );
   const nextEnd = Math.max(
     nextStart,

@@ -4700,4 +4700,71 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(secondInput).not.toBe(firstInput);
     expect(document.activeElement).toBe(secondInput);
   });
+
+  test('untoggling todo on a tight sibling line keeps that line selected instead of selecting the next paragraph', async () => {
+    const p0 = '【杰马央宗冰川】';
+    const p1 = '继续沿着219国道驾车130km。';
+    const p2 = '从源头至中印边境的巴昔卡。';
+    let latest = `${p0}\n${p1}\n\n${p2}`;
+    const ref = { current: null as import('../src/MarkdownEditor.tsx').MarkdownEditorHandle | null };
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} editorRef={ref} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () =>
+      rerender(<MarkdownEditor value={latest} editorRef={ref} onChange={(v) => { latest = v; }} />);
+
+    // 1. Select only p1 inside tight block 0 (p0\np1) and toggle todo ON -> splits into block 0 & block 1
+    const b0 = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
+    const p1Leaf = Array.from(b0.querySelectorAll<HTMLElement>('[data-rs]')).find((el) =>
+      el.textContent?.includes('继续沿着'),
+    )!;
+    const textNode = p1Leaf.firstChild!;
+    const p1Start = textNode.textContent!.indexOf('继续沿着');
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(textNode, p1Start);
+    r.setEnd(textNode, textNode.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    await act(async () => {
+      ref.current?.applyFormat('todo');
+    });
+    sync();
+    expect(latest).toBe(`${p0}\n- [ ] ${p1}\n\n${p2}`);
+    expect(container.querySelector('[data-active-block-index]')?.getAttribute('data-active-block-index')).toBe('1');
+    expect(sel.toString()).toBe(p1);
+
+    // 2. Toggle todo OFF -> merges back into block 0; selection must stay on p1, NEVER jump to p2
+    await act(async () => {
+      ref.current?.applyFormat('todo');
+    });
+    sync();
+    expect(latest).toBe(`${p0}\n${p1}\n\n${p2}`);
+    expect(container.querySelector('[data-active-block-index]')?.getAttribute('data-active-block-index')).toBe('0');
+    expect(sel.toString()).toBe(p1);
+    expect(sel.toString()).not.toContain('从源头');
+
+    // 3. Multi-line todo untoggle clamps selection start to 0 when delta is more negative than start
+    const fullB0 = container.querySelector<HTMLElement>('[data-active-block-index="0"]')!;
+    const leaves = Array.from(fullB0.querySelectorAll<HTMLElement>('[data-rs]')).filter(
+      (el) => el.firstChild && el.firstChild.nodeType === Node.TEXT_NODE && el.textContent!.length > 0,
+    );
+    const multi = document.createRange();
+    multi.setStart(leaves[0]!.firstChild!, 0);
+    multi.setEnd(leaves[leaves.length - 1]!.firstChild!, leaves[leaves.length - 1]!.firstChild!.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(multi);
+    await act(async () => {
+      ref.current?.applyFormat('todo');
+    });
+    sync();
+    expect(latest).toBe(`- [ ] ${p0}\n- [ ] ${p1}\n\n${p2}`);
+    await act(async () => {
+      ref.current?.applyFormat('todo');
+    });
+    sync();
+    expect(latest).toBe(`${p0}\n${p1}\n\n${p2}`);
+    expect(sel.toString()).toBe(`${p0}\n${p1}`);
+    sel.removeAllRanges();
+  });
 });
