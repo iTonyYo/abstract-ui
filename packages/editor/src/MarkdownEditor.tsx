@@ -9,7 +9,7 @@ import { extractClipboardImageFiles } from './ActiveLiveBlock.tsx';
 import { HeadingLevelMenu } from './HeadingLevelBadge.tsx';
 import { seedImageMetaCache, type ImageDimMap } from './ImageBlock.tsx';
 import { SMART_LAZY_IMAGE_THRESHOLD, type ImageMediaMetaMap } from './image-prefetch.ts';
-import { extractMarkdownImages } from './ImageGalleryCarousel.tsx';
+import { extractImagesFromBlocks } from './ImageGalleryCarousel.tsx';
 import { isWhiteboardCodeBlock, type WhiteboardViewMode } from './WhiteboardBlock.tsx';
 import type { ImageExportMetadata } from './whiteboard-export.ts';
 import {
@@ -144,7 +144,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     applyHostFormat: commands.applyHostFormat, dismissSelectionToolbarRef,
   });
 
-  const galleryImages = useMemo(() => extractMarkdownImages(value), [value]);
+  const galleryImages = useMemo(() => extractImagesFromBlocks(doc.blocks), [doc.blocks]);
   const smartLazyImages = galleryImages.length >= SMART_LAZY_IMAGE_THRESHOLD;
   useBackgroundImagePrefetch(editorRef, galleryImages, imageMediaMeta);
 

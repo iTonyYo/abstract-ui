@@ -217,15 +217,31 @@ export function assignStableBlockIds(
     }
   }
 
-  // 2. Same kind+raw moved nearby
+  // 2. Same kind+raw moved nearby (O(N) via lazily built bucket index)
+  let buckets: Map<string, number[]> | null = null;
   for (let i = 0; i < blocks.length; i += 1) {
     if (ids[i]) continue;
-    for (let j = 0; j < prev.length; j += 1) {
-      if (usedPrev.has(j)) continue;
-      if (prev[j]!.kind === blocks[i]!.kind && prev[j]!.raw === blocks[i]!.raw) {
-        ids[i] = prevIds[j]!;
-        usedPrev.add(j);
-        break;
+    if (!buckets) {
+      buckets = new Map<string, number[]>();
+      // Iterate in reverse so `pop()` consumes the earliest index in O(1) without O(K^2) `shift()`.
+      for (let j = prev.length - 1; j >= 0; j -= 1) {
+        if (usedPrev.has(j)) continue;
+        const k = `${prev[j]!.kind}\0${prev[j]!.raw}`;
+        const list = buckets.get(k);
+        if (list) list.push(j);
+        else buckets.set(k, [j]);
+      }
+    }
+    const key = `${blocks[i]!.kind}\0${blocks[i]!.raw}`;
+    const list = buckets.get(key);
+    if (list) {
+      while (list.length > 0) {
+        const j = list.pop()!;
+        if (!usedPrev.has(j)) {
+          ids[i] = prevIds[j]!;
+          usedPrev.add(j);
+          break;
+        }
       }
     }
   }

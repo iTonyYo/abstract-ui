@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   isSafeLiveUrl,
-  parseBearImageLine,
-  parseInlineLiveTokens,
   parseMarkdownDocument,
+  type DocBlock,
 } from '@qipao/markdown';
+import {
+  getCachedBearImageLine,
+  getCachedInlineLiveTokens,
+} from './editor/model/render-meta.ts';
 import {
   useAssetUrlResolver,
   useResolvedAssetUrl,
@@ -28,11 +31,9 @@ export interface GalleryImageItem {
 }
 
 /**
- * Extract every safe image embedded in a Markdown document in reading order,
- * including both standalone image blocks and inline/multi-image Bear lines.
+ * Extract every safe image embedded in pre-parsed Markdown blocks in reading order.
  */
-export function extractMarkdownImages(markdown: string): GalleryImageItem[] {
-  const doc = parseMarkdownDocument(markdown ?? '');
+export function extractImagesFromBlocks(blocks: ReadonlyArray<DocBlock>): GalleryImageItem[] {
   const items: GalleryImageItem[] = [];
   const occurrences = new Map<string, number>();
 
@@ -50,17 +51,18 @@ export function extractMarkdownImages(markdown: string): GalleryImageItem[] {
     });
   };
 
-  for (let i = 0; i < doc.blocks.length; i += 1) {
-    const block = doc.blocks[i]!;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
     if (block.kind === 'code' || block.kind === 'comment' || block.kind === 'hr') {
       continue;
     }
     if (block.kind === 'image') {
-      const img = parseBearImageLine(block.raw);
+      const img = getCachedBearImageLine(block.raw);
       if (img) pushImage(img.src, img.alt, i, img.width);
       continue;
     }
-    const tokens = parseInlineLiveTokens(block.raw);
+    if (!block.raw.includes('![')) continue;
+    const tokens = getCachedInlineLiveTokens(block.raw);
     const visit = (nodes: typeof tokens) => {
       for (const n of nodes) {
         if (n.type === 'imageRef') {
@@ -74,6 +76,14 @@ export function extractMarkdownImages(markdown: string): GalleryImageItem[] {
   }
 
   return items;
+}
+
+/**
+ * Extract every safe image embedded in a Markdown document in reading order,
+ * including both standalone image blocks and inline/multi-image Bear lines.
+ */
+export function extractMarkdownImages(markdown: string): GalleryImageItem[] {
+  return extractImagesFromBlocks(parseMarkdownDocument(markdown ?? '').blocks);
 }
 
 function deriveLabel(item: GalleryImageItem, index: number): string {
