@@ -1111,8 +1111,8 @@ export function ActiveLiveBlock({
       if (fenceBounds) {
         const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
         const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
-        // Pressing plain Enter on a second consecutive trailing empty line at the bottom of a fenced
-        // code/math block trims those 2 empty lines and cleanly exits into a new line below the block.
+        // Pressing plain Enter on a trailing empty line at the bottom of a fenced code/math block
+        // trims that empty line and cleanly exits into a new line below the block (Shift+Enter stays inside).
         if (
           !ev.shiftKey &&
           s === e &&
@@ -1121,8 +1121,8 @@ export function ActiveLiveBlock({
           !('isSingleLine' in fenceBounds && fenceBounds.isSingleLine)
         ) {
           const bodySlice = curRaw.slice(fenceBounds.bodyStart, fenceBounds.bodyEnd);
-          if (bodySlice.endsWith('\n\n')) {
-            const trimmedEnd = fenceBounds.bodyEnd - 2;
+          if (bodySlice.endsWith('\n')) {
+            const trimmedEnd = fenceBounds.bodyEnd - 1;
             const trimmedRaw = curRaw.slice(0, trimmedEnd) + curRaw.slice(fenceBounds.bodyEnd);
             onInsertLineBelow(trimmedRaw);
             return;

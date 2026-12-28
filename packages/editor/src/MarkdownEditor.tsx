@@ -6353,7 +6353,7 @@ export function MarkdownEditor({
                           type="button"
                           className="qe-code-copy"
                           aria-label="在公式块下方插入新行"
-                          title="跳出并在下方插入新行 (⌘↩ / 末尾连按三次回车)"
+                          title="跳出并在下方插入新行 (⌘↩ / 末尾连按两次回车)"
                           data-md-math-exit-btn=""
                           onMouseDown={(ev) => ev.preventDefault()}
                           onClick={(ev) => {
@@ -6431,7 +6431,7 @@ export function MarkdownEditor({
                         type="button"
                         className="qe-code-copy"
                         aria-label="在代码块下方插入新行"
-                        title="跳出并在下方插入新行 (⌘↩ / 末尾按 ↓ / 末尾连按三次回车)"
+                        title="跳出并在下方插入新行 (⌘↩ / 末尾按 ↓ / 末尾连按两次回车)"
                         data-md-code-exit-btn=""
                         onMouseDown={(ev) => ev.preventDefault()}
                         onClick={(ev) => {

@@ -5146,11 +5146,12 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('$$\nx^2\n\n$$');
 
+    // Pressing Enter again on the trailing empty line inside the math block trims it and exits outside
     fireEvent.keyDown(container.querySelector<HTMLElement>('.qe-math-block.is-active [data-md-block-active-input]')!, {
       key: 'Enter',
-      metaKey: true,
     });
     sync();
+    expect(latest).toBe('$$\nx^2\n$$');
     expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
 
     fireEvent.click(container.querySelector<HTMLButtonElement>('[data-md-math-delete]')!);
@@ -5183,8 +5184,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('上段\n\ndd');
   });
 
-  test('exits code block reliably via triple-Enter, exit button between blocks, and ArrowDown across trailing widget', () => {
-    // 1. Triple-Enter at bottom of code block trims the 2 trailing empty lines and opens a new line below
+  test('exits code block reliably via double-Enter, exit button between blocks, and ArrowDown across trailing widget', () => {
+    // 1. Double-Enter at bottom of code block trims the trailing empty line and opens a new line below
     let latest = '```ts\nconst x = 1;\n```';
     const { container, rerender } = render(
       <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
@@ -5194,16 +5195,14 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const activeCode = () => container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
     fireEvent.keyDown(activeCode(), { key: 'Enter' });
     sync();
-    fireEvent.keyDown(activeCode(), { key: 'Enter' });
-    sync();
-    expect(latest).toBe('```ts\nconst x = 1;\n\n\n```');
+    expect(latest).toBe('```ts\nconst x = 1;\n\n```');
     fireEvent.keyDown(activeCode(), { key: 'Enter' });
     sync();
     expect(latest).toBe('```ts\nconst x = 1;\n```');
-    const virtualAfterTriple = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
-    expect(virtualAfterTriple).not.toBeNull();
-    virtualAfterTriple!.textContent = 'below';
-    fireEvent.input(virtualAfterTriple!);
+    const virtualAfterDouble = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(virtualAfterDouble).not.toBeNull();
+    virtualAfterDouble!.textContent = 'below';
+    fireEvent.input(virtualAfterDouble!);
     sync();
     expect(latest).toBe('```ts\nconst x = 1;\n```\n\nbelow');
 
