@@ -1157,6 +1157,17 @@ export function ActiveLiveBlock({
           return;
         }
         const extra = fenceBounds.closeNeedsLeadingNewline ? '\n\n' : '\n';
+        if (!fenceBounds.hasClosingFence) {
+          const closeMarker = 'marker' in fenceBounds ? fenceBounds.marker : '$$';
+          const needsFirstNl = s === curRaw.length && !curRaw.includes('\n');
+          const tail = curRaw.slice(e);
+          const nextRaw = needsFirstNl
+            ? `${curRaw}\n\n${closeMarker}`
+            : `${curRaw.slice(0, s)}\n${tail}\n${closeMarker}`;
+          const caret = s + 1;
+          applyEdit(nextRaw, caret, caret, 'boundary');
+          return;
+        }
         const nextRaw = curRaw.slice(0, s) + extra + curRaw.slice(e);
         const caret = s + 1;
         applyEdit(nextRaw, caret, caret, 'boundary');

@@ -5454,6 +5454,25 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('顶\n\n中1\n\n中2\n\n\n底');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // 8. Unclosed code block: pressing Enter or typing outside seals the fence and NEVER grows blank lines inside the code block
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '```\n阿大使萨方法';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!);
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```\n阿大使萨方法\n```\n\n\n');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    const afterCodeLines = container.querySelectorAll('.qe-code-pre code > div');
+    expect(afterCodeLines.length).toBe(1);
+
+    const outCodeInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
+    outCodeInput.textContent = '外部正文';
+    fireEvent.input(outCodeInput);
+    sync();
+    expect(latest).toBe('```\n阿大使萨方法\n```\n\n\n外部正文');
     window.getSelection()?.removeAllRanges();
   });
 });

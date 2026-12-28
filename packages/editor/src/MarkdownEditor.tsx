@@ -43,6 +43,7 @@ import {
   tokenizeCodeLine,
   wrapCodeBlock,
   wrapMathBlock,
+  type DocBlock,
   type HeadingLevel,
   type LiveInlineNode,
   type MarkdownEditState,
@@ -340,6 +341,36 @@ function countBlankLinesFor(sep: string, insertAt: number): number {
 function formatBlankLinesFor(count: number, insertAt: number): string {
   const safe = Math.max(0, count);
   return insertAt === 0 ? '\n'.repeat(safe) : `\n\n${'\n'.repeat(safe)}`;
+}
+
+/** Seal an unclosed fenced code/math block before inserting content or blank lines below it. */
+function closeUnclosedFenceBlock(block: DocBlock | undefined): DocBlock | null {
+  if (!block) return null;
+  if (block.kind === 'code') {
+    const fence = inspectActiveCodeFenceBounds(block.raw);
+    if (fence && !fence.hasClosingFence) {
+      const nextRaw = `${block.raw}\n${fence.marker}`;
+      return { ...classifyBlock(nextRaw), raw: nextRaw, before: block.before };
+    }
+  }
+  if (block.kind === 'math') {
+    const mathFence = inspectActiveMathFenceBounds(block.raw);
+    if (mathFence && !mathFence.isSingleLine && !mathFence.hasClosingFence) {
+      const nextRaw = `${block.raw}\n$$`;
+      return { ...classifyBlock(nextRaw), raw: nextRaw, before: block.before };
+    }
+  }
+  return null;
+}
+
+function sealPrecedingFenceInBlocks(
+  blocks: ReadonlyArray<DocBlock>,
+  insertAt: number,
+): DocBlock[] {
+  if (insertAt <= 0 || insertAt > blocks.length) return blocks.slice();
+  const sealed = closeUnclosedFenceBlock(blocks[insertAt - 1]);
+  if (!sealed) return blocks.slice();
+  return blocks.map((b, i) => (i === insertAt - 1 ? sealed : b));
 }
 
 function resolveUndoRedoShortcut(ev: KeyboardEvent): 'undo' | 'redo' | null {
@@ -1407,10 +1438,11 @@ export function MarkdownEditor({
         isTail && vJoin === '\n' && sep === '\n'
           ? '\n\n\n'
           : formatBlankLinesFor(nextExtra, vIdx);
+      const sealedBlocks = sealPrecedingFenceInBlocks(curDoc.blocks, vIdx);
       const nextMarkdown = isTail
-        ? serializeMarkdownDocument({ blocks: curDoc.blocks, tail: nextSep })
+        ? serializeMarkdownDocument({ blocks: sealedBlocks, tail: nextSep })
         : serializeMarkdownDocument({
-            blocks: curDoc.blocks.map((b, i) => (i === vIdx ? { ...b, before: nextSep } : b)),
+            blocks: sealedBlocks.map((b, i) => (i === vIdx ? { ...b, before: nextSep } : b)),
             tail: curDoc.tail,
           });
       emitLocalChange(
@@ -1573,7 +1605,7 @@ export function MarkdownEditor({
       const tailExtras = parsedNext.blocks.length > 1 ? countExtraBlankLines(parsedNext.tail) : 0;
       const combinedAfterExtras = afterExtras + tailExtras;
       const nextBlocks = [
-        ...doc.blocks.slice(0, clampedAt),
+        ...sealPrecedingFenceInBlocks(doc.blocks.slice(0, clampedAt), clampedAt),
         ...insertedBlocks,
         ...doc.blocks.slice(clampedAt).map((b, i) =>
           i === 0 ? { ...b, before: `\n\n${'\n'.repeat(combinedAfterExtras)}` } : b,
@@ -1770,13 +1802,16 @@ export function MarkdownEditor({
           setSyncRev((r) => r + 1);
           if (insertAt === doc.blocks.length) {
             emitLocalChange(
-              serializeMarkdownDocument({ blocks: doc.blocks, tail: nextSep }),
+              serializeMarkdownDocument({
+                blocks: sealPrecedingFenceInBlocks(doc.blocks, insertAt),
+                tail: nextSep,
+              }),
               'boundary',
               { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
               { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
             );
           } else {
-            const nextBlocks = doc.blocks.map((b, i) =>
+            const nextBlocks = sealPrecedingFenceInBlocks(doc.blocks, insertAt).map((b, i) =>
               i === insertAt ? { ...b, before: nextSep } : b,
             );
             emitLocalChange(
@@ -4674,8 +4709,11 @@ export function MarkdownEditor({
 
   const openLineBelowBlock = useCallback(
     (blockIndex: number, updatedRaw?: string) => {
-      const nextDoc =
+      const baseDoc =
         updatedRaw !== undefined ? replaceBlockRaw(doc, blockIndex, updatedRaw) : doc;
+      const sealedBlocks = sealPrecedingFenceInBlocks(baseDoc.blocks, blockIndex + 1);
+      const didSeal = sealedBlocks[blockIndex]?.raw !== baseDoc.blocks[blockIndex]?.raw;
+      const nextDoc = didSeal ? { blocks: sealedBlocks, tail: baseDoc.tail } : baseDoc;
       const nextIdx = blockIndex + 1;
       const isTail = nextIdx === nextDoc.blocks.length;
       const sep = isTail ? nextDoc.tail : nextDoc.blocks[nextIdx]!.before;
@@ -4688,7 +4726,7 @@ export function MarkdownEditor({
       setVirtualEmptySlot(nextSlot);
       setActiveSel({ start: 0, end: 0 });
       setActiveBlock({ index: nextIdx, raw: '' });
-      if (updatedRaw !== undefined) {
+      if (updatedRaw !== undefined || didSeal) {
         emitLocalChange(
           serializeMarkdownDocument(nextDoc),
           'boundary',
