@@ -2137,6 +2137,9 @@ export function WhiteboardBlock({
         } else if (effectiveSrc && cacheKey && typeof Image !== 'undefined') {
           el = new Image();
           el.decoding = 'async';
+          if (!effectiveSrc.startsWith('blob:') && !effectiveSrc.startsWith('data:')) {
+            el.crossOrigin = 'anonymous';
+          }
           el.onload = () => {
             if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
               rafRef.current = requestAnimationFrame(() => {
