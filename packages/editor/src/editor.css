@@ -2991,10 +2991,81 @@ ol.qe-list > li::marker {
   font-size: 11px;
   color: var(--qe-ink-muted);
 }
+.qe-fmt-menu-label {
+  flex: 1;
+  min-width: 0;
+}
+.qe-fmt-menu-kbd {
+  margin-inline-start: 14px;
+  font-family: var(--qe-font-sans);
+  font-size: 11px;
+  color: var(--qe-ink-muted);
+  opacity: 0.78;
+  letter-spacing: 0.02em;
+}
 .qe-fmt-menu-sep {
   height: 1px;
   margin: 4px 6px;
   background: var(--qe-border);
+}
+
+/* LaTeX math (inline `$...$` and display `$$...$$` rendered via KaTeX) */
+.qe-math-inline {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 0 2px;
+  color: var(--qe-ink);
+}
+.qe-math-inline.is-empty {
+  color: var(--qe-ink-muted);
+  font-family: var(--qe-font-mono);
+  font-size: 0.9em;
+}
+.qe-math-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--qe-border);
+  background: color-mix(in srgb, var(--qe-surface-hover) 55%, transparent);
+  cursor: text;
+  overflow-x: auto;
+}
+.qe-math-block.is-active {
+  border-color: color-mix(in srgb, var(--qe-accent) 42%, var(--qe-border));
+  background: color-mix(in srgb, var(--qe-surface-hover) 72%, transparent);
+}
+.qe-math-block-render {
+  display: flex;
+  justify-content: center;
+  min-height: 1.8em;
+  color: var(--qe-ink);
+  overflow-x: auto;
+}
+.qe-math-block-render.is-empty {
+  color: var(--qe-ink-muted);
+  font-size: 13px;
+  align-items: center;
+}
+.qe-math-block-preview {
+  padding-top: 8px;
+  border-top: 1px dashed var(--qe-border);
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+.qe-math-copy-btn {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.qe-math-block:hover .qe-math-copy-btn,
+.qe-math-block:focus-within .qe-math-copy-btn {
+  opacity: 1;
 }
 
 /* Footnote block */

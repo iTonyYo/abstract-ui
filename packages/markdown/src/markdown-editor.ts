@@ -133,6 +133,65 @@ export function toggleInlineCode(
   return toggleInlineWrap(state, '`', placeholder);
 }
 
+/** Toggle inline LaTeX math (`$...$`), ignoring double-dollar display fences. */
+export function toggleInlineMath(
+  state: MarkdownEditState,
+  placeholder = 'x^2',
+): MarkdownEditState {
+  const [s, e] = clampSelection(
+    state.value,
+    state.selectionStart,
+    state.selectionEnd,
+  );
+  const { value } = state;
+  const selected = value.slice(s, e);
+  if (
+    s >= 1 &&
+    value[s - 1] === '$' &&
+    value[e] === '$' &&
+    value[s - 2] !== '$' &&
+    value[e + 1] !== '$'
+  ) {
+    return {
+      value: value.slice(0, s - 1) + selected + value.slice(e + 1),
+      selectionStart: s - 1,
+      selectionEnd: e - 1,
+    };
+  }
+  if (
+    selected.length >= 2 &&
+    selected.startsWith('$') &&
+    selected.endsWith('$') &&
+    !selected.startsWith('$$')
+  ) {
+    const inner = selected.slice(1, -1);
+    return replaceSelection(state, inner, 0, inner.length);
+  }
+  const inner = selected || placeholder;
+  return replaceSelection(state, `$${inner}$`, 1, 1 + inner.length);
+}
+
+/** Wrap selection or insert a fenced LaTeX display math block (`$$\n...\n$$`). */
+export function wrapMathBlock(
+  state: MarkdownEditState,
+  placeholder = '',
+): MarkdownEditState {
+  const [s, e] = clampSelection(
+    state.value,
+    state.selectionStart,
+    state.selectionEnd,
+  );
+  const selected = state.value.slice(s, e);
+  const trimmed = selected.trim();
+  if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4) {
+    const inner = selected.replace(/^\s*\$\$\n?/, '').replace(/\n?\$\$\s*$/, '');
+    return replaceSelection(state, inner, 0, inner.length);
+  }
+  const inner = selected || placeholder;
+  const block = `$$\n${inner}\n$$`;
+  return replaceSelection(state, block, 3, 3 + inner.length);
+}
+
 export function applyLink(
   state: MarkdownEditState,
   placeholders: { text?: string; url?: string } = {},
@@ -166,14 +225,25 @@ export function applyWikiLink(
   return replaceSelection(state, `[[${target}]]`, 2, 2 + target.length);
 }
 
-/** Bear 2 footnote ref (`[^1]`, ⇧⌘E). */
+/** Return the next unused numeric footnote label in `markdown` (starting at `'1'`). */
+export function nextFootnoteLabel(markdown: string): string {
+  let maxNum = 0;
+  for (const m of (markdown ?? '').matchAll(/\[\^(\d+)\]/g)) {
+    const n = Number.parseInt(m[1]!, 10);
+    if (Number.isFinite(n) && n > maxNum) maxNum = n;
+  }
+  return String(maxNum + 1);
+}
+
+/** Bear 2 footnote ref (`[^1]`, auto-numbered when `label` omitted, ⇧⌘E). */
 export function insertFootnote(
   state: MarkdownEditState,
-  label = '1',
+  label?: string,
 ): MarkdownEditState {
-  const ref = `[^${label}]`;
+  const resolvedLabel = label || nextFootnoteLabel(state.value);
+  const ref = `[^${resolvedLabel}]`;
   const next = replaceSelection(state, ref, ref.length, ref.length);
-  const defNeedle = `[^${label}]:`;
+  const defNeedle = `[^${resolvedLabel}]:`;
   if (!next.value.includes(defNeedle)) {
     const sep = next.value.endsWith('\n\n')
       ? ''

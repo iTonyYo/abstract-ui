@@ -12,11 +12,13 @@ import {
   inspectActiveCodeFenceBounds,
   isRawPhotoUrl,
   isSafeLiveUrl,
+  nextFootnoteLabel,
   parseBearAttachmentLine,
   parseBearImageLine,
   parseFootnoteDefLine,
   parseInlineLiveTokens,
   parseMarkdownDocument,
+  parseMathBlockContent,
   parseTodoLine,
   removeBlock,
   replaceBlockRaw,
@@ -28,6 +30,7 @@ import {
   toggleHeading,
   toggleHighlight,
   toggleInlineCode,
+  toggleInlineMath,
   toggleItalic,
   toggleOrderedList,
   toggleQuote,
@@ -37,6 +40,7 @@ import {
   toggleUnderline,
   tokenizeCodeLine,
   wrapCodeBlock,
+  wrapMathBlock,
   type HeadingLevel,
   type LiveInlineNode,
   type MarkdownEditState,
@@ -53,6 +57,7 @@ import {
   scrollToHeadingSlug,
 } from './ActiveLiveBlock.tsx';
 import { HeadingLevelBadge, HeadingLevelMenu } from './HeadingLevelBadge.tsx';
+import { MathBlock, MathFormula } from './MathFormula.tsx';
 import {
   ImageBlock,
   rememberImageMeta,
@@ -94,6 +99,8 @@ export type MarkdownFormatCommand =
   | 'strike'
   | 'highlight'
   | 'code'
+  | 'inlineMath'
+  | 'mathBlock'
   | 'link'
   | 'h1'
   | 'h2'
@@ -254,6 +261,7 @@ function resolveUndoRedoShortcut(ev: KeyboardEvent): 'undo' | 'redo' | null {
 function applyFormatCommandToState(
   state: MarkdownEditState,
   cmd: MarkdownFormatCommand,
+  docMarkdown?: string,
 ): MarkdownEditState {
   switch (cmd) {
     case 'bold':
@@ -268,6 +276,10 @@ function applyFormatCommandToState(
       return toggleHighlight(state);
     case 'code':
       return toggleInlineCode(state);
+    case 'inlineMath':
+      return toggleInlineMath(state);
+    case 'mathBlock':
+      return wrapMathBlock(state);
     case 'link':
       return applyLink(state);
     case 'h1':
@@ -291,8 +303,26 @@ function applyFormatCommandToState(
     case 'wikilink':
       return applyWikiLink(state);
     case 'footnote':
-      return insertFootnote(state, '1');
+      return insertFootnote(state, nextFootnoteLabel(docMarkdown ?? state.value));
   }
+}
+
+function resolveBlockFormatShortcut(ev: KeyboardEvent | React.KeyboardEvent): MarkdownFormatCommand | null {
+  const k = ev.key.toLowerCase();
+  const code = ev.code;
+  if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && !ev.altKey && (k === 'e' || code === 'KeyE')) {
+    return 'footnote';
+  }
+  if (ev.metaKey && ev.altKey && !ev.ctrlKey && !ev.shiftKey && (k === 'c' || code === 'KeyC')) {
+    return 'code';
+  }
+  if (ev.metaKey && ev.ctrlKey && !ev.altKey && !ev.shiftKey && (k === 'c' || code === 'KeyC')) {
+    return 'codeBlock';
+  }
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (k === 'd' || code === 'KeyD')) {
+    return 'wikilink';
+  }
+  return null;
 }
 
 function resolveInlineShortcut(ev: KeyboardEvent | React.KeyboardEvent): InlineFormatCommand | null {
@@ -464,6 +494,16 @@ function renderSafeInlineNodes(
           <code key={key} data-rs={baseOffset + node.innerStart} data-re={baseOffset + node.innerEnd}>
             {raw.slice(node.innerStart, node.innerEnd)}
           </code>
+        );
+      case 'math':
+        return (
+          <MathFormula
+            key={key}
+            tex={raw.slice(node.innerStart, node.innerEnd)}
+            displayMode={false}
+            rawStart={baseOffset + node.start}
+            rawEnd={baseOffset + node.end}
+          />
         );
       case 'strong':
       case 'em':
@@ -2328,6 +2368,7 @@ export function MarkdownEditor({
         if (idx < start.index || idx > end.index) return block;
         if (
           block.kind === 'code' ||
+          block.kind === 'math' ||
           block.kind === 'image' ||
           block.kind === 'hr' ||
           block.kind === 'comment' ||
@@ -2988,6 +3029,12 @@ export function MarkdownEditor({
       const cmd = resolveInlineShortcut(ev);
       if (cmd && applyInlineFormatToRenderedSelection(cmd)) {
         ev.preventDefault();
+        return;
+      }
+      const blockFmtCmd = resolveBlockFormatShortcut(ev);
+      if (blockFmtCmd) {
+        ev.preventDefault();
+        applyHostFormat(blockFmtCmd);
       }
     };
     const onCut = (ev: ClipboardEvent) => {
@@ -3107,6 +3154,7 @@ export function MarkdownEditor({
             selectionEnd: Math.min(activeSel.end, target.raw.length),
           },
           cmd,
+          latestValueRef.current,
         );
         setActiveSel({ start: next.selectionStart, end: next.selectionEnd });
         setActiveIndexAt(activeIndex, next.value);
@@ -3129,7 +3177,11 @@ export function MarkdownEditor({
         return;
       }
 
-      const seed = applyFormatCommandToState({ value: '', selectionStart: 0, selectionEnd: 0 }, cmd);
+      const seed = applyFormatCommandToState(
+        { value: '', selectionStart: 0, selectionEnd: 0 },
+        cmd,
+        latestValueRef.current,
+      );
       if (!seed.value) return;
       if (virtualEmptyIndex !== null) {
         commitVirtualBlock(virtualEmptyIndex, seed.value, seed.selectionStart, seed.selectionEnd, 'boundary');
@@ -3468,7 +3520,7 @@ export function MarkdownEditor({
           }}
           onKeyDown={(ev) => {
             if (readOnly || ev.nativeEvent.isComposing) return;
-            const cmd = resolveInlineShortcut(ev);
+            const cmd = resolveInlineShortcut(ev) ?? resolveBlockFormatShortcut(ev);
             if (!cmd) return;
             ev.preventDefault();
             const ta = ev.currentTarget;
@@ -3479,6 +3531,7 @@ export function MarkdownEditor({
                 selectionEnd: ta.selectionEnd,
               },
               cmd,
+              ta.value,
             );
             emitLocalChange(next.value, 'boundary', {
               activeIndex: null,
@@ -4342,6 +4395,13 @@ export function MarkdownEditor({
                   {headingGutter}
                   {activeEl}
                 </div>
+              ) : block.kind === 'math' ? (
+                <div className="qe-math-block is-active">
+                  {activeEl}
+                  <div className="qe-math-block-preview" aria-live="polite">
+                    <MathFormula tex={parseMathBlockContent(block.raw)} displayMode />
+                  </div>
+                </div>
               ) : block.kind === 'code' && !revealHighlightSyntax ? (
                 <div className="qe-code-wrap is-active">
                   <div className="qe-code-header">
@@ -4461,6 +4521,20 @@ export function MarkdownEditor({
           nodes.push(
             <div key={renderKey} className="qe-block-row" data-kind="code" data-block-index={index}>
               <CodeBlockView raw={block.raw} labels={labels} onClick={(ev) => enterBlock(ev)} />
+            </div>,
+          );
+          return nodes;
+        }
+
+        if (block.kind === 'math') {
+          nodes.push(
+            <div key={renderKey} className="qe-block-row" data-kind="math" data-block-index={index}>
+              <MathBlock
+                raw={block.raw}
+                copyLabel={labels.copyCode}
+                copiedLabel={labels.copiedCode}
+                onClick={(ev) => enterBlock(ev)}
+              />
             </div>,
           );
           return nodes;

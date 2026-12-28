@@ -2198,8 +2198,60 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.click(getByRole('menuitem', { name: /二级标题/ }));
     expect(cmds).toContain('h2');
     fireEvent.click(container.querySelector('[aria-label="更多插入选项"]')!);
-    fireEvent.click(getByRole('menuitem', { name: /收起工具栏/ }));
+    expect(queryByRole('menuitem', { name: /下划线.*⌘U/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /删除线.*⇧⌘U/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /脚注.*⇧⌘E/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /代码.*⌥⌘C/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /代码区块.*⌃⌘C/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /行内公式/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /行间公式/ })).not.toBeNull();
+    expect(queryByRole('menuitem', { name: /维基链接.*⌘D/ })).not.toBeNull();
+    fireEvent.click(getByRole('menuitem', { name: /隐藏样式栏.*⇧⌘Y/ }));
     expect(closed).toBe(true);
+  });
+
+  test('renders inline and display LaTeX math via KaTeX without parsing prices, and supports Bear shortcuts', () => {
+    let latest = '质能方程 $E=mc^2$，价格 $10 and $20。\n\n$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
+    const sync = () =>
+      rerender(
+        <MarkdownEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next;
+          }}
+        />,
+      );
+
+    const inlineMaths = container.querySelectorAll('[data-md-math="inline"]');
+    expect(inlineMaths.length).toBe(1);
+    expect(inlineMaths[0]?.querySelector('.katex')).not.toBeNull();
+    expect(container.textContent).toContain('$10 and $20');
+
+    const blockMath = container.querySelector('[data-md-math-block]');
+    expect(blockMath).not.toBeNull();
+    expect(blockMath?.querySelector('.katex-display')).not.toBeNull();
+
+    // Auto-numbered footnote (⇧⌘E), inline code (⌥⌘C), code block (⌃⌘C), wiki-link (⌘D)
+    fireEvent.keyDown(window, { key: 'e', code: 'KeyE', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toContain('[^1]');
+    expect(latest).toContain('[^1]: ');
+    fireEvent.keyDown(window, { key: 'e', code: 'KeyE', metaKey: true, shiftKey: true });
+    sync();
+    expect(latest).toContain('[^2]');
+    expect(latest).toContain('[^2]: ');
+
+    fireEvent.keyDown(window, { key: 'd', code: 'KeyD', metaKey: true });
+    sync();
+    expect(latest).toContain('[[笔记标题]]');
   });
 
   test('persists whiteboard viewMode (note / editor / fullscreen) via storageKey and callbacks', async () => {

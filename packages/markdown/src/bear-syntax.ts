@@ -751,3 +751,35 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
 
   return tokens;
 }
+
+/* -------------------------------------------------------------------------- */
+/* LaTeX Display Math Blocks (`$$...$$`)                                      */
+/* -------------------------------------------------------------------------- */
+
+const MATH_FENCE_RE = /^\s{0,3}\$\$\s*$/;
+const MATH_SINGLE_LINE_RE = /^\s{0,3}\$\$(.+?)\$\$\s*$/;
+
+export function isMathBlockFence(line: string): boolean {
+  return MATH_FENCE_RE.test(line ?? '');
+}
+
+export function isSingleLineMathBlock(line: string): boolean {
+  return MATH_SINGLE_LINE_RE.test(line ?? '');
+}
+
+/** Extract inner LaTeX source from single-line `$$x$$` or multi-line `$$\nx\n$$` blocks. */
+export function parseMathBlockContent(raw: string): string {
+  const normalized = (raw ?? '').replace(/\r\n?/g, '\n');
+  const trimmed = normalized.trim();
+  const single = /^\$\$([\s\S]*?)\$\$$/.exec(trimmed);
+  if (single) return (single[1] ?? '').trim();
+  const lines = normalized.split('\n');
+  if (lines.length > 0 && MATH_FENCE_RE.test(lines[0]!)) {
+    const endIdx =
+      lines.length > 1 && MATH_FENCE_RE.test(lines[lines.length - 1]!)
+        ? lines.length - 1
+        : lines.length;
+    return lines.slice(1, endIdx).join('\n').trim();
+  }
+  return trimmed;
+}

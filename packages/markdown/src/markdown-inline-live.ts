@@ -67,6 +67,15 @@ export type LiveInlineNode =
       innerEnd: number;
     }
   | {
+      type: 'math';
+      start: number;
+      end: number;
+      openLen: number;
+      closeLen: number;
+      innerStart: number;
+      innerEnd: number;
+    }
+  | {
       type: 'link';
       start: number;
       end: number;
@@ -120,6 +129,7 @@ export type ActiveDomLeafKind =
   | 'todoBoxChecked'
   | 'footnoteDefPrefix'
   | 'code'
+  | 'math'
   | 'hashtag'
   | 'imageRef'
   | 'wikilink'
@@ -138,6 +148,7 @@ export interface ActiveDomTextLeaf {
   imageSrc?: string;
   imageAlt?: string;
   imageWidth?: number;
+  mathTex?: string;
 }
 
 export interface ActiveDomWrapNode {
@@ -161,6 +172,7 @@ export interface ActiveBlockRenderModel {
     | 'quote'
     | 'list'
     | 'code'
+    | 'math'
     | 'hr'
     | 'image'
     | 'table'
@@ -594,6 +606,57 @@ function parseInlineSpanRange(
       i += run;
       textStart = i;
       continue;
+    }
+
+    // Inline LaTeX math span (`$expr$`, skipping currency like `$10 and $20` and `$$` display fences)
+    if (ch === '$') {
+      if (i + 1 < rangeEnd && fullSrc[i + 1] === '$') {
+        i += 2;
+        continue;
+      }
+      const nextCh = i + 1 < rangeEnd ? fullSrc[i + 1]! : '';
+      if (nextCh && !isWhitespaceChar(nextCh) && nextCh !== '\n') {
+        let close = -1;
+        for (let j = i + 1; j < rangeEnd; j += 1) {
+          const cj = fullSrc[j]!;
+          if (cj === '\n') break;
+          if (cj === '\\' && j + 1 < rangeEnd) {
+            j += 1;
+            continue;
+          }
+          if (cj === '$') {
+            const prevCh = fullSrc[j - 1]!;
+            const afterCh = j + 1 < rangeEnd ? fullSrc[j + 1]! : '';
+            if (
+              j > i + 1 &&
+              !isWhitespaceChar(prevCh) &&
+              !/[0-9]/.test(afterCh) &&
+              afterCh !== '$'
+            ) {
+              close = j;
+            }
+            break;
+          }
+        }
+        if (close > i + 1) {
+          flushText(i);
+          items.push({
+            kind: 'node',
+            node: {
+              type: 'math',
+              start: baseOffset + i,
+              end: baseOffset + close + 1,
+              openLen: 1,
+              closeLen: 1,
+              innerStart: baseOffset + i + 1,
+              innerEnd: baseOffset + close,
+            },
+          });
+          i = close + 1;
+          textStart = i;
+          continue;
+        }
+      }
     }
 
     // Inline image `![alt](url)` (+ optional Bear 2 trailing width comment)
@@ -1106,6 +1169,45 @@ function compileInlineNodesToDom(
         });
         break;
       }
+      case 'math': {
+        const revealed =
+          revealMarkSyntax &&
+          (forceRevealed || isTokenRevealed(node.start, node.end, selStart, selEnd));
+        if (revealed) {
+          out.push({
+            type: 'leaf',
+            kind: 'syntax',
+            rawStart: node.start,
+            rawEnd: node.innerStart,
+            text: raw.slice(node.start, node.innerStart),
+          });
+          out.push({
+            type: 'leaf',
+            kind: 'text',
+            rawStart: node.innerStart,
+            rawEnd: node.innerEnd,
+            text: raw.slice(node.innerStart, node.innerEnd),
+          });
+          out.push({
+            type: 'leaf',
+            kind: 'syntax',
+            rawStart: node.innerEnd,
+            rawEnd: node.end,
+            text: raw.slice(node.innerEnd, node.end),
+          });
+        } else {
+          out.push({
+            type: 'leaf',
+            kind: 'math',
+            rawStart: node.start,
+            rawEnd: node.end,
+            text: raw.slice(node.innerStart, node.innerEnd),
+            mathTex: raw.slice(node.innerStart, node.innerEnd),
+            atomic: true,
+          });
+        }
+        break;
+      }
       case 'code': {
         const revealed =
           revealMarkSyntax &&
@@ -1412,6 +1514,7 @@ function compileInlineWithAnchors(
         node.type === 'del' ||
         node.type === 'mark' ||
         node.type === 'code' ||
+        node.type === 'math' ||
         node.type === 'link' ||
         node.type === 'wikilink' ||
         node.type === 'imageRef' ||
@@ -2001,7 +2104,7 @@ function findAtomicTokenAt(
   const walk = (list: LiveInlineNode[]) => {
     for (const n of list) {
       if (
-        (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment') &&
+        (n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'comment' || n.type === 'math') &&
         (edge === 'end' ? n.end === pos : n.start === pos)
       ) {
         hit = { start: n.start, end: n.end };
@@ -2394,7 +2497,7 @@ function collectHiddenSyntaxSpans(
       out.push({ start: n.innerEnd, end: n.end });
     } else if (n.type === 'escape') {
       out.push({ start: n.start, end: n.charStart });
-    } else if (n.type === 'comment' || n.type === 'footnoteRef' || n.type === 'imageRef') {
+    } else if (n.type === 'comment' || n.type === 'footnoteRef' || n.type === 'imageRef' || n.type === 'math') {
       out.push({ start: n.start, end: n.end });
     }
   }

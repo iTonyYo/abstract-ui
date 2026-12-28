@@ -15,6 +15,7 @@ import {
   type LiveInlineNode,
 } from '@qipao/markdown';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
+import { MathFormula } from './MathFormula.tsx';
 
 export interface TableBlockEditorProps {
   raw: string;
@@ -94,6 +95,8 @@ function renderCellInlineNodes(
         return null;
       case 'code':
         return <code key={key}>{raw.slice(node.innerStart, node.innerEnd)}</code>;
+      case 'math':
+        return <MathFormula key={key} tex={raw.slice(node.innerStart, node.innerEnd)} displayMode={false} />;
       case 'strong':
       case 'em':
       case 'u':

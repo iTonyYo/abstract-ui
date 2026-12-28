@@ -251,7 +251,7 @@ export function EditorFormatBar({
     wide?: boolean;
     menuEnd?: boolean;
     trigger: React.ReactNode;
-    items: ReadonlyArray<readonly [MarkdownFormatCommand, string, string]>;
+    items: ReadonlyArray<readonly [MarkdownFormatCommand, string, string, string?]>;
     footer?: React.ReactNode;
   }) => (
     <div className="qe-fmt-anchor">
@@ -274,9 +274,11 @@ export function EditorFormatBar({
       </button>
       {menu === cfg.id && (
         <div className={`qe-fmt-menu${cfg.menuEnd ? ' qe-fmt-menu--end' : ''}`} role="menu">
-          {cfg.items.map(([cmd, tag, label]) => (
+          {cfg.items.map(([cmd, tag, label, kbd]) => (
             <button key={cmd} type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd(cmd)}>
-              <span className="qe-fmt-menu-tag">{tag}</span><span>{label}</span>
+              <span className="qe-fmt-menu-tag">{tag}</span>
+              <span className="qe-fmt-menu-label">{label}</span>
+              {kbd && <kbd className="qe-fmt-menu-kbd">{kbd}</kbd>}
             </button>
           ))}
           {cfg.footer}
@@ -405,10 +407,10 @@ export function EditorFormatBar({
               </svg>
             ),
             items: [
-              ['highlight', '==', '高亮马克笔 (⇧⌘M)'],
-              ['underline', 'U', '下划线 (⌘U)'],
-              ['strike', 'S', '删除线 (⇧⌘U)'],
-              ['code', '` `', '行内代码'],
+              ['highlight', '==', '高亮马克笔', '⇧⌘M'],
+              ['underline', 'U', '下划线', '⌘U'],
+              ['strike', 'S', '删除线', '⇧⌘U'],
+              ['code', '` `', '行内代码', '⌥⌘C'],
             ],
           })}
 
@@ -535,9 +537,14 @@ export function EditorFormatBar({
             </svg>
           ),
           items: [
-            ['codeBlock', '{}', '代码块'],
-            ['wikilink', '[[', '笔记双链'],
-            ['footnote', '[^]', '插入脚注'],
+            ['underline', 'U', '下划线', '⌘U'],
+            ['strike', 'S', '删除线', '⇧⌘U'],
+            ['footnote', '[^]', '脚注', '⇧⌘E'],
+            ['code', '` `', '代码', '⌥⌘C'],
+            ['codeBlock', '{}', '代码区块', '⌃⌘C'],
+            ['inlineMath', '$x$', '行内公式'],
+            ['mathBlock', '$$', '行间公式'],
+            ['wikilink', '[[', '维基链接', '⌘D'],
           ],
           footer: onClose && (
             <>
@@ -552,7 +559,9 @@ export function EditorFormatBar({
                   onClose();
                 }}
               >
-                <span className="qe-fmt-menu-tag">×</span><span>收起工具栏</span>
+                <span className="qe-fmt-menu-tag">×</span>
+                <span className="qe-fmt-menu-label">隐藏样式栏</span>
+                <kbd className="qe-fmt-menu-kbd">⇧⌘Y</kbd>
               </button>
             </>
           ),

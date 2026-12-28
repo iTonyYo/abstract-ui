@@ -2,6 +2,7 @@ export * from './types.ts';
 export * from './asset-url-resolver.ts';
 export * from './HeadingLevelBadge.tsx';
 export * from './TableBlockEditor.tsx';
+export * from './MathFormula.tsx';
 export * from './image-prefetch.ts';
 export * from './image-wasm-opt.ts';
 export * from './ImageBlock.tsx';

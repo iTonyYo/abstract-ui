@@ -7,6 +7,7 @@
 import {
   parseBearImageLine,
   parseFootnoteDefLine,
+  parseMathBlockContent,
   parsePipeTable,
   parseTodoLine,
   type BearImageAlign,
@@ -34,6 +35,7 @@ export type InlineNode =
       end: number;
     }
   | { type: 'code'; text: string; start: number; end: number }
+  | { type: 'math'; tex: string; start: number; end: number }
   | {
       type: 'link';
       href: string;
@@ -84,6 +86,7 @@ export type MarkdownBlock =
       items: ListItemNode[];
       start: number;
     }
+  | { type: 'math'; tex: string; start: number }
   | { type: 'table'; table: ParsedPipeTable; start: number }
   | { type: 'footnote'; id: string; children: InlineNode[]; start: number }
   | {
@@ -138,6 +141,14 @@ function mapLiveNodes(
         out.push({
           type: 'code',
           text: src.slice(n.innerStart - baseOffset, n.innerEnd - baseOffset),
+          start: n.start,
+          end: n.end,
+        });
+        break;
+      case 'math':
+        out.push({
+          type: 'math',
+          tex: src.slice(n.innerStart - baseOffset, n.innerEnd - baseOffset),
           start: n.start,
           end: n.end,
         });
@@ -251,6 +262,8 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
           start,
         });
       }
+    } else if (b.kind === 'math') {
+      blocks.push({ type: 'math', tex: parseMathBlockContent(b.raw), start });
     } else if (b.kind === 'comment') {
       blocks.push({ type: 'comment', raw: b.raw, start });
     } else if (b.kind === 'footnote') {

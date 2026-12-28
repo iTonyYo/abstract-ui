@@ -33,6 +33,7 @@ import {
 } from '@qipao/markdown';
 import { remapSelectionAcrossTextChange } from '@qipao/collab';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
+import { renderKatexIntoElement } from './MathFormula.tsx';
 
 export interface ActiveLiveBlockProps {
   raw: string;
@@ -246,6 +247,17 @@ function renderActiveNodesToDom(parent: HTMLElement, nodes: ActiveDomNode[]): vo
         decor.setAttribute('contenteditable', 'false');
         decor.className = 'qe-footnote-ref';
         decor.textContent = node.text;
+        frag.appendChild(decor);
+        continue;
+      }
+      if (node.kind === 'math' && node.atomic) {
+        const decor = document.createElement('span');
+        decor.setAttribute('data-rs', String(node.rawStart));
+        decor.setAttribute('data-re', String(node.rawEnd));
+        decor.setAttribute('data-md-decor', 'math');
+        decor.setAttribute('contenteditable', 'false');
+        decor.className = 'qe-math-inline';
+        renderKatexIntoElement(decor, node.mathTex ?? node.text, false);
         frag.appendChild(decor);
         continue;
       }

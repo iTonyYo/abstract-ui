@@ -14,10 +14,15 @@ plugin({
 
 if (typeof globalThis.window === 'undefined') {
   const window = new Window({ url: 'http://localhost:9009/' });
+  Object.defineProperty(window.document, 'compatMode', {
+    value: 'CSS1Compat',
+    configurable: true,
+  });
   Object.assign(globalThis, {
     window,
     document: window.document,
     navigator: window.navigator,
+    DOMParser: window.DOMParser,
     HTMLElement: window.HTMLElement,
     Element: window.Element,
     Node: window.Node,

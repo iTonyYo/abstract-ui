@@ -15,9 +15,11 @@ import {
   computeHeadingFoldRanges,
   formatBearInlineTag,
   insertFootnote,
+  nextFootnoteLabel,
   parseBearImageLine,
   parseMarkdownBlocks,
   parseMarkdownDocument,
+  parseMathBlockContent,
   isSafeAnchorUrl,
   parseMarkdownTags,
   slugifyHeading,
@@ -31,10 +33,12 @@ import {
   setBearImageWidth,
   stripMarkdownLinksAndImages,
   toggleHighlight,
+  toggleInlineMath,
   toggleStrikethrough,
   toggleTodoLineInBlock,
   toggleUnderline,
   tokenizeCodeLine,
+  wrapMathBlock,
   utf16OffsetToCp,
   cpOffsetToUtf16,
   utf16SpliceToCpEdit,
@@ -456,5 +460,39 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     // Resetting colWidths omits trailing HTML comment completely
     const reset = setTableColumnWidths(rowMoved, null);
     expect(serializePipeTable(reset)).not.toContain('colWidths');
+  });
+
+  test('parses inline and display LaTeX math losslessly while ignoring currencies and auto-numbering footnotes', () => {
+    const md = '行内 $E=mc^2$ 与 $a+b$，金额 $10 and $20。\n\n$$\n\\frac{1}{2}\n$$\n\n$$x^2 + y^2 = z^2$$';
+    const doc = parseMarkdownDocument(md);
+    expect(serializeMarkdownDocument(doc)).toBe(md);
+    expect(doc.blocks.map((b) => b.kind)).toEqual(['paragraph', 'math', 'math']);
+    expect(parseMathBlockContent(doc.blocks[1]!.raw)).toBe('\\frac{1}{2}');
+    expect(parseMathBlockContent(doc.blocks[2]!.raw)).toBe('x^2 + y^2 = z^2');
+
+    const preview = parseMarkdownBlocks(md);
+    expect(preview[1]).toMatchObject({ type: 'math', tex: '\\frac{1}{2}' });
+    expect(preview[2]).toMatchObject({ type: 'math', tex: 'x^2 + y^2 = z^2' });
+
+    const tokens = parseInlineLiveTokens(doc.blocks[0]!.raw);
+    expect(tokens.filter((t) => t.type === 'math').length).toBe(2);
+
+    expect(toggleInlineMath({ value: 'x', selectionStart: 0, selectionEnd: 1 })).toEqual({
+      value: '$x$',
+      selectionStart: 1,
+      selectionEnd: 2,
+    });
+    expect(toggleInlineMath({ value: '$x$', selectionStart: 1, selectionEnd: 2 })).toEqual({
+      value: 'x',
+      selectionStart: 0,
+      selectionEnd: 1,
+    });
+    expect(wrapMathBlock({ value: 'a+b', selectionStart: 0, selectionEnd: 3 })).toEqual({
+      value: '$$\na+b\n$$',
+      selectionStart: 3,
+      selectionEnd: 6,
+    });
+    expect(nextFootnoteLabel('a[^1] b[^3]\n\n[^1]: x')).toBe('4');
+    expect(insertFootnote({ value: 'a[^1]\n\n[^1]: x', selectionStart: 5, selectionEnd: 5 }).value).toContain('[^2]: ');
   });
 });

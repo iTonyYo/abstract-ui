@@ -11,8 +11,10 @@ import {
   isBearImageRowLine,
   isFootnoteDefStart,
   isHtmlCommentBlockStart,
+  isMathBlockFence,
   isPipeTableMetaCommentLine,
   isPipeTableStart,
+  isSingleLineMathBlock,
 } from './bear-syntax.ts';
 
 export type DocBlockKind =
@@ -21,6 +23,7 @@ export type DocBlockKind =
   | 'list'
   | 'quote'
   | 'code'
+  | 'math'
   | 'image'
   | 'hr'
   | 'table'
@@ -53,6 +56,7 @@ export type ActiveBlockClass =
   | 'ol'
   | 'todo'
   | 'code'
+  | 'math'
   | 'table'
   | 'footnote'
   | 'comment'
@@ -107,6 +111,9 @@ export function classifyBlock(
   const lines = normalizeMarkdownNewlines(raw).split('\n');
   const first = lines[0] ?? '';
   if (FENCE_RE.test(first)) return { kind: 'code' };
+  if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) {
+    return { kind: 'math' };
+  }
   if (isHtmlCommentBlockStart(first) && raw.trimEnd().endsWith('-->')) {
     return { kind: 'comment' };
   }
@@ -136,6 +143,7 @@ export function activeBlockClass(raw: string): ActiveBlockClass {
   const heading = /^ {0,3}(#{1,6})[ \t]+/.exec(first);
   if (heading) return `h${heading[1]!.length}` as ActiveBlockClass;
   if (FENCE_RE.test(first) || INDENTED_CODE_RE.test(first)) return 'code';
+  if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) return 'math';
   if (isHtmlCommentBlockStart(first) && raw.trimEnd().endsWith('-->')) return 'comment';
   if (isFootnoteDefStart(first)) return 'footnote';
   if (lines.length >= 2 && isPipeTableStart(lines, 0)) return 'table';
@@ -200,6 +208,29 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       }
       const rawEnd = lineEnds[i - 1]!;
       blocks.push({ kind: 'code', raw: md.slice(blockStart, rawEnd), before });
+      prevEnd = rawEnd;
+      continue;
+    }
+
+    // 1b. Display math block (`$$...$$` single-line or fenced multi-line)
+    if (isSingleLineMathBlock(line)) {
+      const rawEnd = lineEnds[i]!;
+      blocks.push({ kind: 'math', raw: md.slice(blockStart, rawEnd), before });
+      prevEnd = rawEnd;
+      i += 1;
+      continue;
+    }
+    if (isMathBlockFence(line)) {
+      i += 1;
+      while (i < lines.length) {
+        if (isMathBlockFence(lines[i]!)) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const rawEnd = lineEnds[i - 1]!;
+      blocks.push({ kind: 'math', raw: md.slice(blockStart, rawEnd), before });
       prevEnd = rawEnd;
       continue;
     }
