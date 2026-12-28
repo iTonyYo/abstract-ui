@@ -1011,6 +1011,13 @@ export function MarkdownEditor({
     anchorOffset: number;
     crossed: boolean;
   } | null>(null);
+  const marginDragRef = useRef<{
+    blockIndex: number;
+    anchorOffset: number;
+    startX: number;
+    startY: number;
+    started: boolean;
+  } | null>(null);
   const isPointerDraggingRef = useRef(false);
   const [flashBlockIndices, setFlashBlockIndices] = useState<Set<number>>(() => new Set());
   const lastFlashNonceRef = useRef<number | null>(null);
@@ -2936,17 +2943,51 @@ export function MarkdownEditor({
     if (mode !== 'live') setSelectionFab(null);
   }
 
-  // Show a zero-flicker frosted icon toolbar above settled non-collapsed selections (format + copy + tag).
-  // Suppresses mid-drag popup and seamlessly promotes active-block drags across block boundaries (Bear-style).
+  // Decoupled live drag-selection engine (runs even when selectionToolbarEnabled=false / formatBarOpen=true):
+  // - Supports free drag-selection starting anywhere in the outer `.ed-editor-scroll` margins, `.qe-editor`
+  //   gutters, blank-line gaps, bottom hit zone, or empty right/left space of selectable blocks (incl. readOnly).
+  // - Seamlessly promotes active-block drags across block boundaries (Bear-style).
   useEffect(() => {
-    if (mode !== 'live' || !selectionToolbarEnabled) {
-      setSelectionFab(null);
-      return;
-    }
-    let raf = 0;
+    if (mode !== 'live') return;
+    const isSelectableTextBlock = (block: (typeof doc.blocks)[number] | undefined): boolean => {
+      if (!block) return false;
+      if (block.kind === 'table' || block.kind === 'image' || block.kind === 'hr' || block.kind === 'comment') {
+        return false;
+      }
+      if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) return false;
+      return true;
+    };
+    const isBlankMarginTarget = (
+      root: HTMLElement,
+      target: HTMLElement | null,
+      clientX: number,
+    ): boolean => {
+      if (!target) return false;
+      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-scroll-rail]')) return false;
+      const scrollHost =
+        root.parentElement && root.parentElement.classList.contains('ed-editor-scroll')
+          ? root.parentElement
+          : null;
+      if (scrollHost && target === scrollHost) {
+        const sr = scrollHost.getBoundingClientRect();
+        if (scrollHost.clientWidth > 0 && clientX >= sr.left + scrollHost.clientWidth) return false;
+        return true;
+      }
+      if (target === root) return true;
+      if (target.hasAttribute('data-md-blank-line') || target.hasAttribute('data-md-bottom-hit-zone')) {
+        return true;
+      }
+      if (target.matches('.qe-block-row[data-block-index], .qe-heading-wrap, ul.qe-list, ol.qe-list, li.qe-todo-item')) {
+        const row = target.closest<HTMLElement>('[data-block-index]');
+        const idx = row ? Number(row.getAttribute('data-block-index')) : -1;
+        return Number.isInteger(idx) && isSelectableTextBlock(doc.blocks[idx]);
+      }
+      return false;
+    };
     const findBlockHitAtY = (
       root: HTMLElement,
       clientY: number,
+      textOnly = false,
     ): { row: HTMLElement; index: number; block: (typeof doc.blocks)[number] } | null => {
       const rows = Array.from(
         root.querySelectorAll<HTMLElement>('[data-block-index], [data-active-block-index]'),
@@ -2958,7 +2999,9 @@ export function MarkdownEditor({
         const idxAttr =
           row.getAttribute('data-block-index') ?? row.getAttribute('data-active-block-index');
         const idx = idxAttr !== null ? Number(idxAttr) : -1;
-        if (!Number.isInteger(idx) || !doc.blocks[idx]) continue;
+        const block = Number.isInteger(idx) ? doc.blocks[idx] : undefined;
+        if (!block) continue;
+        if (textOnly && !isSelectableTextBlock(block)) continue;
         const dist =
           clientY >= rr.top && clientY <= rr.bottom
             ? 0
@@ -2972,6 +3015,229 @@ export function MarkdownEditor({
       if (!block) return null;
       return { row: best.row, index: best.index, block };
     };
+    const applyDomRange = (
+      root: HTMLElement,
+      anchorBlock: number,
+      anchorOffset: number,
+      focusBlock: number,
+      focusOffset: number,
+    ) => {
+      const isForward =
+        anchorBlock < focusBlock || (anchorBlock === focusBlock && anchorOffset <= focusOffset);
+      const ap = locateDomPointInBlock(root, anchorBlock, anchorOffset, isForward);
+      const fp = locateDomPointInBlock(root, focusBlock, focusOffset, !isForward);
+      const sel = window.getSelection();
+      if (!ap || !fp || !sel) return;
+      try {
+        if (typeof sel.setBaseAndExtent === 'function') {
+          sel.setBaseAndExtent(ap.node, ap.offset, fp.node, fp.offset);
+        } else {
+          const sp = isForward ? ap : fp;
+          const ep = isForward ? fp : ap;
+          const r = document.createRange();
+          r.setStart(sp.node, sp.offset);
+          r.setEnd(ep.node, ep.offset);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      } catch {
+        // ignore transient DOM ranges
+      }
+    };
+    const onMouseDown = (ev: MouseEvent) => {
+      if (ev.button !== 0 || ev.shiftKey) return;
+      const root = editorRef.current;
+      const target = ev.target as HTMLElement | null;
+      if (!root || !isBlankMarginTarget(root, target, ev.clientX)) return;
+      if (isPointInsideDomSelection(ev.clientX, ev.clientY)) return;
+      // Match native outside-selection click clearing since preventDefault suppresses browser collapse.
+      if (ev.detail === 1) {
+        window.getSelection()?.removeAllRanges();
+      }
+      ev.preventDefault();
+    };
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar]')) return;
+      if (
+        target?.closest(
+          '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
+        )
+      ) {
+        activeDragRef.current = null;
+        marginDragRef.current = null;
+        return;
+      }
+      isPointerDraggingRef.current = true;
+      activeDragRef.current = null;
+      marginDragRef.current = null;
+      if (ev.button !== 0 || ev.shiftKey) return;
+      // Allow native HTML5 dragstart when pressing inside an existing non-collapsed text selection.
+      if (isPointInsideDomSelection(ev.clientX, ev.clientY)) {
+        isPointerDraggingRef.current = false;
+        return;
+      }
+      const root = editorRef.current;
+      if (!root) return;
+      if (isBlankMarginTarget(root, target, ev.clientX)) {
+        const hit = findBlockHitAtY(root, ev.clientY, true);
+        if (hit) {
+          const { offset } = resolveBlockOffsetAtClientPoint(
+            hit.row,
+            hit.block,
+            hit.index,
+            ev.clientX,
+            ev.clientY,
+          );
+          marginDragRef.current = {
+            blockIndex: hit.index,
+            anchorOffset: offset,
+            startX: ev.clientX,
+            startY: ev.clientY,
+            started: false,
+          };
+        }
+        return;
+      }
+      if (!readOnly) {
+        const activeRow = target?.closest<HTMLElement>('[data-active-block-index]');
+        if (activeRow && root.contains(activeRow)) {
+          const idx = Number(activeRow.getAttribute('data-active-block-index'));
+          const block = doc.blocks[idx];
+          if (Number.isInteger(idx) && isSelectableTextBlock(block)) {
+            const { offset } = resolveBlockOffsetAtClientPoint(
+              activeRow,
+              block!,
+              idx,
+              ev.clientX,
+              ev.clientY,
+            );
+            activeDragRef.current = {
+              blockIndex: idx,
+              anchorOffset: offset,
+              crossed: false,
+            };
+          }
+        }
+      }
+    };
+    const onPointerMove = (ev: PointerEvent) => {
+      const root = editorRef.current;
+      if (!root) return;
+      const mDrag = marginDragRef.current;
+      if (mDrag) {
+        if ((ev.buttons & 1) === 0) {
+          marginDragRef.current = null;
+          return;
+        }
+        if (!mDrag.started && Math.hypot(ev.clientX - mDrag.startX, ev.clientY - mDrag.startY) < 4) {
+          return;
+        }
+        const hit = findBlockHitAtY(root, ev.clientY, true);
+        if (!hit) return;
+        const focusOff = resolveBlockOffsetAtClientPoint(
+          hit.row,
+          hit.block,
+          hit.index,
+          ev.clientX,
+          ev.clientY,
+        ).offset;
+        mDrag.started = true;
+        if (!readOnly) {
+          const activeEl = root.querySelector<HTMLElement>('[data-active-block-index]');
+          if (activeEl) {
+            const activeIdx = Number(activeEl.getAttribute('data-active-block-index'));
+            if (Number.isInteger(activeIdx) && (mDrag.blockIndex !== activeIdx || hit.index !== activeIdx)) {
+              pendingRestoreSelRef.current = {
+                anchorBlock: mDrag.blockIndex,
+                anchorOffset: mDrag.anchorOffset,
+                focusBlock: hit.index,
+                focusOffset: focusOff,
+              };
+              setActiveIndexAt(null);
+              return;
+            }
+          }
+        }
+        applyDomRange(root, mDrag.blockIndex, mDrag.anchorOffset, hit.index, focusOff);
+        return;
+      }
+      const drag = activeDragRef.current;
+      if (!drag) return;
+      if ((ev.buttons & 1) === 0) {
+        activeDragRef.current = null;
+        return;
+      }
+      const hit = findBlockHitAtY(root, ev.clientY);
+      if (!hit) return;
+      if (!drag.crossed) {
+        if (hit.index === drag.blockIndex) return;
+        const activeRow = root.querySelector<HTMLElement>(
+          `[data-active-block-index="${drag.blockIndex}"]`,
+        );
+        if (activeRow) {
+          const ar = activeRow.getBoundingClientRect();
+          if (ev.clientY >= ar.top - 2 && ev.clientY <= ar.bottom + 2) return;
+        }
+        const focusOff = resolveBlockOffsetAtClientPoint(
+          hit.row,
+          hit.block,
+          hit.index,
+          ev.clientX,
+          ev.clientY,
+        ).offset;
+        drag.crossed = true;
+        pendingRestoreSelRef.current = {
+          anchorBlock: drag.blockIndex,
+          anchorOffset: drag.anchorOffset,
+          focusBlock: hit.index,
+          focusOffset: focusOff,
+        };
+        setActiveIndexAt(null);
+        return;
+      }
+      const focusOff = resolveBlockOffsetAtClientPoint(
+        hit.row,
+        hit.block,
+        hit.index,
+        ev.clientX,
+        ev.clientY,
+      ).offset;
+      applyDomRange(root, drag.blockIndex, drag.anchorOffset, hit.index, focusOff);
+    };
+    const onPointerUp = () => {
+      activeDragRef.current = null;
+      marginDragRef.current = null;
+      isPointerDraggingRef.current = false;
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerUp, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerUp, true);
+    };
+  }, [
+    doc.blocks,
+    locateDomPointInBlock,
+    mode,
+    readOnly,
+    resolveBlockOffsetAtClientPoint,
+    setActiveIndexAt,
+  ]);
+
+  // Show a zero-flicker frosted icon toolbar above settled non-collapsed selections (format + copy + tag).
+  useEffect(() => {
+    if (mode !== 'live' || !selectionToolbarEnabled) {
+      setSelectionFab(null);
+      return;
+    }
+    let raf = 0;
     const computeFab = () => {
       window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(() => {
@@ -3058,123 +3324,15 @@ export function MarkdownEditor({
       const target = ev.target as HTMLElement | null;
       // Never unmount the floating toolbar or kill selection before toolbar button clicks execute.
       if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar]')) return;
-      if (
-        target?.closest(
-          '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
-        )
-      ) {
-        setSelectionFab(null);
-        return;
-      }
-      isPointerDraggingRef.current = true;
+      if (isPointInsideDomSelection(ev.clientX, ev.clientY)) return;
       setSelectionFab(null);
-      activeDragRef.current = null;
-      if (ev.button === 0 && !ev.shiftKey && !readOnly) {
-        // Allow native HTML5 dragstart when pressing inside an existing non-collapsed text selection.
-        if (isPointInsideDomSelection(ev.clientX, ev.clientY)) {
-          isPointerDraggingRef.current = false;
-          return;
-        }
-        const root = editorRef.current;
-        const activeRow = target?.closest<HTMLElement>('[data-active-block-index]');
-        if (root && activeRow && root.contains(activeRow)) {
-          const idx = Number(activeRow.getAttribute('data-active-block-index'));
-          const block = doc.blocks[idx];
-          if (Number.isInteger(idx) && block && block.kind !== 'table' && block.kind !== 'image') {
-            const { offset } = resolveBlockOffsetAtClientPoint(
-              activeRow,
-              block,
-              idx,
-              ev.clientX,
-              ev.clientY,
-            );
-            activeDragRef.current = {
-              blockIndex: idx,
-              anchorOffset: offset,
-              crossed: false,
-            };
-          }
-        }
-      }
-    };
-    const onPointerMove = (ev: PointerEvent) => {
-      const drag = activeDragRef.current;
-      if (!drag) return;
-      if ((ev.buttons & 1) === 0) {
-        activeDragRef.current = null;
-        return;
-      }
-      const root = editorRef.current;
-      if (!root) return;
-      const hit = findBlockHitAtY(root, ev.clientY);
-      if (!hit) return;
-      if (!drag.crossed) {
-        if (hit.index === drag.blockIndex) return;
-        const activeRow = root.querySelector<HTMLElement>(
-          `[data-active-block-index="${drag.blockIndex}"]`,
-        );
-        if (activeRow) {
-          const ar = activeRow.getBoundingClientRect();
-          if (ev.clientY >= ar.top - 2 && ev.clientY <= ar.bottom + 2) return;
-        }
-        const focusOff = resolveBlockOffsetAtClientPoint(
-          hit.row,
-          hit.block,
-          hit.index,
-          ev.clientX,
-          ev.clientY,
-        ).offset;
-        drag.crossed = true;
-        pendingRestoreSelRef.current = {
-          anchorBlock: drag.blockIndex,
-          anchorOffset: drag.anchorOffset,
-          focusBlock: hit.index,
-          focusOffset: focusOff,
-        };
-        setActiveIndexAt(null);
-        return;
-      }
-      // After unmounting ActiveLiveBlock, smoothly extend selection across flat rendered blocks.
-      const focusOff = resolveBlockOffsetAtClientPoint(
-        hit.row,
-        hit.block,
-        hit.index,
-        ev.clientX,
-        ev.clientY,
-      ).offset;
-      const isForward =
-        drag.blockIndex < hit.index ||
-        (drag.blockIndex === hit.index && drag.anchorOffset <= focusOff);
-      const ap = locateDomPointInBlock(root, drag.blockIndex, drag.anchorOffset, isForward);
-      const fp = locateDomPointInBlock(root, hit.index, focusOff, !isForward);
-      const sel = window.getSelection();
-      if (!ap || !fp || !sel) return;
-      try {
-        if (typeof sel.setBaseAndExtent === 'function') {
-          sel.setBaseAndExtent(ap.node, ap.offset, fp.node, fp.offset);
-        } else {
-          const sp = isForward ? ap : fp;
-          const ep = isForward ? fp : ap;
-          const r = document.createRange();
-          r.setStart(sp.node, sp.offset);
-          r.setEnd(ep.node, ep.offset);
-          sel.removeAllRanges();
-          sel.addRange(r);
-        }
-      } catch {
-        // ignore transient DOM ranges
-      }
     };
     const onPointerUp = () => {
-      activeDragRef.current = null;
-      if (!isPointerDraggingRef.current) return;
-      isPointerDraggingRef.current = false;
       computeFab();
     };
     const onScroll = () => computeFab();
     document.addEventListener('selectionchange', computeFab);
     window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('pointercancel', onPointerUp, true);
     window.addEventListener('scroll', onScroll, true);
@@ -3187,7 +3345,6 @@ export function MarkdownEditor({
       window.cancelAnimationFrame(raf);
       document.removeEventListener('selectionchange', computeFab);
       window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
       window.removeEventListener('pointercancel', onPointerUp, true);
       window.removeEventListener('scroll', onScroll, true);
@@ -3195,16 +3352,12 @@ export function MarkdownEditor({
     };
   }, [
     buildSelectionAnnotationDraft,
-    doc.blocks,
     inspectSelectionFormats,
-    locateDomPointInBlock,
     mode,
     onRequestTagSelection,
     readOnly,
-    resolveBlockOffsetAtClientPoint,
     resolveBlockSelectionPoint,
     selectionToolbarEnabled,
-    setActiveIndexAt,
   ]);
 
   const locateAnnotationTargets = useCallback(

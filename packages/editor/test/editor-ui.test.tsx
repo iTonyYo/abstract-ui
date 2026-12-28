@@ -4767,4 +4767,111 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(sel.toString()).toBe(`${p0}\n${p1}`);
     sel.removeAllRanges();
   });
+
+  test('drag-selecting from outer .ed-editor-scroll margin or .qe-editor gutter works cleanly even with selectionToolbarEnabled=false and readOnly', async () => {
+    const md = '第一段文字内容。\n\n第二段目标文字。';
+    const scrollHost = document.createElement('div');
+    scrollHost.className = 'ed-editor-scroll';
+    document.body.appendChild(scrollHost);
+
+    const origRowRect = HTMLElement.prototype.getBoundingClientRect;
+    const origRangeRects = window.Range.prototype.getClientRects;
+    const origRangeRect = window.Range.prototype.getBoundingClientRect;
+    const makeRect = (top: number, left: number, width: number, height: number): DOMRect =>
+      ({
+        top,
+        left,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const makePointerEv = (type: string, x: number, y: number, buttons = 1): Event => {
+      const ev = new window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(ev, {
+        clientX: { value: x },
+        clientY: { value: y },
+        button: { value: 0 },
+        buttons: { value: buttons },
+        shiftKey: { value: false },
+      });
+      return ev;
+    };
+
+    try {
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.classList.contains('ed-editor-scroll')) return makeRect(0, 0, 1200, 600);
+        const idx = this.getAttribute('data-block-index') ?? this.getAttribute('data-active-block-index');
+        if (idx === '0') return makeRect(40, 260, 680, 24);
+        if (idx === '1') return makeRect(80, 260, 680, 24);
+        if (this.classList.contains('qe-editor')) return makeRect(0, 200, 800, 600);
+        return origRowRect.call(this);
+      };
+      window.Range.prototype.getClientRects = function () {
+        const node = this.startContainer;
+        const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+        const row = el?.closest?.('[data-block-index], [data-active-block-index]');
+        const idx = row?.getAttribute('data-block-index') ?? row?.getAttribute('data-active-block-index');
+        const rect = idx === '0' ? makeRect(40, 260, 200, 24) : idx === '1' ? makeRect(80, 260, 200, 24) : null;
+        return (rect ? [rect] : []) as unknown as DOMRectList;
+      };
+      window.Range.prototype.getBoundingClientRect = function () {
+        const list = this.getClientRects();
+        return list.length > 0 ? list[0]! : origRangeRect.call(this);
+      };
+      Object.defineProperty(scrollHost, 'clientWidth', { configurable: true, get: () => 1200 });
+
+      const { rerender, unmount } = render(
+        <MarkdownEditor value={md} onChange={() => {}} selectionToolbarEnabled={false} />,
+        { container: scrollHost },
+      );
+
+      // 1. Start drag far out in outer `.ed-editor-scroll` left margin (x=20, y=50) -> drag down to right margin of block 1 (x=980, y=92)
+      const mdEv = makePointerEv('mousedown', 20, 50, 1);
+      scrollHost.dispatchEvent(mdEv);
+      expect(mdEv.defaultPrevented).toBe(true);
+      await act(async () => {
+        scrollHost.dispatchEvent(makePointerEv('pointerdown', 20, 50, 1));
+        window.dispatchEvent(makePointerEv('pointermove', 980, 92, 1));
+        window.dispatchEvent(makePointerEv('pointerup', 980, 92, 0));
+      });
+      const sel = window.getSelection()!;
+      expect(sel.toString()).toBe('第一段文字内容。第二段目标文字。');
+      expect(sel.anchorNode?.parentElement?.closest('[data-block-index]')?.getAttribute('data-block-index')).toBe('0');
+      expect(sel.focusNode?.parentElement?.closest('[data-block-index]')?.getAttribute('data-block-index')).toBe('1');
+
+      // 2. Plain mousedown outside selection in outer margin clears the old selection
+      const clearEv = new window.Event('mousedown', { bubbles: true, cancelable: true });
+      Object.defineProperties(clearEv, {
+        clientX: { value: 20 },
+        clientY: { value: 50 },
+        button: { value: 0 },
+        detail: { value: 1 },
+        shiftKey: { value: false },
+      });
+      scrollHost.dispatchEvent(clearEv);
+      expect(sel.toString()).toBe('');
+
+      // 3. ReadOnly guest mode also supports margin-to-margin free drag selection
+      rerender(<MarkdownEditor value={md} readOnly onChange={() => {}} />);
+      await act(async () => {
+        scrollHost.dispatchEvent(makePointerEv('pointerdown', 1100, 92, 1));
+        window.dispatchEvent(makePointerEv('pointermove', 15, 50, 1));
+        window.dispatchEvent(makePointerEv('pointerup', 15, 50, 0));
+      });
+      expect(sel.toString()).toBe('第一段文字内容。第二段目标文字。');
+      expect(sel.anchorNode?.parentElement?.closest('[data-block-index]')?.getAttribute('data-block-index')).toBe('1');
+      expect(sel.focusNode?.parentElement?.closest('[data-block-index]')?.getAttribute('data-block-index')).toBe('0');
+      sel.removeAllRanges();
+      unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origRowRect;
+      window.Range.prototype.getClientRects = origRangeRects;
+      window.Range.prototype.getBoundingClientRect = origRangeRect;
+      scrollHost.remove();
+    }
+  });
 });
