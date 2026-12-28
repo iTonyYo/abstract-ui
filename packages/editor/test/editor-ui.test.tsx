@@ -3334,7 +3334,16 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const cards = container.querySelectorAll<HTMLElement>('[data-md-attachment]');
     expect(cards.length).toBe(3);
     expect(cards[0]?.querySelector('object.qe-attachment-pdf')).not.toBeNull();
+    expect(cards[0]?.querySelector('.qe-attachment-pdf-frame')).not.toBeNull();
     expect(cards[0]?.querySelector<HTMLAnchorElement>('[data-md-attachment-download]')?.getAttribute('href')).toContain('download=1');
+    // PDF 3-mode zoom switcher (note / editor / fullscreen) + Escape exit
+    fireEvent.click(cards[0]!.querySelector('[data-pdf-mode="editor"]')!);
+    expect(document.body.querySelector('[data-pdf-editor-overlay]')).not.toBeNull();
+    fireEvent.click(document.body.querySelector('[data-pdf-editor-overlay] [data-pdf-mode="fullscreen"]')!);
+    expect(document.body.querySelector('[data-pdf-fullscreen-overlay]')).not.toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.querySelector('[data-pdf-fullscreen-overlay]')).toBeNull();
+    expect(document.body.querySelector('[data-pdf-editor-overlay]')).toBeNull();
     expect(cards[1]?.textContent).toContain('archive.zip');
     expect(cards[2]?.textContent).toContain('IMG_5122.dng');
   });
