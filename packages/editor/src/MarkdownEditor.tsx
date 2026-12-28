@@ -1152,10 +1152,9 @@ export function MarkdownEditor({
       if (vIdx === null || vSlot !== null || vIdx <= 0) return;
       const curDoc = parseMarkdownDocument(latestValueRef.current);
       const isTail = vIdx >= curDoc.blocks.length;
-      if (isTail && vJoin !== '\n\n') return;
       const sep = isTail ? curDoc.tail : curDoc.blocks[vIdx]!.before;
       const nextExtra = (sep.length >= 2 ? countExtraBlankLines(sep) : 0) + 1;
-      const nextSep = `\n\n${'\n'.repeat(nextExtra)}`;
+      const nextSep = isTail && vJoin === '\n' && sep === '\n' ? '\n\n\n' : `\n\n${'\n'.repeat(nextExtra)}`;
       const nextMarkdown = isTail
         ? serializeMarkdownDocument({ blocks: curDoc.blocks, tail: nextSep })
         : serializeMarkdownDocument({
@@ -4733,7 +4732,13 @@ export function MarkdownEditor({
         }
       }}
       onBlur={(ev) => {
-        if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+        const rel = ev.relatedTarget as HTMLElement | null;
+        if (!ev.currentTarget.contains(rel)) {
+          // Persist pending blank lines only when focus moves to another real DOM target,
+          // so OS Emoji Picker (relatedTarget === null) never collapses the line under the caret.
+          if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar]')) {
+            persistPendingVirtualBlank();
+          }
           onFlush?.();
         }
       }}
@@ -5407,7 +5412,7 @@ export function MarkdownEditor({
                     const useSoftJoin = sep.length === 0 || (sep.length >= 2 && existingExtras === 0);
                     const nextSlot = existingExtras > 0 ? 0 : null;
                     const nextJoin = useSoftJoin ? '\n' : '\n\n';
-                    virtualEmptyPersistRef.current = !isTailBlock || (!useSoftJoin && existingExtras === 0);
+                    virtualEmptyPersistRef.current = existingExtras === 0;
                     virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: nextJoin };
                     setActiveSel({ start: 0, end: 0 });
                     setVirtualEmptyIndex(nextIdx);
