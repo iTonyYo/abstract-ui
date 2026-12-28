@@ -160,10 +160,41 @@ export function locateAnnotationTargets(
       let e = sel.endOffset;
       if (typeof sel.exact === 'string' && sel.exact.length > 0) {
         if (typeof s !== 'number' || typeof e !== 'number' || fullMd.slice(s, e) !== sel.exact) {
-          const idx = fullMd.indexOf(sel.exact);
-          if (idx >= 0) {
-            s = idx;
-            e = idx + sel.exact.length;
+          let bestIdx = -1;
+          let bestScore = -1;
+          let searchFrom = 0;
+          const pfx = typeof sel.prefix === 'string' ? sel.prefix : '';
+          const sfx = typeof sel.suffix === 'string' ? sel.suffix : '';
+          while (searchFrom <= fullMd.length - sel.exact.length) {
+            const idx = fullMd.indexOf(sel.exact, searchFrom);
+            if (idx < 0) break;
+            let score = 0;
+            if (pfx) {
+              const tail = fullMd.slice(Math.max(0, idx - pfx.length), idx);
+              for (let k = 1; k <= Math.min(tail.length, pfx.length); k += 1) {
+                if (tail[tail.length - k] === pfx[pfx.length - k]) score += 2;
+                else break;
+              }
+            }
+            if (sfx) {
+              const head = fullMd.slice(idx + sel.exact.length, idx + sel.exact.length + sfx.length);
+              for (let k = 0; k < Math.min(head.length, sfx.length); k += 1) {
+                if (head[k] === sfx[k]) score += 2;
+                else break;
+              }
+            }
+            if (typeof sel.startOffset === 'number') {
+              score -= Math.min(1, Math.abs(idx - sel.startOffset) / Math.max(1, fullMd.length));
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              bestIdx = idx;
+            }
+            searchFrom = idx + Math.max(1, sel.exact.length);
+          }
+          if (bestIdx >= 0) {
+            s = bestIdx;
+            e = bestIdx + sel.exact.length;
           }
         }
       }
