@@ -3545,13 +3545,13 @@ export function MarkdownEditor({
         if (hit?.kind === 'block') {
           const block = doc.blocks[hit.index];
           if (!block) return;
-          // Never hijack clicks/micro-jitters in the bottom canvas beneath a code or math block into a selection drag.
+          // Never hijack clicks/micro-jitters in the empty canvas beneath a code or math block into a selection drag.
           const rr = hit.row.getBoundingClientRect();
-          if (
-            target?.hasAttribute('data-md-bottom-hit-zone') &&
-            (block.kind === 'code' || block.kind === 'math') &&
-            ev.clientY > rr.bottom + 2
-          ) {
+          const isBelowCanvas =
+            target === root ||
+            Boolean(target?.hasAttribute('data-md-bottom-hit-zone')) ||
+            Boolean(target?.classList.contains('ed-editor-scroll'));
+          if (isBelowCanvas && (block.kind === 'code' || block.kind === 'math') && ev.clientY > rr.bottom + 2) {
             return;
           }
           const { offset } = resolveBlockOffsetAtClientPoint(

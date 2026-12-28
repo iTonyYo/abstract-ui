@@ -5227,5 +5227,24 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(activeCode(), { key: 'ArrowDown' });
     sync();
     expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+
+    // 4. Clicking bottom hit zone below an active code block (even with slight pointer wobble) exits and Enter stays outside
+    latest = '```ts\nconst c = 3;\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    const activeRow = container.querySelector<HTMLElement>('[data-active-block-index="0"]')!;
+    activeRow.getBoundingClientRect = () =>
+      ({ top: 100, left: 40, right: 600, bottom: 180, width: 560, height: 80, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
+    const hitZone = container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!;
+    fireEvent.pointerDown(hitZone, { button: 0, clientX: 80, clientY: 220 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 86, clientY: 226 });
+    fireEvent.pointerUp(window);
+    fireEvent.click(hitZone, { clientX: 86, clientY: 226 });
+    sync();
+    const outInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(outInput).not.toBeNull();
+    fireEvent.keyDown(outInput!, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```ts\nconst c = 3;\n```\n\n\n');
   });
 });
