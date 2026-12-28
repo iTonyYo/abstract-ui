@@ -4446,4 +4446,60 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sel.removeAllRanges();
   });
 
+  test('file drag displays per-block horizontal drop indicator and inserts at the indicated slot instead of whole-note red border', async () => {
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    expect(css).toContain('.qe-editor[data-editor-mode="source"].is-drag-image');
+    expect(css).not.toMatch(/^\.qe-editor\.is-drag-image\s*\{/m);
+
+    let latest = '上段\n\n```whiteboard\n{"v":1,"s":[]}\n```\n\n下段';
+    const { container, rerender } = render(
+      <MarkdownEditor
+        value={latest}
+        onChange={(v) => { latest = v; }}
+        onUploadImage={async (file) => ({ url: `/api/uploads/files/${file.name}`, alt: 'pic', fileName: file.name, mimeType: file.type })}
+      />,
+    );
+    const editor = container.querySelector<HTMLElement>('.qe-editor')!;
+    const mkRect = (top: number, bottom: number): DOMRect =>
+      ({ left: 56, right: 500, top, bottom, width: 444, height: bottom - top, x: 56, y: top, toJSON: () => ({}) }) as DOMRect;
+    editor.getBoundingClientRect = () => mkRect(0, 400);
+    const rows = container.querySelectorAll<HTMLElement>('.qe-block-row[data-block-index]');
+    rows[0]!.getBoundingClientRect = () => mkRect(20, 60);
+    rows[1]!.getBoundingClientRect = () => mkRect(72, 220);
+    rows[2]!.getBoundingClientRect = () => mkRect(232, 272);
+
+    const file = new File([new Uint8Array([1, 2, 3])], 'mid.png', { type: 'image/png' });
+    const dt = { types: ['Files'], items: [{ kind: 'file', getAsFile: () => file }], files: [file] };
+    const mkDragEvent = (type: string, y: number) => {
+      const ev = new window.Event(type, { bubbles: true, cancelable: true }) as Event & {
+        dataTransfer: typeof dt;
+        clientY: number;
+      };
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      Object.defineProperty(ev, 'clientY', { value: y });
+      return ev;
+    };
+    // Hover just below the whiteboard (y=226 -> between block 1 whiteboard and block 2 paragraph -> insertAt=2)
+    act(() => {
+      editor.dispatchEvent(mkDragEvent('dragover', 226));
+    });
+    const indicator = container.querySelector<HTMLElement>('[data-md-drop-indicator]');
+    expect(indicator).not.toBeNull();
+    expect(indicator!.getAttribute('data-drop-insert-at')).toBe('2');
+
+    await act(async () => {
+      editor.dispatchEvent(mkDragEvent('drop', 226));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(v) => { latest = v; }}
+        onUploadImage={async (f) => ({ url: `/api/uploads/files/${f.name}`, alt: 'pic', fileName: f.name, mimeType: f.type })}
+      />,
+    );
+    expect(container.querySelector('[data-md-drop-indicator]')).toBeNull();
+    expect(latest).toBe('上段\n\n```whiteboard\n{"v":1,"s":[]}\n```\n\n![pic](/api/uploads/files/mid.png)\n\n下段');
+  });
 });

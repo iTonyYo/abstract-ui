@@ -823,12 +823,44 @@ export function MarkdownEditor({
   const doc = useMemo(() => parseMarkdownDocument(value), [value]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [dragOverImage, setDragOverImage] = useState(false);
+  const [dropTarget, setDropTarget] = useState<{ insertAt: number; top: number } | null>(null);
+  const dropTargetRef = useRef<{ insertAt: number; top: number } | null>(null);
   const dragDepthRef = useRef(0);
   const clearDragImage = useCallback(() => {
     dragDepthRef.current = 0;
+    dropTargetRef.current = null;
+    setDropTarget(null);
     setDragOverImage(false);
     onDragLeaveExternal?.();
   }, [onDragLeaveExternal]);
+  const computeDropInsertTarget = useCallback((clientY: number): { insertAt: number; top: number } | null => {
+    const root = editorRef.current;
+    if (!root) return null;
+    const edRect = root.getBoundingClientRect();
+    const rows = Array.from(
+      root.querySelectorAll<HTMLElement>('.qe-block-row[data-block-index], .qe-block-row[data-active-block-index]'),
+    )
+      .map((el) => {
+        const attr = el.getAttribute('data-block-index') ?? el.getAttribute('data-active-block-index');
+        const idx = attr !== null ? Number(attr) : -1;
+        return { idx, rect: el.getBoundingClientRect() };
+      })
+      .filter((item) => Number.isInteger(item.idx) && item.idx >= 0 && (item.rect.width > 0 || item.rect.height > 0))
+      .sort((a, b) => a.idx - b.idx);
+    if (rows.length === 0) {
+      return { insertAt: 0, top: 12 };
+    }
+    for (let i = 0; i < rows.length; i += 1) {
+      const cur = rows[i]!;
+      if (clientY < cur.rect.top + cur.rect.height * 0.5) {
+        const prev = i > 0 ? rows[i - 1]! : null;
+        const y = prev ? (prev.rect.bottom + cur.rect.top) * 0.5 : Math.max(cur.rect.top - 6, edRect.top + 4);
+        return { insertAt: cur.idx, top: Math.round(y - edRect.top) };
+      }
+    }
+    const last = rows[rows.length - 1]!;
+    return { insertAt: last.idx + 1, top: Math.round(last.rect.bottom - edRect.top + 6) };
+  }, []);
   const isFileDragEvent = (ev: React.DragEvent<HTMLDivElement>) =>
     Array.from(ev.dataTransfer?.types ?? []).includes('Files');
   const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1590,7 +1622,7 @@ export function MarkdownEditor({
   const handleInsertImageFiles = useCallback(
     async (
       files: File[],
-      placement?: { blockIndex: number; splitStart?: number; splitEnd?: number },
+      placement?: { blockIndex?: number; splitStart?: number; splitEnd?: number; insertAtBlockIndex?: number },
     ) => {
       if (readOnly || !onUploadImage || files.length === 0) return;
       setUploadingCount((c) => c + files.length);
@@ -1650,6 +1682,33 @@ export function MarkdownEditor({
       }));
       if (
         placement &&
+        placement.insertAtBlockIndex !== undefined &&
+        placement.insertAtBlockIndex >= 0 &&
+        placement.insertAtBlockIndex <= curDoc.blocks.length
+      ) {
+        const at = placement.insertAtBlockIndex;
+        const beforeBlocks = curDoc.blocks.slice(0, at);
+        const afterBlocks = curDoc.blocks.slice(at).map((b, i) =>
+          i === 0 ? { ...b, before: '\n\n' } : b,
+        );
+        const inserted = imgBlocks.map((b, i) => ({
+          ...b,
+          before: beforeBlocks.length === 0 && i === 0 ? '' : '\n\n',
+        }));
+        const nextBlocks = [...beforeBlocks, ...inserted, ...afterBlocks];
+        setVirtualEmptyIndex(null);
+        setVirtualEmptySlot(null);
+        setActiveIndexAt(null);
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: at === curDoc.blocks.length ? '' : curDoc.tail }),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+        return;
+      }
+      if (
+        placement &&
+        placement.blockIndex !== undefined &&
         placement.blockIndex >= 0 &&
         placement.blockIndex < curDoc.blocks.length
       ) {
@@ -3829,6 +3888,8 @@ export function MarkdownEditor({
     if (!dragOverImage) return;
     const reset = () => {
       dragDepthRef.current = 0;
+      dropTargetRef.current = null;
+      setDropTarget(null);
       setDragOverImage(false);
       onDragLeaveExternal?.();
     };
@@ -3859,6 +3920,13 @@ export function MarkdownEditor({
         ev.preventDefault();
         dragDepthRef.current += 1;
         setDragOverImage(true);
+        if (mode === 'live') {
+          const next = computeDropInsertTarget(ev.clientY);
+          dropTargetRef.current = next;
+          setDropTarget((prev) =>
+            prev && next && prev.insertAt === next.insertAt && prev.top === next.top ? prev : next,
+          );
+        }
       }
     },
     onDragOver: (ev: React.DragEvent<HTMLDivElement>) => {
@@ -3866,6 +3934,13 @@ export function MarkdownEditor({
       if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
         ev.preventDefault();
         setDragOverImage(true);
+        if (mode === 'live') {
+          const next = computeDropInsertTarget(ev.clientY);
+          dropTargetRef.current = next;
+          setDropTarget((prev) =>
+            prev && next && prev.insertAt === next.insertAt && prev.top === next.top ? prev : next,
+          );
+        }
       }
     },
     onDragLeave: (ev: React.DragEvent<HTMLDivElement>) => {
@@ -3986,20 +4061,35 @@ export function MarkdownEditor({
       }}
       {...fileDragHandlers}
       onDrop={(ev) => {
+        const dropInsert =
+          dropTargetRef.current?.insertAt ?? computeDropInsertTarget(ev.clientY)?.insertAt ?? null;
         clearDragImage();
-        const dropTarget = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-block-index]');
-        const dropIdx = dropTarget ? Number(dropTarget.getAttribute('data-block-index')) : null;
+        const dropTargetEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-block-index]');
+        const dropIdx = dropInsert ?? (dropTargetEl ? Number(dropTargetEl.getAttribute('data-block-index')) : null);
         if (onDropExternal?.(ev, Number.isInteger(dropIdx) ? dropIdx : null)) return;
         const imgs = extractClipboardImageFiles(ev.dataTransfer);
         if (imgs.length > 0 && onUploadImage && !readOnly) {
           ev.preventDefault();
           void handleInsertImageFiles(
             imgs,
-            activeIndex !== null ? { blockIndex: activeIndex } : undefined,
+            dropInsert !== null
+              ? { insertAtBlockIndex: dropInsert }
+              : activeIndex !== null
+                ? { blockIndex: activeIndex }
+                : undefined,
           );
         }
       }}
     >
+      {mode === 'live' && dropTarget !== null && (
+        <div
+          className="qe-drop-indicator"
+          data-md-drop-indicator=""
+          data-drop-insert-at={dropTarget.insertAt}
+          style={{ top: `${dropTarget.top}px` }}
+          aria-hidden="true"
+        />
+      )}
       {uploadingCount > 0 && (
         <div className="qe-upload-banner" role="status">
           正在上传媒体…
