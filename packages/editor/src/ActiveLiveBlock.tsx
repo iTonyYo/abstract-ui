@@ -55,6 +55,8 @@ export interface ActiveLiveBlockProps {
   onSplitBlock?: (leftRaw: string, rightRaw: string, kind?: 'paragraph' | 'block') => void;
   onMergeWithPrev?: (tailRaw: string) => void;
   onNavigateBlock?: (dir: -1 | 1, caretX?: number) => void;
+  /** Exit block and open an empty paragraph line directly beneath it (optionally replacing current raw). */
+  onInsertLineBelow?: (trimmedRaw?: string) => void;
   onExit?: () => void;
   onWikiQuery?: (query: string | null) => void;
   onHeadingLevelDetected?: (level: 1 | 2 | 3 | 4 | 5 | 6 | null) => void;
@@ -502,6 +504,7 @@ export function ActiveLiveBlock({
   onSplitBlock,
   onMergeWithPrev,
   onNavigateBlock,
+  onInsertLineBelow,
   onExit,
   onWikiQuery,
   onHeadingLevelDetected,
@@ -1036,9 +1039,16 @@ export function ActiveLiveBlock({
     }
     if (ev.key === 'ArrowDown') {
       const visualDown = isCaretOnVisualLineEdge(elRef.current, 'last');
+      const clsNow = activeBlockClass(curRaw);
+      // Code blocks use `white-space: pre` (no soft-wrap), so last logical line is reliably the bottom edge
+      // even if Chromium collapses `getClientRects()` on trailing ZWSP blank lines.
+      const atCodeLastLogicalLine =
+        clsNow === 'code' &&
+        fenceBounds !== null &&
+        !curRaw.slice(end, fenceBounds.bodyEnd).includes('\n');
       const atEndOffset =
         end >= curRaw.length || (fenceBounds !== null && end >= fenceBounds.bodyEnd);
-      if (visualDown.measured ? visualDown.onEdge : atEndOffset) {
+      if (atCodeLastLogicalLine || (visualDown.measured ? visualDown.onEdge : atEndOffset)) {
         ev.preventDefault();
         onNavigateBlock?.(1, visualDown.caretX);
         return;
@@ -1093,13 +1103,31 @@ export function ActiveLiveBlock({
     const cls = activeBlockClass(curRaw);
     if (ev.key === 'Enter' && (cls === 'code' || cls === 'math')) {
       ev.preventDefault();
-      if (mod && !ev.altKey && !ev.shiftKey && onNavigateBlock) {
-        onNavigateBlock(1);
+      if (mod && !ev.altKey && !ev.shiftKey && (onInsertLineBelow || onNavigateBlock)) {
+        if (onInsertLineBelow) onInsertLineBelow();
+        else onNavigateBlock?.(1);
         return;
       }
       if (fenceBounds) {
         const s = Math.max(fenceBounds.bodyStart, Math.min(start, fenceBounds.bodyEnd));
         const e = Math.max(s, Math.min(end, fenceBounds.bodyEnd));
+        // Pressing plain Enter on a second consecutive trailing empty line at the bottom of a fenced
+        // code/math block trims those 2 empty lines and cleanly exits into a new line below the block.
+        if (
+          !ev.shiftKey &&
+          s === e &&
+          s >= fenceBounds.bodyEnd &&
+          onInsertLineBelow &&
+          !('isSingleLine' in fenceBounds && fenceBounds.isSingleLine)
+        ) {
+          const bodySlice = curRaw.slice(fenceBounds.bodyStart, fenceBounds.bodyEnd);
+          if (bodySlice.endsWith('\n\n')) {
+            const trimmedEnd = fenceBounds.bodyEnd - 2;
+            const trimmedRaw = curRaw.slice(0, trimmedEnd) + curRaw.slice(fenceBounds.bodyEnd);
+            onInsertLineBelow(trimmedRaw);
+            return;
+          }
+        }
         const isSingleMath = cls === 'math' && 'isSingleLine' in fenceBounds && fenceBounds.isSingleLine;
         if (isSingleMath) {
           const inner = curRaw.slice(fenceBounds.bodyStart, s) + '\n' + curRaw.slice(e, fenceBounds.bodyEnd);

@@ -5182,4 +5182,50 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('上段\n\ndd');
   });
+
+  test('exits code block reliably via triple-Enter, exit button between blocks, and ArrowDown across trailing widget', () => {
+    // 1. Triple-Enter at bottom of code block trims the 2 trailing empty lines and opens a new line below
+    let latest = '```ts\nconst x = 1;\n```';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    const activeCode = () => container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    fireEvent.keyDown(activeCode(), { key: 'Enter' });
+    sync();
+    fireEvent.keyDown(activeCode(), { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```ts\nconst x = 1;\n\n\n```');
+    fireEvent.keyDown(activeCode(), { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```ts\nconst x = 1;\n```');
+    const virtualAfterTriple = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(virtualAfterTriple).not.toBeNull();
+    virtualAfterTriple!.textContent = 'below';
+    fireEvent.input(virtualAfterTriple!);
+    sync();
+    expect(latest).toBe('```ts\nconst x = 1;\n```\n\nbelow');
+
+    // 2. Exit button inserts a new line directly between code block and following paragraph
+    latest = '```ts\nconst a = 1;\n```\n\n下文';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-md-code-exit-btn]')!);
+    sync();
+    const midInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(midInput).not.toBeNull();
+    midInput!.textContent = '中间新行';
+    fireEvent.input(midInput!);
+    sync();
+    expect(latest).toBe('```ts\nconst a = 1;\n```\n\n中间新行\n\n下文');
+
+    // 3. ArrowDown on last line of code block followed by a trailing widget (`---`) still exits to EOF
+    latest = '```ts\nconst b = 2;\n```\n\n---';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    fireEvent.keyDown(activeCode(), { key: 'ArrowDown' });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
+  });
 });

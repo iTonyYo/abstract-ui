@@ -4538,7 +4538,9 @@ export function MarkdownEditor({
       return;
     }
     if (virtualEmptyIndex === doc.blocks.length) {
-      const el = document.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+      const el = editorRef.current?.querySelector<HTMLElement>(
+        '[data-md-virtual-empty] [data-md-block-active-input]',
+      );
       el?.focus({ preventScroll: true });
       return;
     }
@@ -5511,6 +5513,37 @@ export function MarkdownEditor({
             onTagBadgeClick: onAnnotationClick || onRequestTagSelection ? openOrTag : undefined,
           };
         };
+        const openLineBelowBlock = (blockIndex: number, updatedRaw?: string) => {
+          const nextDoc =
+            updatedRaw !== undefined ? replaceBlockRaw(doc, blockIndex, updatedRaw) : doc;
+          const nextIdx = blockIndex + 1;
+          const isTail = nextIdx === nextDoc.blocks.length;
+          const sep = isTail ? nextDoc.tail : nextDoc.blocks[nextIdx]!.before;
+          const existingExtras = !isTail || sep.length >= 2 ? countExtraBlankLines(sep) : 0;
+          const nextSlot = !isTail && existingExtras > 0 ? 0 : null;
+          virtualEmptyPersistRef.current = nextSlot === null && (!isTail || sep.length >= 2);
+          virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: '\n\n' };
+          setVirtualEmptyJoin('\n\n');
+          setVirtualEmptyIndex(nextIdx);
+          setVirtualEmptySlot(nextSlot);
+          setActiveSel({ start: 0, end: 0 });
+          setActiveBlock({ index: nextIdx, raw: '' });
+          if (updatedRaw !== undefined) {
+            emitLocalChange(
+              serializeMarkdownDocument(nextDoc),
+              'boundary',
+              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+              {
+                activeIndex: blockIndex,
+                selStart: activeSel.start,
+                selEnd: activeSel.end,
+                virtualEmptyIndex: null,
+              },
+            );
+          }
+          setSyncRev((r) => r + 1);
+        };
+
         const renderExtraBlankLines = (insertAt: number, extraCount: number, keyPrefix: string): React.ReactNode[] => {
           const activeSlot =
             virtualEmptyIndex === insertAt && !readOnly && extraCount > 0 && virtualEmptySlot !== null
@@ -6254,7 +6287,7 @@ export function MarkdownEditor({
                   setActiveIndexAt(target, destRaw);
                 } else if (
                   dir === 1 &&
-                  index === doc.blocks.length - 1 &&
+                  target >= doc.blocks.length &&
                   (block.kind === 'code' || block.kind === 'math')
                 ) {
                   virtualEmptyPersistRef.current = false;
@@ -6265,6 +6298,11 @@ export function MarkdownEditor({
                   setActiveBlock({ index: doc.blocks.length, raw: '' });
                 }
               }}
+              onInsertLineBelow={
+                block.kind === 'code' || block.kind === 'math'
+                  ? (trimmedRaw) => openLineBelowBlock(index, trimmedRaw)
+                  : undefined
+              }
               onExit={() => setActiveIndexAt(null)}
               onWikiQuery={setWikiQuery}
               onPasteImages={
@@ -6311,6 +6349,20 @@ export function MarkdownEditor({
                     <div className="qe-math-header">
                       <span>LaTeX</span>
                       <div className="qe-code-actions">
+                        <button
+                          type="button"
+                          className="qe-code-copy"
+                          aria-label="在公式块下方插入新行"
+                          title="跳出并在下方插入新行 (⌘↩ / 末尾连按三次回车)"
+                          data-md-math-exit-btn=""
+                          onMouseDown={(ev) => ev.preventDefault()}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            openLineBelowBlock(index);
+                          }}
+                        >
+                          新行 ↵
+                        </button>
                         {parseMathBlockContent(block.raw) && (
                           <button
                             type="button"
@@ -6375,6 +6427,20 @@ export function MarkdownEditor({
                       <span>text</span>
                     )}
                     <div className="qe-code-actions">
+                      <button
+                        type="button"
+                        className="qe-code-copy"
+                        aria-label="在代码块下方插入新行"
+                        title="跳出并在下方插入新行 (⌘↩ / 末尾按 ↓ / 末尾连按三次回车)"
+                        data-md-code-exit-btn=""
+                        onMouseDown={(ev) => ev.preventDefault()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          openLineBelowBlock(index);
+                        }}
+                      >
+                        新行 ↵
+                      </button>
                       <button
                         type="button"
                         className="qe-code-copy"
