@@ -4928,4 +4928,61 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       }),
     ).toEqual({ x: 190, y: 80, rotateDeg: 90 });
   });
+
+  test('renders curved SVG marker strokes, switches/clears highlight color on hover, keeps blank lines on delete/EOF blur, and commits emoji after stuck composition', async () => {
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    expect(css).toContain("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'");
+    expect(css).toMatch(/\.qe-blank-line,\s*\.qe-block-row\[data-md-virtual-empty\]\s*\{[^}]*padding-block:\s*var\(--qe-paragraph-spacing,\s*10px\);/);
+
+    // 1. Hovering a <mark> switches color via floating palette & clears highlight cleanly
+    let latest = '第一段 ==🟣雪山== 风景';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    const mark = container.querySelector<HTMLElement>('mark[data-mark-rs][data-mark-re]')!;
+    expect(mark).not.toBeNull();
+    mark.getBoundingClientRect = () =>
+      ({ top: 120, left: 100, right: 160, bottom: 142, width: 60, height: 22, x: 100, y: 120, toJSON: () => ({}) }) as DOMRect;
+    fireEvent.mouseOver(mark);
+    const greenBtn = document.body.querySelector<HTMLButtonElement>('[data-md-mark-color="green"]')!;
+    expect(greenBtn).not.toBeNull();
+    fireEvent.click(greenBtn);
+    sync();
+    expect(latest).toBe('第一段 ==🟢雪山== 风景');
+
+    fireEvent.mouseOver(container.querySelector<HTMLElement>('mark[data-mark-rs][data-mark-re]')!);
+    fireEvent.click(document.body.querySelector<HTMLButtonElement>('[data-md-mark-clear]')!);
+    sync();
+    expect(latest).toBe('第一段 雪山 风景');
+
+    // 2. Pressing Enter once at EOF and moving caret to another block preserves the blank line
+    latest = '上段\n\n尾段';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="1"]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const txt = active.querySelector('[data-rs]')!.firstChild!;
+    const r = document.createRange();
+    r.setStart(txt, txt.textContent!.length);
+    r.collapse(true);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(r);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    sync();
+    expect(latest).toBe('上段\n\n尾段\n\n\n');
+
+    // 3. Emoji picker (⌃⌘Space) input commits surrogate pair even if composingRef was left true
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.compositionStart(active);
+    const span = active.querySelector('[data-rs]')!.firstChild!;
+    span.textContent = `${span.textContent}🤗`;
+    const ev = new window.Event('input', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'isComposing', { value: false });
+    active.dispatchEvent(ev);
+    sync();
+    expect(latest).toContain('🤗');
+  });
 });
