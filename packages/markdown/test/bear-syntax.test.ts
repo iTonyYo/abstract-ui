@@ -525,4 +525,17 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     expect(reparsed?.preview).toBe(true);
     expect(reparsed?.pdfNotes).toBeUndefined();
   });
+
+  test('splits paragraph cleanly before single-line or fenced display math blocks without a blank line', () => {
+    const single = parseMarkdownDocument('公式如下\n$$x^2 + 1$$');
+    expect(single.blocks.map((b) => [b.kind, b.raw])).toEqual([
+      ['paragraph', '公式如下'],
+      ['math', '$$x^2 + 1$$'],
+    ]);
+    const fenced = parseMarkdownDocument('推导：\n$$\na + b = c\n$$');
+    expect(fenced.blocks.map((b) => [b.kind, b.raw])).toEqual([
+      ['paragraph', '推导：'],
+      ['math', '$$\na + b = c\n$$'],
+    ]);
+  });
 });

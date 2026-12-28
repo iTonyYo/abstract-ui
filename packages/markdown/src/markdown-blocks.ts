@@ -430,6 +430,8 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       if (
         isBlankLine(l) ||
         FENCE_RE.test(l) ||
+        isSingleLineMathBlock(l) ||
+        isMathBlockFence(l) ||
         HEADING_RE.test(l) ||
         HR_RE.test(l) ||
         QUOTE_RE.test(l) ||
