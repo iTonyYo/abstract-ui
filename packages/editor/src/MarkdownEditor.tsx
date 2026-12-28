@@ -241,6 +241,64 @@ interface DocUndoFrame extends DocUndoCursor {
 
 const DOC_UNDO_MAX = 200;
 const DOC_UNDO_COALESCE_MS = 450;
+const TEXT_DRAG_MIME = 'application/x-qipao-md-range';
+
+interface TextDragPayload {
+  startBlock: number;
+  startOffset: number;
+  endBlock: number;
+  endOffset: number;
+  globalStart: number;
+  globalEnd: number;
+  rawMarkdown: string;
+  plainText: string;
+  isFullBlocks: boolean;
+}
+
+type TextDropHint =
+  | { kind: 'block'; insertAt: number; top: number; isCopy: boolean }
+  | { kind: 'inline'; blockIndex: number; offset: number; left: number; top: number; height: number; isCopy: boolean };
+
+function isPointInsideDomSelection(clientX: number, clientY: number): boolean {
+  if (typeof window === 'undefined') return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  const rects = range.getClientRects();
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    if (r.width <= 0 && r.height <= 0) continue;
+    if (
+      clientX >= r.left - 2 &&
+      clientX <= r.right + 2 &&
+      clientY >= r.top - 2 &&
+      clientY <= r.bottom + 2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mapGlobalOffsetToBlock(
+  blocks: ReadonlyArray<{ before: string; raw: string }>,
+  globalOffset: number,
+): { index: number; offset: number } {
+  let cursor = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i]!;
+    const start = cursor + b.before.length;
+    const end = start + b.raw.length;
+    if (globalOffset <= end || i === blocks.length - 1) {
+      return {
+        index: i,
+        offset: Math.max(0, Math.min(b.raw.length, globalOffset - start)),
+      };
+    }
+    cursor = end;
+  }
+  return { index: 0, offset: 0 };
+}
 
 function countExtraBlankLines(sep: string): number {
   const nlCount = sep.match(/\n/g)?.length ?? 0;
@@ -826,6 +884,19 @@ export function MarkdownEditor({
   const [dropTarget, setDropTarget] = useState<{ insertAt: number; top: number } | null>(null);
   const dropTargetRef = useRef<{ insertAt: number; top: number } | null>(null);
   const dragDepthRef = useRef(0);
+  const [isTextDragging, setIsTextDragging] = useState(false);
+  const [textDropHint, setTextDropHint] = useState<TextDropHint | null>(null);
+  const textDragRef = useRef<TextDragPayload | null>(null);
+  const textDropHintRef = useRef<TextDropHint | null>(null);
+  const dragSourceHighlightCleanupRef = useRef<(() => void) | null>(null);
+  const clearTextDrag = useCallback(() => {
+    textDragRef.current = null;
+    textDropHintRef.current = null;
+    setTextDropHint(null);
+    setIsTextDragging(false);
+    dragSourceHighlightCleanupRef.current?.();
+    dragSourceHighlightCleanupRef.current = null;
+  }, []);
   const clearDragImage = useCallback(() => {
     dragDepthRef.current = 0;
     dropTargetRef.current = null;
@@ -833,6 +904,8 @@ export function MarkdownEditor({
     setDragOverImage(false);
     onDragLeaveExternal?.();
   }, [onDragLeaveExternal]);
+  const isTextDragEvent = (ev: React.DragEvent<HTMLDivElement>) =>
+    textDragRef.current !== null || Array.from(ev.dataTransfer?.types ?? []).includes(TEXT_DRAG_MIME);
   const computeDropInsertTarget = useCallback((clientY: number): { insertAt: number; top: number } | null => {
     const root = editorRef.current;
     if (!root) return null;
@@ -2959,6 +3032,11 @@ export function MarkdownEditor({
       setSelectionFab(null);
       activeDragRef.current = null;
       if (ev.button === 0 && !ev.shiftKey && !readOnly) {
+        // Allow native HTML5 dragstart when pressing inside an existing non-collapsed text selection.
+        if (isPointInsideDomSelection(ev.clientX, ev.clientY)) {
+          isPointerDraggingRef.current = false;
+          return;
+        }
         const root = editorRef.current;
         const activeRow = target?.closest<HTMLElement>('[data-active-block-index]');
         if (root && activeRow && root.contains(activeRow)) {
@@ -3899,22 +3977,371 @@ export function MarkdownEditor({
     const onVis = () => {
       if (document.visibilityState !== 'visible') reset();
     };
+    const onDropOutside = (ev: DragEvent) => {
+      if (editorRef.current?.contains(ev.target as Node | null)) return;
+      reset();
+    };
     window.addEventListener('dragend', reset, true);
-    window.addEventListener('drop', reset, true);
+    window.addEventListener('drop', onDropOutside, true);
+    window.addEventListener('drop', reset, false);
     window.addEventListener('blur', reset);
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('dragend', reset, true);
-      window.removeEventListener('drop', reset, true);
+      window.removeEventListener('drop', onDropOutside, true);
+      window.removeEventListener('drop', reset, false);
       window.removeEventListener('blur', reset);
       window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [dragOverImage, onDragLeaveExternal]);
 
+  // Safety net: clear text-selection drag visual on dragend, drop, window blur, Esc, or hidden tab.
+  useEffect(() => {
+    if (!isTextDragging) return;
+    const reset = () => clearTextDrag();
+    const onDropOutside = (ev: DragEvent) => {
+      if (editorRef.current?.contains(ev.target as Node | null)) return;
+      reset();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') reset();
+    };
+    const onVis = () => {
+      if (document.visibilityState !== 'visible') reset();
+    };
+    window.addEventListener('dragend', reset, true);
+    window.addEventListener('drop', onDropOutside, true);
+    window.addEventListener('drop', reset, false);
+    window.addEventListener('blur', reset);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('dragend', reset, true);
+      window.removeEventListener('drop', onDropOutside, true);
+      window.removeEventListener('drop', reset, false);
+      window.removeEventListener('blur', reset);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [clearTextDrag, isTextDragging]);
+
+  const computeTextDropHint = useCallback(
+    (clientX: number, clientY: number, isCopy: boolean): TextDropHint | null => {
+      const payload = textDragRef.current;
+      const root = editorRef.current;
+      if (!payload || !root) return null;
+
+      // Full-block drags always snap cleanly between blocks with the horizontal insertion line.
+      if (payload.isFullBlocks) {
+        const bt = computeDropInsertTarget(clientY);
+        if (!bt) return null;
+        if (!isCopy && bt.insertAt >= payload.startBlock && bt.insertAt <= payload.endBlock + 1) {
+          return null;
+        }
+        return { kind: 'block', insertAt: bt.insertAt, top: bt.top, isCopy };
+      }
+
+      const edRect = root.getBoundingClientRect();
+      const rows = Array.from(
+        root.querySelectorAll<HTMLElement>('.qe-block-row[data-block-index], .qe-block-row[data-active-block-index]'),
+      )
+        .map((el) => {
+          const attr = el.getAttribute('data-block-index') ?? el.getAttribute('data-active-block-index');
+          const idx = attr !== null ? Number(attr) : -1;
+          return { el, idx, rect: el.getBoundingClientRect() };
+        })
+        .filter((item) => Number.isInteger(item.idx) && item.idx >= 0 && (item.rect.width > 0 || item.rect.height > 0))
+        .sort((a, b) => a.idx - b.idx);
+
+      const hit = rows.find((item) => clientY >= item.rect.top && clientY <= item.rect.bottom);
+      const hitBlock = hit ? doc.blocks[hit.idx] : undefined;
+      const canInlineDrop =
+        hit &&
+        hitBlock &&
+        !isWidgetBlockAt(hit.idx) &&
+        (hitBlock.kind === 'paragraph' ||
+          hitBlock.kind === 'heading' ||
+          hitBlock.kind === 'quote' ||
+          hitBlock.kind === 'list');
+
+      if (!canInlineDrop || !hit || !hitBlock) {
+        const bt = computeDropInsertTarget(clientY);
+        if (!bt) return null;
+        return { kind: 'block', insertAt: bt.insertAt, top: bt.top, isCopy };
+      }
+
+      const resolved = resolveBlockOffsetAtClientPoint(hit.el, hitBlock, hit.idx, clientX, clientY);
+      const globalDest = (blockOffsets[hit.idx] ?? 0) + resolved.offset;
+      if (!isCopy && globalDest >= payload.globalStart && globalDest <= payload.globalEnd) {
+        return null;
+      }
+
+      // Measure exact visual caret position relative to editor container.
+      let left = Math.max(8, Math.round(clientX - edRect.left));
+      let top = Math.round(hit.rect.top - edRect.top);
+      let height = Math.max(18, Math.min(30, Math.round(hit.rect.height)));
+      const pt = locateDomPointInBlock(root, hit.idx, resolved.offset, true);
+      if (pt) {
+        try {
+          const cr = document.createRange();
+          cr.setStart(pt.node, pt.offset);
+          cr.collapse(true);
+          const rects = Array.from(cr.getClientRects()).filter((r) => r.height > 0);
+          const rect = rects[0] ?? cr.getBoundingClientRect();
+          if (rect && rect.height > 0) {
+            left = Math.round(rect.left - edRect.left);
+            top = Math.round(rect.top - edRect.top);
+            height = Math.max(16, Math.round(rect.height));
+          }
+        } catch {
+          // keep fallback coordinates
+        }
+      }
+      return {
+        kind: 'inline',
+        blockIndex: hit.idx,
+        offset: resolved.offset,
+        left,
+        top,
+        height,
+        isCopy,
+      };
+    },
+    [blockOffsets, computeDropInsertTarget, doc.blocks, locateDomPointInBlock, resolveBlockOffsetAtClientPoint],
+  );
+
+  const handleTextDragStart = useCallback(
+    (ev: React.DragEvent<HTMLDivElement>) => {
+      if (readOnly || mode !== 'live') return;
+      const target = ev.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '[data-md-image], [data-kind="whiteboard"], [data-table-col-grip], [data-table-row-grip], [data-table-col-resizer], [data-table-col-resizer-cell], [data-md-selection-toolbar], [data-qe-format-bar]',
+        )
+      ) {
+        return;
+      }
+      const root = editorRef.current;
+      const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+      if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+
+      const p1 = resolveBlockSelectionPoint(range.startContainer, range.startOffset);
+      const p2 = resolveBlockSelectionPoint(range.endContainer, range.endOffset);
+      if (!p1 || !p2) return;
+      const [start, end] =
+        p1.index < p2.index || (p1.index === p2.index && p1.offset <= p2.offset)
+          ? [p1, p2]
+          : [p2, p1];
+      const startBlock = doc.blocks[start.index];
+      const endBlock = doc.blocks[end.index];
+      if (!startBlock || !endBlock) return;
+
+      const fullMd = latestValueRef.current;
+      const isFullBlocks =
+        start.offset <= getBlockContentStart(startBlock) &&
+        end.offset >= endBlock.raw.length &&
+        (start.index !== end.index ||
+          startBlock.kind === 'paragraph' ||
+          startBlock.kind === 'heading' ||
+          startBlock.kind === 'quote' ||
+          startBlock.kind === 'list');
+      const adjStartOffset = isFullBlocks ? 0 : start.offset;
+      const adjEndOffset = isFullBlocks ? endBlock.raw.length : end.offset;
+      const globalStart = (blockOffsets[start.index] ?? 0) + adjStartOffset;
+      const globalEnd = (blockOffsets[end.index] ?? 0) + adjEndOffset;
+      if (globalEnd <= globalStart) return;
+
+      const rawMarkdown = fullMd.slice(globalStart, globalEnd);
+      const plainText = (sel.toString().trim() || rawMarkdown.trim()).replace(/\s+/g, ' ');
+      textDragRef.current = {
+        startBlock: start.index,
+        startOffset: adjStartOffset,
+        endBlock: end.index,
+        endOffset: adjEndOffset,
+        globalStart,
+        globalEnd,
+        rawMarkdown,
+        plainText,
+        isFullBlocks,
+      };
+      setSelectionFab(null);
+      setIsTextDragging(true);
+      dragSourceHighlightCleanupRef.current?.();
+      dragSourceHighlightCleanupRef.current = setCustomHighlightRanges('qe-drag-source', [range.cloneRange()]);
+
+      try {
+        ev.dataTransfer.setData(TEXT_DRAG_MIME, '1');
+        ev.dataTransfer.setData('text/plain', rawMarkdown);
+        ev.dataTransfer.effectAllowed = 'copyMove';
+      } catch {
+        // ignore synthetic test events without full DataTransfer
+      }
+
+      if (typeof ev.dataTransfer?.setDragImage === 'function') {
+        try {
+          const ghost = document.createElement('div');
+          ghost.className = `qe-drag-ghost qe-root`;
+          ghost.setAttribute('data-color-scheme', colorScheme ?? 'dark');
+          const snippet = Array.from(plainText).slice(0, 26).join('');
+          const suffix = Array.from(plainText).length > 26 ? '…' : '';
+          ghost.textContent = isFullBlocks && end.index > start.index
+            ? `⋮⋮ ${end.index - start.index + 1} 段 · ${snippet}${suffix}`
+            : `⋮⋮ ${snippet}${suffix}`;
+          ghost.style.position = 'fixed';
+          ghost.style.top = '-999px';
+          ghost.style.left = '-999px';
+          document.body.appendChild(ghost);
+          ev.dataTransfer.setDragImage(ghost, 14, 14);
+          window.requestAnimationFrame(() => ghost.remove());
+        } catch {
+          // ignore drag ghost errors on unsupported browsers
+        }
+      }
+    },
+    [blockOffsets, colorScheme, doc.blocks, mode, readOnly, resolveBlockSelectionPoint],
+  );
+
+  const handleTextDrop = useCallback(
+    (ev: React.DragEvent<HTMLDivElement>): boolean => {
+      const payload = textDragRef.current;
+      if (!payload || readOnly || mode !== 'live') return false;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const isCopy = ev.altKey;
+      const hint = textDropHintRef.current ?? computeTextDropHint(ev.clientX, ev.clientY, isCopy);
+      clearTextDrag();
+      if (!hint) return true;
+
+      const fullMd = latestValueRef.current;
+      const curDoc = parseMarkdownDocument(fullMd);
+
+      if (hint.kind === 'block') {
+        if (payload.isFullBlocks) {
+          const movingBlocks = curDoc.blocks.slice(payload.startBlock, payload.endBlock + 1);
+          if (movingBlocks.length === 0) return true;
+          const kept = isCopy
+            ? curDoc.blocks
+            : [...curDoc.blocks.slice(0, payload.startBlock), ...curDoc.blocks.slice(payload.endBlock + 1)];
+          const adjInsert =
+            !isCopy && hint.insertAt > payload.endBlock
+              ? hint.insertAt - movingBlocks.length
+              : Math.min(hint.insertAt, kept.length);
+          const nextBlocks = [
+            ...kept.slice(0, Math.max(0, Math.min(adjInsert, kept.length))),
+            ...movingBlocks,
+            ...kept.slice(Math.max(0, Math.min(adjInsert, kept.length))),
+          ].map((b, i) => ({ ...b, before: i === 0 ? '' : '\n\n' }));
+          const destStart = Math.max(0, Math.min(adjInsert, kept.length));
+          const destEnd = destStart + movingBlocks.length - 1;
+          pendingRestoreSelRef.current = {
+            anchorBlock: destStart,
+            anchorOffset: 0,
+            focusBlock: destEnd,
+            focusOffset: nextBlocks[destEnd]!.raw.length,
+          };
+          setActiveIndexAt(null);
+          setSyncRev((r) => r + 1);
+          emitLocalChange(
+            serializeMarkdownDocument({ blocks: nextBlocks, tail: curDoc.tail }),
+            'boundary',
+            { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+          );
+          return true;
+        }
+
+        // Inline fragment dropped between blocks -> insert as a standalone paragraph at `hint.insertAt`.
+        const beforeSlice = fullMd.slice(0, payload.globalStart);
+        const afterSlice = fullMd.slice(payload.globalEnd);
+        const baseMd = isCopy ? fullMd : beforeSlice + afterSlice;
+        const baseDoc = parseMarkdownDocument(baseMd);
+        const at = Math.max(0, Math.min(hint.insertAt, baseDoc.blocks.length));
+        const newBlock = { ...classifyBlock(payload.rawMarkdown), raw: payload.rawMarkdown, before: at === 0 ? '' : '\n\n' };
+        const nextBlocks = [
+          ...baseDoc.blocks.slice(0, at),
+          newBlock,
+          ...baseDoc.blocks.slice(at).map((b, i) => (i === 0 ? { ...b, before: '\n\n' } : b)),
+        ];
+        pendingRestoreSelRef.current = {
+          anchorBlock: at,
+          anchorOffset: 0,
+          focusBlock: at,
+          focusOffset: newBlock.raw.length,
+        };
+        setActiveIndexAt(null);
+        setSyncRev((r) => r + 1);
+        emitLocalChange(
+          serializeMarkdownDocument({ blocks: nextBlocks, tail: baseDoc.tail }),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+        );
+        return true;
+      }
+
+      // Inline drop inside a text block using lossless global offsets.
+      const globalDest = (blockOffsets[hint.blockIndex] ?? 0) + hint.offset;
+      if (!isCopy && globalDest >= payload.globalStart && globalDest <= payload.globalEnd) {
+        return true;
+      }
+      const slice = fullMd.slice(payload.globalStart, payload.globalEnd);
+      let nextMd: string;
+      let caretStart: number;
+      let caretEnd: number;
+      if (isCopy) {
+        nextMd = fullMd.slice(0, globalDest) + slice + fullMd.slice(globalDest);
+        caretStart = globalDest;
+        caretEnd = globalDest + slice.length;
+      } else if (globalDest < payload.globalStart) {
+        nextMd =
+          fullMd.slice(0, globalDest) +
+          slice +
+          fullMd.slice(globalDest, payload.globalStart) +
+          fullMd.slice(payload.globalEnd);
+        caretStart = globalDest;
+        caretEnd = globalDest + slice.length;
+      } else {
+        nextMd =
+          fullMd.slice(0, payload.globalStart) +
+          fullMd.slice(payload.globalEnd, globalDest) +
+          slice +
+          fullMd.slice(globalDest);
+        caretStart = globalDest - (payload.globalEnd - payload.globalStart);
+        caretEnd = caretStart + slice.length;
+      }
+      const nextDoc = parseMarkdownDocument(nextMd);
+      const sp = mapGlobalOffsetToBlock(nextDoc.blocks, caretStart);
+      const ep = mapGlobalOffsetToBlock(nextDoc.blocks, caretEnd);
+      pendingRestoreSelRef.current = {
+        anchorBlock: sp.index,
+        anchorOffset: sp.offset,
+        focusBlock: ep.index,
+        focusOffset: ep.offset,
+      };
+      setActiveIndexAt(null);
+      setSyncRev((r) => r + 1);
+      emitLocalChange(nextMd, 'boundary', { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null });
+      return true;
+    },
+    [blockOffsets, clearTextDrag, computeTextDropHint, emitLocalChange, mode, readOnly, setActiveIndexAt],
+  );
+
   const fileDragHandlers = {
     onDragEnter: (ev: React.DragEvent<HTMLDivElement>) => {
+      if (isTextDragEvent(ev) && !readOnly && mode === 'live') {
+        ev.preventDefault();
+        const hint = computeTextDropHint(ev.clientX, ev.clientY, ev.altKey);
+        textDropHintRef.current = hint;
+        setTextDropHint(hint);
+        try {
+          ev.dataTransfer.dropEffect = hint ? (ev.altKey ? 'copy' : 'move') : 'none';
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (onDragOverExternal?.(ev)) return;
       if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
         ev.preventDefault();
@@ -3930,6 +4357,37 @@ export function MarkdownEditor({
       }
     },
     onDragOver: (ev: React.DragEvent<HTMLDivElement>) => {
+      if (isTextDragEvent(ev) && !readOnly && mode === 'live') {
+        ev.preventDefault();
+        const hint = computeTextDropHint(ev.clientX, ev.clientY, ev.altKey);
+        textDropHintRef.current = hint;
+        setTextDropHint((prev) => {
+          if (!prev && !hint) return prev;
+          if (
+            prev &&
+            hint &&
+            prev.kind === hint.kind &&
+            prev.isCopy === hint.isCopy &&
+            (prev.kind === 'block' && hint.kind === 'block'
+              ? prev.insertAt === hint.insertAt && prev.top === hint.top
+              : prev.kind === 'inline' &&
+                hint.kind === 'inline' &&
+                prev.blockIndex === hint.blockIndex &&
+                prev.offset === hint.offset &&
+                prev.left === hint.left &&
+                prev.top === hint.top)
+          ) {
+            return prev;
+          }
+          return hint;
+        });
+        try {
+          ev.dataTransfer.dropEffect = hint ? (ev.altKey ? 'copy' : 'move') : 'none';
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (onDragOverExternal?.(ev)) return;
       if (!readOnly && onUploadImage && isFileDragEvent(ev)) {
         ev.preventDefault();
@@ -4034,10 +4492,11 @@ export function MarkdownEditor({
     <AssetUrlResolverContext.Provider value={resolverCtxValue}>
     <div
       ref={editorRef}
-      className={`qe-root qe-editor${dragOverImage ? ' is-drag-image' : ''}${className ? ` ${className}` : ''}`}
+      className={`qe-root qe-editor${dragOverImage ? ' is-drag-image' : ''}${isTextDragging ? ' is-text-dragging' : ''}${className ? ` ${className}` : ''}`}
       data-color-scheme={colorScheme}
       data-editor-mode="live"
       style={measureStyle}
+      onDragStart={handleTextDragStart}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) {
           focusAtClientPoint(ev.clientX, ev.clientY);
@@ -4061,6 +4520,7 @@ export function MarkdownEditor({
       }}
       {...fileDragHandlers}
       onDrop={(ev) => {
+        if (handleTextDrop(ev)) return;
         const dropInsert =
           dropTargetRef.current?.insertAt ?? computeDropInsertTarget(ev.clientY)?.insertAt ?? null;
         clearDragImage();
@@ -4089,6 +4549,34 @@ export function MarkdownEditor({
           style={{ top: `${dropTarget.top}px` }}
           aria-hidden="true"
         />
+      )}
+      {mode === 'live' && textDropHint?.kind === 'block' && (
+        <div
+          className="qe-drop-indicator"
+          data-md-drop-indicator=""
+          data-md-text-drop-line=""
+          data-drop-insert-at={textDropHint.insertAt}
+          style={{ top: `${textDropHint.top}px` }}
+          aria-hidden="true"
+        >
+          <span className="qe-drop-badge">{textDropHint.isCopy ? '+ 复制到此处' : '移动到此处'}</span>
+        </div>
+      )}
+      {mode === 'live' && textDropHint?.kind === 'inline' && (
+        <div
+          className="qe-text-drop-caret"
+          data-md-text-drop-caret=""
+          data-drop-block-index={textDropHint.blockIndex}
+          data-drop-offset={textDropHint.offset}
+          style={{
+            left: `${textDropHint.left}px`,
+            top: `${textDropHint.top}px`,
+            height: `${textDropHint.height}px`,
+          }}
+          aria-hidden="true"
+        >
+          <span className="qe-text-drop-badge">{textDropHint.isCopy ? '+ 复制' : '移动'}</span>
+        </div>
       )}
       {uploadingCount > 0 && (
         <div className="qe-upload-banner" role="status">

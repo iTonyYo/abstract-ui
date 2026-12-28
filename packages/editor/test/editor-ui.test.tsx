@@ -4502,4 +4502,157 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('[data-md-drop-indicator]')).toBeNull();
     expect(latest).toBe('上段\n\n```whiteboard\n{"v":1,"s":[]}\n```\n\n![pic](/api/uploads/files/mid.png)\n\n下段');
   });
+
+  test('selected text supports lossless drag-and-drop for both full paragraphs and inline phrases with friendly indicators and Alt-copy', () => {
+    let latest = '第一段包含**冰川**风景。\n\n第二段描述河流源头。';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+    const editor = container.querySelector<HTMLElement>('.qe-editor')!;
+    const mkRect = (left: number, right: number, top: number, bottom: number): DOMRect =>
+      ({ left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+
+    const selectSub = (blockIdx: number, sub: string) => {
+      const row = container.querySelector<HTMLElement>(`[data-block-index="${blockIdx}"]`)!;
+      const findNode = (node: Node): Node | null => {
+        if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').includes(sub) ? node : null;
+        for (let i = 0; i < node.childNodes.length; i += 1) {
+          const hit = findNode(node.childNodes[i]!);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const node = findNode(row)!;
+      const idx = (node.textContent ?? '').indexOf(sub);
+      const sel = window.getSelection()!;
+      const r = document.createRange();
+      r.setStart(node, idx);
+      r.setEnd(node, idx + sub.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return r;
+    };
+
+    const makeDragEv = (type: string, x: number, y: number, altKey = false) => {
+      const store = new Map<string, string>();
+      const dt = {
+        types: ['application/x-qipao-md-range', 'text/plain'],
+        effectAllowed: 'all',
+        dropEffect: 'none',
+        setData: (k: string, v: string) => { store.set(k, v); },
+        getData: (k: string) => store.get(k) ?? '',
+        setDragImage: () => {},
+      };
+      const ev = new window.Event(type, { bubbles: true, cancelable: true }) as Event & {
+        dataTransfer: typeof dt;
+        clientX: number;
+        clientY: number;
+        altKey: boolean;
+      };
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      Object.defineProperty(ev, 'clientX', { value: x });
+      Object.defineProperty(ev, 'clientY', { value: y });
+      Object.defineProperty(ev, 'altKey', { value: altKey });
+      return ev;
+    };
+
+    const mockLayout = () => {
+      editor.getBoundingClientRect = () => mkRect(0, 500, 0, 300);
+      const rows = container.querySelectorAll<HTMLElement>('.qe-block-row[data-block-index]');
+      if (rows[0]) rows[0].getBoundingClientRect = () => mkRect(56, 460, 20, 48);
+      if (rows[1]) rows[1].getBoundingClientRect = () => mkRect(56, 460, 62, 90);
+      return rows;
+    };
+
+    // 1. Inline phrase drag (`冰川` inside `**冰川**`) -> vertical drop caret -> moves losslessly
+    let rows = mockLayout();
+    selectSub(0, '冰川');
+    const origCaretRange = Object.getOwnPropertyDescriptor(document, 'caretRangeFromPoint');
+    Object.defineProperty(document, 'caretRangeFromPoint', {
+      configurable: true,
+      value: () => {
+        const target = rows[1]?.querySelector('[data-rs]')?.firstChild;
+        if (!target) return null;
+        const r = document.createRange();
+        r.setStart(target, 3); // after "第二段"
+        r.collapse(true);
+        return r;
+      },
+    });
+    try {
+      act(() => {
+        rows[0]!.dispatchEvent(makeDragEv('dragstart', 120, 34));
+        editor.dispatchEvent(makeDragEv('dragover', 120, 76));
+      });
+      const caret = container.querySelector<HTMLElement>('[data-md-text-drop-caret]');
+      expect(caret).not.toBeNull();
+      expect(caret!.textContent).toContain('移动');
+
+      // Alt-drag switches badge to "+ 复制" and copies instead of moving
+      act(() => {
+        editor.dispatchEvent(makeDragEv('dragover', 120, 76, true));
+      });
+      expect(container.querySelector('[data-md-text-drop-caret]')!.textContent).toContain('+ 复制');
+      act(() => {
+        editor.dispatchEvent(makeDragEv('drop', 120, 76, true));
+      });
+      sync();
+      expect(latest).toBe('第一段包含**冰川**风景。\n\n第二段冰川描述河流源头。');
+
+      // 2. Full paragraph drag -> horizontal insertion line below block 1 -> moves paragraph cleanly
+      rows = mockLayout();
+      const row0 = rows[0]!;
+      const leaf0 = row0.querySelector('[data-rs]')!.firstChild!;
+      const leafEnd = Array.from(row0.querySelectorAll('[data-rs]')).pop()!.firstChild!;
+      const sel = window.getSelection()!;
+      const fullRange = document.createRange();
+      fullRange.setStart(leaf0, 0);
+      fullRange.setEnd(leafEnd, leafEnd.textContent!.length);
+      sel.removeAllRanges();
+      sel.addRange(fullRange);
+      act(() => {
+        row0.dispatchEvent(makeDragEv('dragstart', 100, 34));
+        editor.dispatchEvent(makeDragEv('dragover', 100, 88));
+      });
+      const line = container.querySelector<HTMLElement>('[data-md-text-drop-line]');
+      expect(line).not.toBeNull();
+      expect(line!.getAttribute('data-drop-insert-at')).toBe('2');
+      expect(line!.textContent).toContain('移动到此处');
+      act(() => {
+        editor.dispatchEvent(makeDragEv('drop', 100, 88));
+      });
+      sync();
+      expect(latest).toBe('第二段冰川描述河流源头。\n\n第一段包含**冰川**风景。');
+
+      // 3. Self-drop hides indicator and leaves document unchanged
+      rows = mockLayout();
+      Object.defineProperty(document, 'caretRangeFromPoint', {
+        configurable: true,
+        value: () => {
+          const target = rows[0]?.querySelector('[data-rs]')?.firstChild;
+          if (!target) return null;
+          const r = document.createRange();
+          r.setStart(target, 1); // inside "第二段" (0..3)
+          r.collapse(true);
+          return r;
+        },
+      });
+      selectSub(0, '第二段');
+      act(() => {
+        rows[0]!.dispatchEvent(makeDragEv('dragstart', 80, 34));
+        editor.dispatchEvent(makeDragEv('dragover', 80, 34));
+      });
+      expect(container.querySelector('[data-md-text-drop-caret]')).toBeNull();
+      act(() => {
+        editor.dispatchEvent(makeDragEv('drop', 80, 34));
+      });
+      sync();
+      expect(latest).toBe('第二段冰川描述河流源头。\n\n第一段包含**冰川**风景。');
+      sel.removeAllRanges();
+    } finally {
+      if (origCaretRange) Object.defineProperty(document, 'caretRangeFromPoint', origCaretRange);
+      else Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    }
+  });
 });
