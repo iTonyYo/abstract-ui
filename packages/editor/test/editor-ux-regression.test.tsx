@@ -183,7 +183,7 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     sync();
     expect(latest).toBe('# 顶部标题\n\n```ts\nconst a = 1;\n```');
 
-    // Clicking above block 0 via focusAtPoint activates top gap without mutating doc
+    // Clicking above block 0 without a leading blank line MUST NOT spawn a virtual empty row (snaps to block 0 instead)
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
     sync();
     const row = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
@@ -191,26 +191,33 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
       ({ top: 100, left: 40, right: 600, bottom: 140, width: 560, height: 40, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
     editorRef.current?.focusAtPoint?.(120, 60);
     sync();
-    expect(container.querySelector('[data-md-virtual-empty]')).not.toBeNull();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    expect(container.querySelector('[data-active-block-index="0"] [data-md-block-active-input]')).not.toBeNull();
     expect(latest).toBe('# 顶部标题\n\n```ts\nconst a = 1;\n```');
   });
 
-  test('5. clicking bottom blank canvas preserves caret inside the last empty line (user dark-mode video fix)', () => {
+  test('5. clicking bottom blank canvas preserves caret inside existing last empty line, otherwise focuses last existing block end without spawning a row', () => {
     let latest = '```text\n阿大使萨方\n```';
     const { container, rerender } = render(
       <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
     );
     const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
 
-    // First click opens last empty line beneath the code block
+    // Without a trailing blank line, clicking bottom canvas focuses end of the existing code block (no new row created)
     const hitZone = container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!;
     fireEvent.click(hitZone, { clientX: 120, clientY: 400 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    const codeInp = container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!;
+    expect(codeInp).not.toBeNull();
+
+    // Once Enter / ArrowDown opens the trailing empty line, clicking again in the dark bottom blank space
+    // MUST keep focus AND keep a live Selection range inside that last empty line!
+    fireEvent.keyDown(codeInp, { key: 'ArrowDown' });
     sync();
     const lastLineInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     expect(lastLineInput).not.toBeNull();
 
-    // Clicking again in the dark bottom blank space (mousedown + pointerdown + pointerup + click)
-    // MUST keep focus AND keep a live Selection range inside the last empty line!
     fireEvent.mouseDown(hitZone, { button: 0, detail: 1, clientX: 200, clientY: 500 });
     fireEvent.pointerDown(hitZone, { button: 0, clientX: 200, clientY: 500 });
     fireEvent.pointerUp(hitZone, { button: 0, clientX: 200, clientY: 500 });
@@ -335,7 +342,7 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     expect(latest).toBe('高压 139，低压 96\n\n## 我是谁\n\n123\n\n## 你是谁?');
   });
 
-  test('8b. clicking inter-block gap between two adjacent code blocks opens unpersisted GapCursor without polluting blank lines', () => {
+  test('8b. clicking pure CSS margin gap between two adjacent code blocks never invents a new row', () => {
     let latest = '```ts\nconst a = 1;\n```\n\n```ts\nconst b = 2;\n```';
     const editorRef = { current: null as MarkdownEditorHandle | null };
     const { container, rerender } = render(
@@ -352,11 +359,7 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
 
     editorRef.current?.focusAtPoint?.(200, 105);
     sync();
-    expect(container.querySelector('[data-md-virtual-empty]')).not.toBeNull();
-    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, {
-      key: 'Escape',
-    });
-    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
     expect(latest).toBe('```ts\nconst a = 1;\n```\n\n```ts\nconst b = 2;\n```');
   });
 
@@ -648,7 +651,7 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     expect(container.querySelector('[data-md-virtual-empty]')).not.toBeNull();
   });
 
-  test('17. bottom blank click preserves fenceDraft caret end offset and resists 5px pointer jitter beneath paragraphs', () => {
+  test('17. bottom blank click preserves existing fenceDraft caret end offset and resists 5px pointer jitter beneath paragraphs', () => {
     let latest = '```text\nhello\n```';
     const { container, rerender } = render(
       <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
@@ -657,6 +660,9 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
 
     const hitZone = container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!;
     fireEvent.click(hitZone, { clientX: 100, clientY: 400 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!, { key: 'ArrowDown' });
     sync();
     const vInp = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     vInp.textContent = '```ts';
@@ -668,9 +674,9 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     sync();
     expect(window.getSelection()?.anchorOffset).toBe(5);
 
-    // Paragraph + bottom hit zone 5px micro-twitch keeps virtual empty line alive
+    // Paragraph + existing trailing blank line: 5px micro-twitch keeps virtual empty line alive
     fireEvent.keyDown(vInp, { key: 'Escape' });
-    latest = 'hello';
+    latest = 'hello\n\n\n';
     sync();
     const pHitZone = container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!;
     const pRow = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
@@ -745,7 +751,7 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     codeEl.remove();
   });
 
-  test('20. resolveGapOrBlockAtClientPoint treats clicks below or flanking trailing code block consistently as bottom canvas and honors virtual-empty step 3', () => {
+  test('20. resolveGapOrBlockAtClientPoint snaps flanking clicks to existing block, routes below clicks to bottom, and honors existing virtual-empty', () => {
     const root = document.createElement('div');
     const codeRow = document.createElement('div');
     codeRow.setAttribute('data-block-index', '0');
@@ -754,8 +760,8 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     root.appendChild(codeRow);
     const blocks = [{ kind: 'code', raw: '```text\nhello\n```', before: '' }];
     expect(resolveGapOrBlockAtClientPoint(root, blocks, 200, 140)).toEqual({ kind: 'bottom' });
-    expect(resolveGapOrBlockAtClientPoint(root, blocks, 640, 80)).toEqual({ kind: 'bottom' });
-    expect(resolveGapOrBlockAtClientPoint(root, blocks, 20, 100)).toEqual({ kind: 'bottom' });
+    expect(resolveGapOrBlockAtClientPoint(root, blocks, 640, 80)).toEqual({ kind: 'block', index: 0, row: codeRow });
+    expect(resolveGapOrBlockAtClientPoint(root, blocks, 20, 100)).toEqual({ kind: 'block', index: 0, row: codeRow });
     expect(resolveGapOrBlockAtClientPoint(root, blocks, 200, 80)).toEqual({ kind: 'block', index: 0, row: codeRow });
 
     const vRow = document.createElement('div');

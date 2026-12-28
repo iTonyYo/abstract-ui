@@ -107,30 +107,64 @@ export function useEditorFocus({
   const focusBottomCanvas = useCallback(() => {
     if (readOnly || hasActiveTextSelection()) return;
     const rt = getSnapshot();
-    if (rt.pendingSoftNlIndex !== null) session.flush({ fence: false, virtualBlank: false });
     if (doc.blocks.length === 0) {
       focusMode(blockCursor(0, ''), { start: 0, end: 0 });
       return;
     }
     const tailExtras = countExtraBlankLines(doc.tail);
-    const targetSlot = tailExtras > 0 ? tailExtras - 1 : null;
     const openTrailingGap = rt.cursor.kind === 'gap' && rt.cursor.insertAt === doc.blocks.length ? rt.cursor : null;
-    if (openTrailingGap) {
-      if (targetSlot !== null && openTrailingGap.slot !== targetSlot) {
-        focusMode(gapCursor(doc.blocks.length, targetSlot, '\n\n', false), { start: 0, end: 0 }, { bumpSyncRev: true });
+    if (tailExtras > 0 || openTrailingGap) {
+      if (rt.pendingSoftNlIndex !== null) session.flush({ fence: false, virtualBlank: false });
+      const targetSlot = tailExtras > 0 ? tailExtras - 1 : null;
+      if (openTrailingGap) {
+        if (targetSlot !== null && openTrailingGap.slot !== targetSlot) {
+          focusMode(gapCursor(doc.blocks.length, targetSlot, '\n\n', false), { start: 0, end: 0 }, { bumpSyncRev: true });
+          return;
+        }
+        const el = editorRef.current?.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+        if (el) {
+          const restorePos =
+            rt.fenceDraft?.isVirtual && rt.fenceDraft.index === doc.blocks.length ? rt.fenceDraft.raw.length : 0;
+          restoreDomSelectionInElement(el, restorePos, restorePos);
+          ensureCaretVisibleInViewport(el);
+        }
         return;
       }
-      const el = editorRef.current?.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
-      if (el) {
-        const restorePos =
-          rt.fenceDraft?.isVirtual && rt.fenceDraft.index === doc.blocks.length ? rt.fenceDraft.raw.length : 0;
-        restoreDomSelectionInElement(el, restorePos, restorePos);
-        ensureCaretVisibleInViewport(el);
-      }
+      focusMode(gapCursor(doc.blocks.length, targetSlot, '\n\n', false), { start: 0, end: 0 }, { bumpSyncRev: true });
       return;
     }
-    focusMode(gapCursor(doc.blocks.length, targetSlot, '\n\n', false), { start: 0, end: 0 }, { bumpSyncRev: true });
-  }, [doc.blocks.length, doc.tail, editorRef, focusMode, getSnapshot, readOnly, session]);
+    // No trailing blank line exists: NEVER invent a new row on click; focus the end of the last existing text block.
+    const lastIdx = doc.blocks.length - 1;
+    const last = doc.blocks[lastIdx]!;
+    if (
+      last.kind === 'table' ||
+      last.kind === 'image' ||
+      (!revealHighlightSyntax && (last.kind === 'hr' || last.kind === 'comment')) ||
+      (last.kind === 'code' && isWhiteboardCodeBlock(last.raw))
+    ) {
+      return;
+    }
+    const lastRow = editorRef.current?.querySelector<HTMLElement>(
+      `[data-block-index="${lastIdx}"], [data-active-block-index="${lastIdx}"]`,
+    );
+    const kindAttr = lastRow?.getAttribute('data-kind');
+    if (kindAttr === 'image-row' || kindAttr === 'attachment') return;
+    if (rt.pendingSoftNlIndex !== null && rt.pendingSoftNlIndex !== lastIdx) {
+      session.flush({ fence: false, virtualBlank: false });
+    }
+    const lastFence =
+      !revealHighlightSyntax && (last.kind === 'code' || last.kind === 'math')
+        ? (inspectActiveCodeFenceBounds(last.raw) ?? inspectActiveMathFenceBounds(last.raw))
+        : null;
+    const hasPendingTrailingSoftNl = rt.pendingSoftNlIndex === lastIdx && last.kind === 'paragraph';
+    const endPos = lastFence ? lastFence.bodyEnd : hasPendingTrailingSoftNl ? last.raw.length + 1 : last.raw.length;
+    if (activeIndex === lastIdx) {
+      session.setSelection({ start: endPos, end: endPos });
+      session.bumpSyncRev();
+    } else {
+      focusMode(blockCursor(lastIdx, last.raw), { start: endPos, end: endPos });
+    }
+  }, [activeIndex, doc.blocks, doc.tail, editorRef, focusMode, getSnapshot, readOnly, revealHighlightSyntax, session]);
 
   const focusAtClientPoint = useCallback(
     (clientX: number, clientY: number) => {

@@ -179,7 +179,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
   });
 
-  test('clicking bottom blank canvas below heading opens a new body line ready for input', () => {
+  test('clicking bottom blank canvas below heading without trailing blank line focuses heading end without spawning a new row', () => {
     let latest = '# hello';
     const { container, rerender } = render(
       <MarkdownEditor
@@ -193,6 +193,21 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const hitZone = container.querySelector('[data-md-bottom-hit-zone]');
     expect(hitZone).not.toBeNull();
     fireEvent.click(hitZone!);
+    // Pure canvas click when no trailing blank line exists must NOT invent a new virtual row.
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    const activeHeading = container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]');
+    expect(activeHeading).not.toBeNull();
+
+    // Only Enter creates a new line below `# hello`.
+    fireEvent.keyDown(activeHeading!, { key: 'Enter' });
+    rerender(
+      <MarkdownEditor
+        value={latest}
+        onChange={(next) => {
+          latest = next;
+        }}
+      />,
+    );
     const virtualRow = container.querySelector('[data-md-virtual-empty]');
     expect(virtualRow).not.toBeNull();
     const activeBody = virtualRow?.querySelector<HTMLElement>('[data-md-block-active-input]');
@@ -605,8 +620,13 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         />,
       );
 
-    // Click bottom hit zone to create a new blank line and type `》`
+    // Click bottom hit zone focuses end of paragraph; double Enter opens a new blank paragraph to type `》`
     fireEvent.click(container.querySelector('[data-md-bottom-hit-zone]')!);
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
     let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
     active.textContent = '》';
     fireEvent.input(active);
@@ -723,32 +743,40 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         />,
       );
 
+    // Clicking bottom hit zone without a trailing blank line focuses the end of the quote (no phantom row);
+    // Double Enter exits the quote into a new empty line below, and repeated Enter creates lossless blank lines.
     fireEvent.click(container.querySelector('[data-md-bottom-hit-zone]')!);
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    const quoteActive = container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!;
+    fireEvent.keyDown(quoteActive, { key: 'Enter' });
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n');
+
+    // Pressing Enter inside the promoted virtual empty line preserves slot 0 as a blank line and activates slot 1
     let vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     fireEvent.keyDown(vEmpty, { key: 'Enter' });
     sync();
-    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
-
-    vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
-    fireEvent.keyDown(vEmpty, { key: 'Enter' });
-    sync();
     expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n\n');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(2);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelector('[data-md-virtual-empty]')?.getAttribute('data-blank-slot')).toBe('1');
 
     // Backspace steps up 1 blank line cleanly instead of jumping into the quote
+    vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     fireEvent.keyDown(vEmpty, { key: 'Backspace' });
     sync();
     expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelector('[data-md-virtual-empty]')?.getAttribute('data-blank-slot')).toBe('0');
 
-    // Typing preserves the extra blank line before the new paragraph
+    // Typing in slot 0 replaces slot 0 directly with the new paragraph (0 remaining blank lines)
     vEmpty = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!;
     vEmpty.textContent = '新段落';
     fireEvent.input(vEmpty);
     sync();
-    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n\n新段落');
-    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(latest).toBe('> fffdsd 发发发\n> 123assay\n\n新段落');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
   });
 
   test('deletes image block via hover button and restores it cleanly on Cmd+Z', () => {
@@ -4359,9 +4387,12 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     // 6. Pointerdown on EditorFormatBar must NOT dismiss an open selection toolbar
     const todoRow = container.querySelector<HTMLElement>('[data-block-index="0"]')!;
     expect(selectTextIn(todoRow, '第一行')).toBe(true);
-    const origGetRect = window.Range.prototype.getBoundingClientRect;
-    window.Range.prototype.getBoundingClientRect = () =>
-      ({ top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect;
+    const origGetRectDesc = Object.getOwnPropertyDescriptor(window.Range.prototype, 'getBoundingClientRect');
+    Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        ({ top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect,
+    });
     try {
       document.dispatchEvent(new Event('selectionchange'));
       fireEvent.pointerUp(window);
@@ -4372,7 +4403,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       fireEvent.pointerDown(bar.querySelector('button[aria-label="加粗"]')!);
       expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
     } finally {
-      window.Range.prototype.getBoundingClientRect = origGetRect;
+      if (origGetRectDesc) Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', origGetRectDesc);
+      else Reflect.deleteProperty(window.Range.prototype, 'getBoundingClientRect');
     }
     sel.removeAllRanges();
   });
@@ -4785,9 +4817,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     scrollHost.className = 'ed-editor-scroll';
     document.body.appendChild(scrollHost);
 
-    const origRowRect = HTMLElement.prototype.getBoundingClientRect;
-    const origRangeRects = window.Range.prototype.getClientRects;
-    const origRangeRect = window.Range.prototype.getBoundingClientRect;
+    const origRowRectDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect');
+    const origRangeRectsDesc = Object.getOwnPropertyDescriptor(window.Range.prototype, 'getClientRects');
+    const origRangeRectDesc = Object.getOwnPropertyDescriptor(window.Range.prototype, 'getBoundingClientRect');
+    const origRowRect = origRowRectDesc?.value as (() => DOMRect) | undefined;
+    const origRangeRect = origRangeRectDesc?.value as (() => DOMRect) | undefined;
     const makeRect = (top: number, left: number, width: number, height: number): DOMRect =>
       ({
         top,
@@ -4819,7 +4853,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         if (idx === '0') return makeRect(40, 260, 680, 24);
         if (idx === '1') return makeRect(80, 260, 680, 24);
         if (this.classList.contains('qe-editor')) return makeRect(0, 200, 800, 600);
-        return origRowRect.call(this);
+        return origRowRect ? origRowRect.call(this) : makeRect(0, 0, 0, 0);
       };
       window.Range.prototype.getClientRects = function () {
         const node = this.startContainer;
@@ -4831,7 +4865,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       };
       window.Range.prototype.getBoundingClientRect = function () {
         const list = this.getClientRects();
-        return list.length > 0 ? list[0]! : origRangeRect.call(this);
+        return list.length > 0 ? list[0]! : (origRangeRect ? origRangeRect.call(this) : makeRect(0, 0, 0, 0));
       };
       Object.defineProperty(scrollHost, 'clientWidth', { configurable: true, get: () => 1200 });
 
@@ -4879,9 +4913,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       sel.removeAllRanges();
       unmount();
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = origRowRect;
-      window.Range.prototype.getClientRects = origRangeRects;
-      window.Range.prototype.getBoundingClientRect = origRangeRect;
+      if (origRowRectDesc) Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', origRowRectDesc);
+      if (origRangeRectsDesc) Object.defineProperty(window.Range.prototype, 'getClientRects', origRangeRectsDesc);
+      if (origRangeRectDesc) Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', origRangeRectDesc);
       scrollHost.remove();
     }
   });
@@ -5079,12 +5113,19 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('```typescript\n\n\n```');
 
-    // Clicking just below the code block (even 8px below border) exits into a new paragraph outside the fence
+    // Clicking just below a code block with no trailing blank line MUST NOT spawn a new row
     const codeRow = container.querySelector<HTMLElement>('[data-active-block-index="0"]')!;
     codeRow.getBoundingClientRect = () =>
       ({ top: 100, left: 40, right: 600, bottom: 200, width: 560, height: 100, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
     const editorEl = container.querySelector<HTMLElement>('.qe-editor')!;
     fireEvent.click(editorEl, { clientX: 80, clientY: 208 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    expect(container.querySelector('[data-active-block-index="0"] [data-md-block-active-input]')).not.toBeNull();
+
+    // Cmd+Enter inside active code block exits to a new paragraph outside the fence; Enter adds a blank line outside
+    const activeCodeNow = container.querySelector<HTMLElement>('.qe-code-wrap.is-active [data-md-block-active-input]')!;
+    fireEvent.keyDown(activeCodeNow, { key: 'Enter', metaKey: true });
     sync();
     const virtualInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
     expect(virtualInput).not.toBeNull();
@@ -5247,7 +5288,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(container.querySelector('[data-md-virtual-empty] [data-md-block-active-input]')).not.toBeNull();
 
-    // 4. Clicking bottom hit zone below an active code block (even with slight pointer wobble) exits and Enter stays outside
+    // 4. Clicking bottom hit zone below an active code block without a trailing blank line keeps caret in code (zero phantom row);
+    // Cmd+Enter exits cleanly and Enter stays outside
     latest = '```ts\nconst c = 3;\n```';
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
@@ -5260,13 +5302,17 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.pointerUp(window);
     fireEvent.click(hitZone, { clientX: 86, clientY: 226 });
     sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!, { key: 'Enter', metaKey: true });
+    sync();
     const outInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
     expect(outInput).not.toBeNull();
     fireEvent.keyDown(outInput!, { key: 'Enter' });
     sync();
     expect(latest).toBe('```ts\nconst c = 3;\n```\n\n\n');
 
-    // 5. Clicking strictly to the right outside the code block card also exits below and Enter never touches the code block
+    // 5. Clicking strictly to the right outside the code block card without a trailing blank line does NOT spawn a new row;
+    // ArrowDown exits below and Enter never touches the code block
     latest = '```ts\nconst d = 4;\n```';
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
@@ -5275,6 +5321,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       ({ top: 100, left: 40, right: 600, bottom: 180, width: 560, height: 80, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
     const edRoot = container.querySelector<HTMLElement>('.qe-editor')!;
     fireEvent.click(edRoot, { clientX: 620, clientY: 140 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!, { key: 'ArrowDown' });
     sync();
     const rightOutInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
     expect(rightOutInput).not.toBeNull();
@@ -5481,11 +5530,14 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(latest).toBe('顶\n\n中1\n\n中2\n\n\n底');
     expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
 
-    // 8. Unclosed code block: pressing Enter or typing outside seals the fence and NEVER grows blank lines inside the code block
+    // 8. Unclosed code block: exiting via ArrowDown/Cmd+Enter & pressing Enter/typing outside seals the fence and NEVER grows blank lines inside the code block
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
     latest = '```\n阿大使萨方法';
     sync();
     fireEvent.click(container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!);
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="0"] [data-md-block-active-input]')!, { key: 'ArrowDown' });
     sync();
     fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'Enter' });
     sync();

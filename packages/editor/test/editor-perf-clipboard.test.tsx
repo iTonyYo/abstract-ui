@@ -257,7 +257,7 @@ describe('@qipao/editor performance & re-render isolation guards', () => {
   });
 });
 
-describe('@qipao/editor lossless cross-note Markdown copy/paste guards', () => {
+describe('@qipao/editor lossless cross-note Markdown copy/paste & click-no-phantom-row guards', () => {
   test('pure Markdown slicer balances Bear 2 inline syntax, prefixes, fences, and blank lines', () => {
     expect(balanceInlineMarkdownSlice('前 **粗体** 后', 4, 6)).toBe('**粗体**');
     expect(balanceInlineMarkdownSlice('前 **粗体** 后', 4, 5)).toBe('**粗**');
@@ -383,7 +383,43 @@ describe('@qipao/editor lossless cross-note Markdown copy/paste guards', () => {
     expect(renderedC.container.querySelector('img[onerror]')).toBeNull();
   });
 
-  test('clipboard regressions: balanced cross-block fences, clean widget/prefix edges, zombie-free ActiveLiveBlock cut, and embedded widget copy guard', () => {
+  test('clicking margin gaps or bottom blank canvas in a note without extra blank lines NEVER creates new rows (only Enter creates new lines)', () => {
+    let latest = '# 血压\n\n#你好\n\n## 2026/12/30\n\n...\n\n## 2026/12/28\n\n高压 139, 低压 96';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+
+    const mkRect = (top: number, bottom: number): DOMRect =>
+      ({ top, bottom, left: 80, right: 680, width: 600, height: bottom - top, x: 80, y: top, toJSON: () => ({}) }) as DOMRect;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-block-index]'));
+    expect(rows.length).toBe(6);
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => mkRect(40 + i * 50, 70 + i * 50);
+    });
+
+    const ed = container.querySelector<HTMLElement>('.qe-editor')!;
+    // Click margin gap between #你好 (70..90) and H2 2026/12/30 (90..120)
+    fireEvent.click(ed, { clientX: 200, clientY: 128 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    expect(latest).toBe('# 血压\n\n#你好\n\n## 2026/12/30\n\n...\n\n## 2026/12/28\n\n高压 139, 低压 96');
+
+    // Click bottom hit zone below `高压 139, 低压 96`
+    fireEvent.click(container.querySelector('[data-md-bottom-hit-zone]')!, { clientX: 200, clientY: 600 });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).toBeNull();
+    expect(container.querySelector('[data-active-block-index="5"] [data-md-block-active-input]')).not.toBeNull();
+
+    // Only Enter (double-Enter on a paragraph) creates a new paragraph block below block 5
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="5"] [data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-active-block-index="5"] [data-md-block-active-input]')!, { key: 'Enter' });
+    sync();
+    expect(container.querySelector('[data-md-virtual-empty]')).not.toBeNull();
+  });
+
+  test('review regressions: balanced cross-block fences, clean widget/prefix edges, zombie-free ActiveLiveBlock cut, embedded widget copy guard, and pendingSoftNl bottom-click caret', () => {
     // 1. Cross-block partial code/math fences remain balanced
     const codeCrossStart = mdPkg.parseMarkdownDocument('```ts\nconst a = 1;\nconst b = 2;\n```\n\n下一段文字');
     expect(
@@ -486,5 +522,19 @@ describe('@qipao/editor lossless cross-note Markdown copy/paste guards', () => {
     expect(stPdf.size).toBe(0);
     sel.removeAllRanges();
     attRender.unmount();
+
+    // 6. Single Enter on last paragraph (pendingSoftNl) + bottom hit zone click preserves caret on new empty line
+    let tailDoc = 'hello';
+    const rTail = render(<MarkdownEditor value={tailDoc} onChange={(v) => { tailDoc = v; }} />);
+    const syncTail = () => rTail.rerender(<MarkdownEditor value={tailDoc} onChange={(v) => { tailDoc = v; }} />);
+    fireEvent.click(rTail.container.querySelector('[data-block-index="0"]')!);
+    syncTail();
+    fireEvent.keyDown(rTail.container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Enter' });
+    syncTail();
+    expect(tailDoc).toBe('hello\n');
+    expect(window.getSelection()?.anchorNode?.textContent).toBe('\u200B');
+    fireEvent.click(rTail.container.querySelector('[data-md-bottom-hit-zone]')!);
+    syncTail();
+    expect(window.getSelection()?.anchorNode?.textContent).toBe('\u200B');
   });
 });
