@@ -5245,5 +5245,21 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.keyDown(outInput!, { key: 'Enter' });
     sync();
     expect(latest).toBe('```ts\nconst c = 3;\n```\n\n\n');
+
+    // 5. Clicking strictly to the right outside the code block card also exits below and Enter never touches the code block
+    latest = '```ts\nconst d = 4;\n```';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('.qe-code-wrap')!);
+    const rowRight = container.querySelector<HTMLElement>('[data-active-block-index="0"]')!;
+    rowRight.getBoundingClientRect = () =>
+      ({ top: 100, left: 40, right: 600, bottom: 180, width: 560, height: 80, x: 40, y: 100, toJSON: () => ({}) }) as DOMRect;
+    const edRoot = container.querySelector<HTMLElement>('.qe-editor')!;
+    fireEvent.click(edRoot, { clientX: 620, clientY: 140 });
+    sync();
+    const rightOutInput = container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]');
+    expect(rightOutInput).not.toBeNull();
+    fireEvent.keyDown(rightOutInput!, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('```ts\nconst d = 4;\n```\n\n\n');
   });
 });

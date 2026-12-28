@@ -3545,13 +3545,17 @@ export function MarkdownEditor({
         if (hit?.kind === 'block') {
           const block = doc.blocks[hit.index];
           if (!block) return;
-          // Never hijack clicks/micro-jitters in the empty canvas beneath a code or math block into a selection drag.
+          // Never hijack clicks/micro-jitters in the empty canvas beneath or to the right of a code/math block into a selection drag.
           const rr = hit.row.getBoundingClientRect();
-          const isBelowCanvas =
+          const isOutsideCanvas =
             target === root ||
             Boolean(target?.hasAttribute('data-md-bottom-hit-zone')) ||
             Boolean(target?.classList.contains('ed-editor-scroll'));
-          if (isBelowCanvas && (block.kind === 'code' || block.kind === 'math') && ev.clientY > rr.bottom + 2) {
+          if (
+            isOutsideCanvas &&
+            (block.kind === 'code' || block.kind === 'math') &&
+            (ev.clientY > rr.bottom + 2 || ev.clientX > rr.right + 4)
+          ) {
             return;
           }
           const { offset } = resolveBlockOffsetAtClientPoint(
@@ -4530,6 +4534,40 @@ export function MarkdownEditor({
     [mode, readOnly, setActiveIndexAt],
   );
 
+  const openLineBelowBlock = useCallback(
+    (blockIndex: number, updatedRaw?: string) => {
+      const nextDoc =
+        updatedRaw !== undefined ? replaceBlockRaw(doc, blockIndex, updatedRaw) : doc;
+      const nextIdx = blockIndex + 1;
+      const isTail = nextIdx === nextDoc.blocks.length;
+      const sep = isTail ? nextDoc.tail : nextDoc.blocks[nextIdx]!.before;
+      const existingExtras = !isTail || sep.length >= 2 ? countExtraBlankLines(sep) : 0;
+      const nextSlot = !isTail && existingExtras > 0 ? 0 : null;
+      virtualEmptyPersistRef.current = nextSlot === null && (!isTail || sep.length >= 2);
+      virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: '\n\n' };
+      setVirtualEmptyJoin('\n\n');
+      setVirtualEmptyIndex(nextIdx);
+      setVirtualEmptySlot(nextSlot);
+      setActiveSel({ start: 0, end: 0 });
+      setActiveBlock({ index: nextIdx, raw: '' });
+      if (updatedRaw !== undefined) {
+        emitLocalChange(
+          serializeMarkdownDocument(nextDoc),
+          'boundary',
+          { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
+          {
+            activeIndex: blockIndex,
+            selStart: activeSel.start,
+            selEnd: activeSel.end,
+            virtualEmptyIndex: null,
+          },
+        );
+      }
+      setSyncRev((r) => r + 1);
+    },
+    [activeSel.end, activeSel.start, doc, emitLocalChange],
+  );
+
   const focusBottomCanvas = useCallback(() => {
     if (readOnly || hasActiveTextSelection()) return;
     if (doc.blocks.length === 0) {
@@ -4656,6 +4694,13 @@ export function MarkdownEditor({
         setActiveIndexAt(idx, targetBlock.raw);
         return;
       }
+      if (targetBlock.kind === 'code' || targetBlock.kind === 'math') {
+        const rr = bestRow.getBoundingClientRect();
+        if (rr.width > 0 && (clientX > rr.right + 4 || clientY > rr.bottom + 2)) {
+          openLineBelowBlock(idx);
+          return;
+        }
+      }
 
       const { offset, affinity } = resolveBlockOffsetAtClientPoint(
         bestRow,
@@ -4671,7 +4716,7 @@ export function MarkdownEditor({
         setActiveIndexAt(idx, targetBlock.raw);
       }
     },
-    [activeIndex, doc.blocks, focusBottomCanvas, mode, persistPendingVirtualBlank, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
+    [activeIndex, doc.blocks, focusBottomCanvas, mode, openLineBelowBlock, persistPendingVirtualBlank, readOnly, resolveBlockOffsetAtClientPoint, revealHighlightSyntax, setActiveIndexAt],
   );
 
   useEffect(() => {
@@ -5513,37 +5558,6 @@ export function MarkdownEditor({
             onTagBadgeClick: onAnnotationClick || onRequestTagSelection ? openOrTag : undefined,
           };
         };
-        const openLineBelowBlock = (blockIndex: number, updatedRaw?: string) => {
-          const nextDoc =
-            updatedRaw !== undefined ? replaceBlockRaw(doc, blockIndex, updatedRaw) : doc;
-          const nextIdx = blockIndex + 1;
-          const isTail = nextIdx === nextDoc.blocks.length;
-          const sep = isTail ? nextDoc.tail : nextDoc.blocks[nextIdx]!.before;
-          const existingExtras = !isTail || sep.length >= 2 ? countExtraBlankLines(sep) : 0;
-          const nextSlot = !isTail && existingExtras > 0 ? 0 : null;
-          virtualEmptyPersistRef.current = nextSlot === null && (!isTail || sep.length >= 2);
-          virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: '\n\n' };
-          setVirtualEmptyJoin('\n\n');
-          setVirtualEmptyIndex(nextIdx);
-          setVirtualEmptySlot(nextSlot);
-          setActiveSel({ start: 0, end: 0 });
-          setActiveBlock({ index: nextIdx, raw: '' });
-          if (updatedRaw !== undefined) {
-            emitLocalChange(
-              serializeMarkdownDocument(nextDoc),
-              'boundary',
-              { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: nextIdx },
-              {
-                activeIndex: blockIndex,
-                selStart: activeSel.start,
-                selEnd: activeSel.end,
-                virtualEmptyIndex: null,
-              },
-            );
-          }
-          setSyncRev((r) => r + 1);
-        };
-
         const renderExtraBlankLines = (insertAt: number, extraCount: number, keyPrefix: string): React.ReactNode[] => {
           const activeSlot =
             virtualEmptyIndex === insertAt && !readOnly && extraCount > 0 && virtualEmptySlot !== null
