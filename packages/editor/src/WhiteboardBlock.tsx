@@ -1919,11 +1919,27 @@ export function WhiteboardBlock({
   const { resolveAssetUrl } = useAssetUrlResolver();
   const resolvedBlobMapRef = useRef<Map<string, { url: string; revoke?: () => void }>>(new Map());
   const pendingResolveRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const storeResolvedBlob = useCallback(
+    (src: string, entry: { url: string; revoke?: () => void }) => {
+      if (!mountedRef.current) {
+        entry.revoke?.();
+        return false;
+      }
+      const prev = resolvedBlobMapRef.current.get(src);
+      if (prev && prev.url !== entry.url) prev.revoke?.();
+      resolvedBlobMapRef.current.set(src, entry);
+      return true;
+    },
+    [],
+  );
   const [resolvedImgTick, setResolvedImgTick] = useState(0);
   useEffect(() => {
+    mountedRef.current = true;
     const map = resolvedBlobMapRef.current;
     const pending = pendingResolveRef.current;
     return () => {
+      mountedRef.current = false;
       for (const entry of map.values()) {
         entry.revoke?.();
       }
@@ -2099,7 +2115,7 @@ export function WhiteboardBlock({
             pendingResolveRef.current.delete(img.src);
             if (!res) return;
             const entry = typeof res === 'string' ? { url: res } : res;
-            resolvedBlobMapRef.current.set(img.src, entry);
+            if (!storeResolvedBlob(img.src, entry)) return;
             setResolvedImgTick((t) => t + 1);
             if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
               rafRef.current = requestAnimationFrame(() => {
@@ -2501,8 +2517,7 @@ export function WhiteboardBlock({
             const res = await Promise.resolve(resolveAssetUrl(uploaded.url)).catch(() => null);
             if (res) {
               const entry = typeof res === 'string' ? { url: res } : res;
-              resolvedBlobMapRef.current.set(uploaded.url, entry);
-              measureUrl = entry.url;
+              if (storeResolvedBlob(uploaded.url, entry)) measureUrl = entry.url;
             }
           }
           const dim = await measureImageDimensions(measureUrl);
@@ -3530,8 +3545,7 @@ export function WhiteboardBlock({
             const res = await Promise.resolve(resolveAssetUrl(im.src)).catch(() => null);
             if (res) {
               const entry = typeof res === 'string' ? { url: res } : res;
-              resolvedBlobMapRef.current.set(im.src, entry);
-              effectiveSrc = entry.url;
+              if (storeResolvedBlob(im.src, entry)) effectiveSrc = entry.url;
             }
           }
           if (!effectiveSrc) return;
