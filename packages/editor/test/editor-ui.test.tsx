@@ -5473,6 +5473,17 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     fireEvent.input(outCodeInput);
     sync();
     expect(latest).toBe('```\n阿大使萨方法\n```\n\n\n外部正文');
+
+    // 9. Clicking bottom hit zone when a trailing blank line already exists focuses that existing line in place (no extra row)
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '```text\n阿大使萨方\n```\n\n\n';
+    sync();
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    fireEvent.click(container.querySelector<HTMLElement>('[data-md-bottom-hit-zone]')!);
+    sync();
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(0);
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    expect(container.querySelector('[data-md-virtual-empty]')!.getAttribute('data-blank-slot')).toBe('0');
     window.getSelection()?.removeAllRanges();
   });
 });

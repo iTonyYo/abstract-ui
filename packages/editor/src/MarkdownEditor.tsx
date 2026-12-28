@@ -4718,7 +4718,7 @@ export function MarkdownEditor({
       const isTail = nextIdx === nextDoc.blocks.length;
       const sep = isTail ? nextDoc.tail : nextDoc.blocks[nextIdx]!.before;
       const existingExtras = !isTail || sep.length >= 2 ? countExtraBlankLines(sep) : 0;
-      const nextSlot = !isTail && existingExtras > 0 ? 0 : null;
+      const nextSlot = existingExtras > 0 ? 0 : null;
       virtualEmptyPersistRef.current = nextSlot === null && (!isTail || sep.length >= 2);
       virtualEmptyStateRef.current = { index: nextIdx, slot: nextSlot, join: '\n\n' };
       setVirtualEmptyJoin('\n\n');
@@ -4751,7 +4751,18 @@ export function MarkdownEditor({
       setActiveIndexAt(0, '');
       return;
     }
+    const tailExtras = countExtraBlankLines(doc.tail);
+    const targetSlot = tailExtras > 0 ? tailExtras - 1 : null;
     if (virtualEmptyIndex === doc.blocks.length) {
+      if (targetSlot !== null && virtualEmptySlot !== targetSlot) {
+        virtualEmptyPersistRef.current = false;
+        virtualEmptyStateRef.current = { index: doc.blocks.length, slot: targetSlot, join: '\n\n' };
+        setVirtualEmptyJoin('\n\n');
+        setVirtualEmptySlot(targetSlot);
+        setActiveSel({ start: 0, end: 0 });
+        setSyncRev((r) => r + 1);
+        return;
+      }
       const el = editorRef.current?.querySelector<HTMLElement>(
         '[data-md-virtual-empty] [data-md-block-active-input]',
       );
@@ -4767,13 +4778,14 @@ export function MarkdownEditor({
       });
     }
     virtualEmptyPersistRef.current = false;
-    virtualEmptyStateRef.current = { index: doc.blocks.length, slot: null, join: '\n\n' };
+    virtualEmptyStateRef.current = { index: doc.blocks.length, slot: targetSlot, join: '\n\n' };
     setVirtualEmptyIndex(doc.blocks.length);
-    setVirtualEmptySlot(null);
+    setVirtualEmptySlot(targetSlot);
     setVirtualEmptyJoin('\n\n');
     setActiveSel({ start: 0, end: 0 });
     setActiveBlock({ index: doc.blocks.length, raw: '' });
-  }, [doc.blocks.length, persistPendingVirtualBlank, readOnly, setActiveIndexAt, virtualEmptyIndex]);
+    if (targetSlot !== null) setSyncRev((r) => r + 1);
+  }, [doc.blocks.length, doc.tail, persistPendingVirtualBlank, readOnly, setActiveIndexAt, virtualEmptyIndex, virtualEmptySlot]);
 
   // Bear-style margin click handler: clicking anywhere in the left/right blank canvas locks the caret
   // to the start or end of the visually aligned line instead of jumping to the end of the document.
