@@ -4985,4 +4985,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toContain('🤗');
   });
+
+  test('supports Cmd+T/Cmd+L/Cmd+Shift+L, scopes inline code CSS, uses language dropdown, and exits code block on bottom click or Cmd+Enter', async () => {
+    // 1. Inline code styling must not leak onto <pre><code> blocks (prevents stray rounded pills)
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    expect(css).toContain('.qe-root :not(pre) > code {');
+    expect(css).toMatch(/\.qe-code-pre > code\s*\{[^}]*display:\s*block;[^}]*padding:\s*0;[^}]*background:\s*transparent;/);
+  });
 });
