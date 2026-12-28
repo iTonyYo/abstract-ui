@@ -261,6 +261,8 @@ function renderActiveNodesToDom(parent: HTMLElement, nodes: ActiveDomNode[]): vo
         if (node.title) el.setAttribute('title', node.title);
       } else if (node.tag === 'mark' && node.highlightColor) {
         el.setAttribute('data-highlight-color', node.highlightColor);
+      } else if (node.tag === 'span' && node.textColor) {
+        el.setAttribute('data-text-color', node.textColor);
       }
       renderActiveNodesToDom(el, node.children);
       frag.appendChild(el);

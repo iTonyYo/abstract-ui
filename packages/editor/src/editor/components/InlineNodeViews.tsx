@@ -209,6 +209,17 @@ export function renderSafeInlineNodes(
           </Tag>
         );
       }
+      case 'color':
+        return (
+          <span
+            key={key}
+            data-text-color={node.color}
+            data-color-rs={baseOffset + node.start}
+            data-color-re={baseOffset + node.end}
+          >
+            {renderSafeInlineNodes(raw, node.children, handlers, key, baseOffset)}
+          </span>
+        );
       case 'link': {
         if (node.href.startsWith('#')) {
           return (

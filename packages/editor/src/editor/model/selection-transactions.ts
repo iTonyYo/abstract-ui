@@ -5,6 +5,7 @@
 
 import {
   classifyBlock,
+  getHighlightColorPrefix,
   parseMarkdownDocument,
   replaceBlockRaw,
   serializeMarkdownDocument,
@@ -12,7 +13,15 @@ import {
   type ParsedDoc,
 } from '@qipao/markdown';
 import { countExtraBlankLines, mapGlobalOffsetToBlock } from './doc-blocks.ts';
-import { BEAR_HIGHLIGHT_SWATCHES, type BearHighlightColor } from './format-commands.ts';
+import {
+  escapeUnbalancedCloseBrackets,
+  findCoveringInlineColorSpan,
+  getBlockContentStart,
+  rewriteColorSpanOrClear,
+  type BearHighlightColor,
+  type BearTextColor,
+} from './format-commands.ts';
+import { computeInlineFormatTransaction } from './inline-ast-commands.ts';
 import type {
   PureCommandResult,
   SelectionEndpoint,
@@ -24,13 +33,91 @@ export function applyHighlightColorWrap(
   state: MarkdownEditState,
   highlightColor: BearHighlightColor,
 ): MarkdownEditState {
-  const emoji = BEAR_HIGHLIGHT_SWATCHES.find((sw) => sw.color === highlightColor)?.emoji ?? '';
+  const prefix = getHighlightColorPrefix(highlightColor);
   const inner = state.value.slice(state.selectionStart, state.selectionEnd);
-  const open = `==${emoji}`;
+  const open = `==${prefix}`;
   return {
     value: state.value.slice(0, state.selectionStart) + open + inner + '==' + state.value.slice(state.selectionEnd),
     selectionStart: state.selectionStart + open.length,
     selectionEnd: state.selectionStart + open.length + inner.length,
+  };
+}
+
+export function applyTextColorWrap(
+  state: MarkdownEditState,
+  textColor: BearTextColor,
+): MarkdownEditState {
+  const inner = escapeUnbalancedCloseBrackets(state.value.slice(state.selectionStart, state.selectionEnd));
+  const open = '[';
+  const close = `]{color=${textColor}}`;
+  return {
+    value: state.value.slice(0, state.selectionStart) + open + inner + close + state.value.slice(state.selectionEnd),
+    selectionStart: state.selectionStart + open.length,
+    selectionEnd: state.selectionStart + open.length + inner.length,
+  };
+}
+
+/**
+ * Apply an explicit `textColor` or `highlight` color/clear command in raw Markdown source mode,
+ * reusing AST span rewriting and covering-span detection so switching or clearing never double-wraps
+ * or leaves orphan `{color}` / `==` syntax behind.
+ */
+export function applyColorCommandToSourceState(
+  state: MarkdownEditState,
+  cmd: 'highlight' | 'textColor',
+  color: BearHighlightColor | null,
+): MarkdownEditState {
+  const s = Math.max(0, Math.min(state.value.length, state.selectionStart));
+  const e = Math.max(s, Math.min(state.value.length, state.selectionEnd));
+  const doc = parseMarkdownDocument(state.value);
+  if (s === e) {
+    const pt = mapGlobalOffsetToBlock(doc.blocks, s);
+    const blk = doc.blocks[pt.index];
+    if (blk) {
+      let blockStart = blk.before.length;
+      for (let i = 0; i < pt.index; i += 1) {
+        blockStart += doc.blocks[i]!.before.length + doc.blocks[i]!.raw.length;
+      }
+      const span =
+        s >= blockStart
+          ? findCoveringInlineColorSpan(blk.raw, getBlockContentStart(blk), pt.offset, cmd)
+          : null;
+      if (span) {
+        const rewritten = rewriteColorSpanOrClear(blk.raw, span, cmd, color, pt.offset);
+        const nextValue = serializeMarkdownDocument(replaceBlockRaw(doc, pt.index, rewritten.value));
+        return {
+          value: nextValue,
+          selectionStart: blockStart + rewritten.selectionStart,
+          selectionEnd: blockStart + rewritten.selectionEnd,
+        };
+      }
+    }
+    if (color === null) return state;
+    return cmd === 'highlight'
+      ? applyHighlightColorWrap({ value: state.value, selectionStart: s, selectionEnd: e }, color)
+      : applyTextColorWrap({ value: state.value, selectionStart: s, selectionEnd: e }, color);
+  }
+  const startPt = mapGlobalOffsetToBlock(doc.blocks, s);
+  const endPt = mapGlobalOffsetToBlock(doc.blocks, e);
+  const tx = computeInlineFormatTransaction(doc, startPt, endPt, false, cmd, color);
+  if (!tx) return state;
+  const reparsed = parseMarkdownDocument(tx.nextValue);
+  const toGlobal = (idx: number, off: number): number => {
+    let acc = 0;
+    for (let i = 0; i < idx && i < reparsed.blocks.length; i += 1) {
+      acc += reparsed.blocks[i]!.before.length + reparsed.blocks[i]!.raw.length;
+    }
+    const blk = reparsed.blocks[idx];
+    return acc + (blk ? blk.before.length + Math.min(off, blk.raw.length) : 0);
+  };
+  const restore = tx.pendingRestoreSel;
+  if (!restore) {
+    return { value: tx.nextValue, selectionStart: s, selectionEnd: e };
+  }
+  return {
+    value: tx.nextValue,
+    selectionStart: toGlobal(restore.anchorBlock, restore.anchorOffset),
+    selectionEnd: toGlobal(restore.focusBlock, restore.focusOffset),
   };
 }
 

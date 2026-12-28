@@ -383,6 +383,47 @@ describe('@qipao/editor lossless cross-note Markdown copy/paste & click-no-phant
     expect(renderedC.container.querySelector('img[onerror]')).toBeNull();
   });
 
+  test('cross-note copy/paste preserves inline text color and new highlight background colors losslessly', () => {
+    const noteA = '正文包含 [棕字]{color=brown}、[粉字]{color=pink}、=={gray}灰底== 和 =={orange}橙底==';
+    const renderedA = render(<MarkdownEditor value={noteA} onChange={() => {}} />);
+    const rootA = renderedA.container.querySelector<HTMLElement>('.qe-editor')!;
+    const sel = window.getSelection()!;
+    const rangeAll = document.createRange();
+    rangeAll.selectNodeContents(rootA);
+    sel.removeAllRanges();
+    sel.addRange(rangeAll);
+
+    const store = new Map<string, string>();
+    const copyEv = new window.Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(copyEv, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => store.set(type, val),
+        getData: (type: string) => store.get(type) ?? '',
+      },
+    });
+    rootA.dispatchEvent(copyEv);
+    expect(store.get(QIPAO_MARKDOWN_MIME)).toBe(noteA);
+
+    let noteB = '';
+    const renderedB = render(<MarkdownEditor value={noteB} onChange={(v) => { noteB = v; }} />);
+    fireEvent.click(renderedB.container.querySelector('.qe-block-row')!);
+    const inpB = renderedB.container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.paste(inpB, {
+      clipboardData: {
+        getData: (type: string) => store.get(type) ?? '',
+        items: [],
+        files: [],
+      },
+    });
+    renderedB.rerender(<MarkdownEditor value={noteB} onChange={(v) => { noteB = v; }} />);
+    expect(noteB).toBe(noteA);
+    expect(renderedB.container.querySelector('[data-text-color="brown"]')?.textContent).toBe('棕字');
+    expect(renderedB.container.querySelector('[data-text-color="pink"]')?.textContent).toBe('粉字');
+    expect(renderedB.container.querySelector('mark[data-highlight-color="gray"]')?.textContent).toBe('灰底');
+    expect(renderedB.container.querySelector('mark[data-highlight-color="orange"]')?.textContent).toBe('橙底');
+    sel.removeAllRanges();
+  });
+
   test('clicking margin gaps or bottom blank canvas in a note without extra blank lines NEVER creates new rows (only Enter creates new lines)', () => {
     let latest = '# 血压\n\n#你好\n\n## 2026/12/30\n\n...\n\n## 2026/12/28\n\n高压 139, 低压 96';
     const { container, rerender } = render(

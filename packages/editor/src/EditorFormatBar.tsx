@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { EditorMode } from './types.ts';
 import {
   BEAR_HIGHLIGHT_SWATCHES,
+  BEAR_TEXT_COLOR_SWATCHES,
   type BearHighlightColor,
   type MarkdownFormatCommand,
 } from './editor/model/format-commands.ts';
@@ -247,7 +248,9 @@ export function EditorFormatBar({
     onApplyFormat(cmd, highlightColor);
     setMenu(null);
   };
-  const openMenuDown = Boolean(pos && pos.y < 200);
+  const openMenuDown = Boolean(
+    pos && (typeof window === 'undefined' ? pos.y < 320 : pos.y < 340 && window.innerHeight - pos.y > pos.y),
+  );
   const renderDropdown = (cfg: {
     id: 'heading' | 'list' | 'inline' | 'more';
     ariaLabel: string;
@@ -399,33 +402,74 @@ export function EditorFormatBar({
             footer: (
               <>
                 <div className="qe-fmt-menu-sep" />
-                <div className="qe-fmt-hl-row" role="group" aria-label="马克笔颜色">
-                  {BEAR_HIGHLIGHT_SWATCHES.map((swatch) => (
+                <div className="qe-fmt-color-section">
+                  <div className="qe-fmt-color-heading">文字颜色</div>
+                  <div className="qe-fmt-color-grid" role="group" aria-label="文字颜色">
                     <button
-                      key={swatch.color}
                       type="button"
-                      className="qe-sel-hl-dot"
-                      data-fmt-highlight-color={swatch.color}
-                      aria-label={swatch.label}
-                      title={swatch.label}
-                      style={{ ['--qe-hl-dot' as string]: swatch.dot }}
+                      className="qe-fmt-color-tile is-text"
+                      data-fmt-text-color-clear=""
+                      aria-label="默认文字"
+                      title="默认文字（清除颜色）"
                       onMouseDown={keepFocus}
-                      onClick={() => runCmd('highlight', swatch.color)}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    className="qe-sel-hl-clear"
-                    data-fmt-highlight-clear=""
-                    aria-label="清除高亮"
-                    title="清除高亮"
-                    onMouseDown={keepFocus}
-                    onClick={() => runCmd('highlight', null)}
-                  >
-                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                  </button>
+                      onClick={() => runCmd('textColor', null)}
+                    >
+                      A
+                    </button>
+                    {BEAR_TEXT_COLOR_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch.color}
+                        type="button"
+                        className="qe-fmt-color-tile is-text"
+                        data-fmt-text-color={swatch.color}
+                        aria-label={swatch.label}
+                        title={swatch.label}
+                        style={{
+                          ['--qe-swatch-dark' as string]: swatch.swatchBg,
+                          ['--qe-swatch-light' as string]: swatch.swatchBgLight,
+                        }}
+                        onMouseDown={keepFocus}
+                        onClick={() => runCmd('textColor', swatch.color)}
+                      >
+                        A
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="qe-fmt-menu-sep" />
+                <div className="qe-fmt-color-section">
+                  <div className="qe-fmt-color-heading">马克笔背景</div>
+                  <div className="qe-fmt-color-grid" role="group" aria-label="马克笔背景颜色">
+                    <button
+                      type="button"
+                      className="qe-fmt-color-tile is-bg-default"
+                      data-fmt-highlight-clear=""
+                      aria-label="默认背景"
+                      title="默认背景（清除高亮）"
+                      onMouseDown={keepFocus}
+                      onClick={() => runCmd('highlight', null)}
+                    >
+                      A
+                    </button>
+                    {BEAR_HIGHLIGHT_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch.color}
+                        type="button"
+                        className="qe-fmt-color-tile is-bg"
+                        data-fmt-highlight-color={swatch.color}
+                        aria-label={swatch.label}
+                        title={swatch.label}
+                        style={{
+                          ['--qe-swatch-dark' as string]: swatch.swatchBg,
+                          ['--qe-swatch-light' as string]: swatch.swatchBgLight,
+                        }}
+                        onMouseDown={keepFocus}
+                        onClick={() => runCmd('highlight', swatch.color)}
+                      >
+                        A
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </>
             ),

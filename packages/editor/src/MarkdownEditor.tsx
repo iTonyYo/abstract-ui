@@ -22,7 +22,7 @@ import {
   type WikiLinkSuggestion,
 } from './types.ts';
 import { countExtraBlankLines, countLeadingBlankLines, type MarkdownChangeMeta, type MarkdownSpliceDelta } from './editor/model/doc-blocks.ts';
-import { BEAR_HIGHLIGHT_SWATCHES, setHeadingLevel, type BearHighlightColor, type MarkdownFormatCommand } from './editor/model/format-commands.ts';
+import { BEAR_HIGHLIGHT_SWATCHES, BEAR_TEXT_COLOR_SWATCHES, setHeadingLevel, type BearHighlightColor, type BearTextColor, type MarkdownFormatCommand } from './editor/model/format-commands.ts';
 import { blockCursor, gapCursor } from './editor/model/cursor-types.ts';
 import { txCommitBlock, txDeleteBlock } from './editor/model/block-transactions.ts';
 import {
@@ -48,8 +48,8 @@ import { ActiveBlockContainer } from './editor/components/ActiveBlockContainer.t
 import { EditorBlockRow, type EditorRowCallbacks } from './editor/components/EditorBlockRow.tsx';
 import { EditorDropOverlays, EmptyDocumentRow, HeadingGutter } from './editor/components/EditorChrome.tsx';
 
-export { BEAR_HIGHLIGHT_SWATCHES };
-export type { BearHighlightColor, MarkdownChangeMeta, MarkdownFormatCommand, MarkdownSpliceDelta };
+export { BEAR_HIGHLIGHT_SWATCHES, BEAR_TEXT_COLOR_SWATCHES };
+export type { BearHighlightColor, BearTextColor, MarkdownChangeMeta, MarkdownFormatCommand, MarkdownSpliceDelta };
 export type MarkdownEditorHandle = EditorHandleBridge;
 
 export interface MarkdownEditorProps {

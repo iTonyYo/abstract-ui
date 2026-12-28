@@ -31,10 +31,19 @@ import {
   inspectSelectionFormats,
 } from '../src/editor/model/inline-ast-commands.ts';
 import {
+  applyColorCommandToSourceState,
+  applyHighlightColorWrap,
+  applyTextColorWrap,
   computeDeleteSelectionTransaction,
   computeInsertSnippetTransaction,
   computeTextDragTransaction,
 } from '../src/editor/model/selection-transactions.ts';
+import {
+  BEAR_HIGHLIGHT_SWATCHES,
+  BEAR_TEXT_COLOR_SWATCHES,
+  rewriteMarkSpanColor,
+} from '../src/editor/model/format-commands.ts';
+import { balanceInlineMarkdownSlice, extractBlockCutSlice } from '../src/editor/model/clipboard-markdown.ts';
 import { computeHostFormatTransaction } from '../src/editor/model/host-format-transaction.ts';
 import { computeBlockOffsets, computeUtf16Splice } from '../src/editor/model/doc-blocks.ts';
 
@@ -359,5 +368,148 @@ describe('@qipao/editor pure model layer unit tests', () => {
       true,
     );
     expect(copied?.nextValue).toBe('甲乙丙\n\n丁乙戊己');
+  });
+
+  test('10-item text color and highlight background palettes handle AST wrap, switch, clear, nesting, multi-block, rewrite, and clipboard slice/cut', () => {
+    expect(BEAR_TEXT_COLOR_SWATCHES.map((s) => s.color)).toEqual([
+      'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red',
+    ]);
+    expect(BEAR_HIGHLIGHT_SWATCHES.map((s) => s.color)).toEqual([
+      'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red',
+    ]);
+
+    for (const sw of BEAR_TEXT_COLOR_SWATCHES) {
+      const wrapped = applyTextColorWrap({ value: '重点', selectionStart: 0, selectionEnd: 2 }, sw.color);
+      expect(wrapped.value).toBe(`[重点]{color=${sw.color}}`);
+      const info = inspectBlockSliceFormats({ kind: 'paragraph', raw: wrapped.value }, 1, 3);
+      expect(info.formats.textColor).toBe(true);
+      expect(info.textColor).toBe(sw.color);
+    }
+
+    for (const sw of BEAR_HIGHLIGHT_SWATCHES) {
+      const wrapped = applyHighlightColorWrap({ value: '重点', selectionStart: 0, selectionEnd: 2 }, sw.color);
+      const info = inspectBlockSliceFormats({ kind: 'paragraph', raw: wrapped.value }, wrapped.selectionStart, wrapped.selectionEnd);
+      expect(info.formats.highlight).toBe(true);
+      expect(info.highlightColor).toBe(sw.color);
+    }
+
+    // Compose highlight + text color on same span, then switch & clear independently
+    const fgOnBg = applyAstInlineFormatToBlock({ kind: 'paragraph', raw: '=={orange}重点==' }, 10, 12, 'textColor', 'wrap', 'blue');
+    expect(fgOnBg.value).toBe('=={orange}[重点]{color=blue}==');
+    const bgOnFg = applyAstInlineFormatToBlock({ kind: 'paragraph', raw: fgOnBg.value }, 11, 13, 'highlight', 'wrap', 'pink');
+    expect(bgOnFg.value).toBe('[=={pink}重点==]{color=blue}');
+    const fgCleared = applyAstInlineFormatToBlock({ kind: 'paragraph', raw: bgOnFg.value }, 9, 11, 'textColor', 'unwrap');
+    expect(fgCleared.value).toBe('=={pink}重点==');
+
+    // Multi-block text color apply / toggle-off
+    const doc = parseMarkdownDocument('甲段\n\n乙段');
+    const multiApplied = computeInlineFormatTransaction(doc, { index: 0, offset: 0 }, { index: 1, offset: 2 }, false, 'textColor', 'brown');
+    expect(multiApplied?.nextValue).toBe('[甲段]{color=brown}\n\n[乙段]{color=brown}');
+    const docColored = parseMarkdownDocument(multiApplied!.nextValue);
+    expect(inspectSelectionFormats(docColored.blocks, { index: 0, offset: 1 }, { index: 1, offset: 3 }).textColor).toBe('brown');
+    const multiCleared = computeInlineFormatTransaction(docColored, { index: 0, offset: 1 }, { index: 1, offset: 3 }, false, 'textColor', null);
+    expect(multiCleared?.nextValue).toBe('甲段\n\n乙段');
+
+    // Rewrite mark span color across emoji, {color}, yellow, and clear
+    expect(rewriteMarkSpanColor('=={orange}重点==', 0, 14, 'pink')).toBe('=={pink}重点==');
+    expect(rewriteMarkSpanColor('=={pink}重点==', 0, 12, 'green')).toBe('==🟢重点==');
+    expect(rewriteMarkSpanColor('==🟢重点==', 0, 8, 'yellow')).toBe('==重点==');
+    expect(rewriteMarkSpanColor('=={gray}重点==', 0, 12, null)).toBe('重点');
+
+    // Lossless partial copy and zombie-free cut for text color and new highlights
+    expect(balanceInlineMarkdownSlice('[hello world]{color=orange}', 1, 6)).toBe('[hello]{color=orange}');
+    expect(balanceInlineMarkdownSlice('=={pink}hello world==', 8, 13)).toBe('=={pink}hello==');
+    expect(extractBlockCutSlice({ kind: 'paragraph', raw: '前[目标]{color=red}后' }, 2, 4)).toEqual({
+      markdown: '[目标]{color=red}',
+      deleteStart: 1,
+      deleteEnd: 16,
+    });
+    expect(extractBlockCutSlice({ kind: 'paragraph', raw: '前=={gray}目标==后' }, 9, 11)).toEqual({
+      markdown: '=={gray}目标==',
+      deleteStart: 1,
+      deleteEnd: 13,
+    });
+  });
+
+  test('color edit regressions: sub-slice preservation, soft-breaks, bracket escaping, mixed flags, source mode, and collapsed host commands', () => {
+    const blk = (raw: string) => ({ kind: 'paragraph', raw });
+    // Sub-slice textColor split preserves unselected prefix/suffix & handles nested spans
+    expect(applyAstInlineFormatToBlock(blk('[hello world]{color=red}'), 7, 12, 'textColor', 'wrap', 'blue').value)
+      .toBe('[hello ]{color=red}[world]{color=blue}');
+    expect(applyAstInlineFormatToBlock(blk('[hello world]{color=red}'), 3, 5, 'textColor', 'wrap', 'blue').value)
+      .toBe('[he]{color=red}[ll]{color=blue}[o world]{color=red}');
+    expect(computeInlineFormatTransaction(parseMarkdownDocument('[hello world]{color=red}'), { index: 0, offset: 7 }, { index: 0, offset: 12 }, true, 'textColor', 'red')?.nextValue)
+      .toBe('[hello ]{color=red}world');
+    expect(computeInlineFormatTransaction(parseMarkdownDocument('[hello world]{color=red}'), { index: 0, offset: 3 }, { index: 0, offset: 5 }, true, 'textColor', null)?.nextValue)
+      .toBe('[he]{color=red}ll[o world]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('[a [b]{color=blue} c]{color=red}'), 4, 5, 'textColor', 'wrap', 'green').value)
+      .toBe('[a ]{color=red}[b]{color=green}[ c]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('[a [bb]{color=blue} c]{color=red}'), 5, 6, 'textColor', 'wrap', 'green').value)
+      .toBe('[a [b]{color=blue}[b]{color=green} c]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('[**hello world**]{color=red}'), 9, 14, 'textColor', 'wrap', 'blue').value)
+      .toBe('**hello [world]{color=blue}**');
+
+    // Sub-slice highlight split moves spaces outside marks & avoids unparseable `====`
+    expect(applyAstInlineFormatToBlock(blk('=={orange}hello world=='), 16, 21, 'highlight', 'wrap', 'pink').value)
+      .toBe('=={orange}hello== =={pink}world==');
+    expect(applyAstInlineFormatToBlock(blk('=={orange}hello world=='), 10, 15, 'highlight', 'wrap', 'pink').value)
+      .toBe('=={pink}hello== =={orange}world==');
+    expect(computeInlineFormatTransaction(parseMarkdownDocument('=={orange}hello world=='), { index: 0, offset: 16 }, { index: 0, offset: 21 }, true, 'highlight', null)?.nextValue)
+      .toBe('=={orange}hello== world');
+    expect(computeInlineFormatTransaction(parseMarkdownDocument('=={orange}前中后=='), { index: 0, offset: 11 }, { index: 0, offset: 12 }, true, 'highlight', null)?.nextValue)
+      .toBe('=={orange}前==中=={orange}后==');
+    expect(applyAstInlineFormatToBlock(blk('=={orange}前[重点]{color=blue}后=='), 12, 14, 'highlight', 'wrap', 'pink').value)
+      .toBe('=={orange}前==[=={pink}重点==]{color=blue}=={orange}后==');
+    expect(applyAstInlineFormatToBlock(blk('=={orange}前[重点]{color=blue}后=='), 12, 14, 'highlight', 'unwrap').value)
+      .toBe('=={orange}前==[重点]{color=blue}=={orange}后==');
+    expect(applyAstInlineFormatToBlock(blk('=={orange}前中后=='), 11, 12, 'highlight', 'wrap', 'pink').value)
+      .toBe('前=={pink}中==后');
+
+    // Soft-break line-by-line wrapping & unbalanced `]` escaping (balanced links/wikilinks untouched)
+    expect(applyAstInlineFormatToBlock(blk('a\nb'), 0, 3, 'textColor', 'wrap', 'red').value)
+      .toBe('[a]{color=red}\n[b]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('a\nb'), 0, 3, 'highlight', 'wrap', 'orange').value)
+      .toBe('=={orange}a==\n=={orange}b==');
+    expect(applyAstInlineFormatToBlock(blk('a]b'), 0, 3, 'textColor', 'wrap', 'red').value)
+      .toBe('[a\\]b]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('[link](https://a.com)'), 0, 21, 'textColor', 'wrap', 'red').value)
+      .toBe('[[link](https://a.com)]{color=red}');
+    expect(applyAstInlineFormatToBlock(blk('[[wiki]]'), 0, 8, 'textColor', 'wrap', 'red').value)
+      .toBe('[[[wiki]]]{color=red}');
+
+    // Mixed/partial selection detection flags
+    const mixedFg = inspectSelectionFormats(parseMarkdownDocument('[a]{color=red}[b]{color=blue}').blocks, { index: 0, offset: 0 }, { index: 0, offset: 29 });
+    expect(mixedFg.formats.textColor).toBe(true);
+    expect(mixedFg.textColor).toBeNull();
+    expect(mixedFg.hasAnyTextColor).toBe(true);
+    const partialBg = inspectSelectionFormats(parseMarkdownDocument('=={orange}a== b').blocks, { index: 0, offset: 0 }, { index: 0, offset: 15 });
+    expect(partialBg.formats.highlight).toBe(false);
+    expect(partialBg.highlightColor).toBeNull();
+    expect(partialBg.hasAnyHighlight).toBe(true);
+
+    // Source mode explicit color/clear never double-wraps or leaves orphan `{color}`
+    expect(applyColorCommandToSourceState({ value: '=={orange}hi==', selectionStart: 0, selectionEnd: 14 }, 'highlight', null).value).toBe('hi');
+    expect(applyColorCommandToSourceState({ value: '[hi]{color=red}', selectionStart: 0, selectionEnd: 15 }, 'textColor', null).value).toBe('hi');
+    expect(applyColorCommandToSourceState({ value: '[hi]{color=red}', selectionStart: 0, selectionEnd: 15 }, 'textColor', 'blue').value).toBe('[hi]{color=blue}');
+    expect(applyColorCommandToSourceState({ value: '=={orange}hi==', selectionStart: 0, selectionEnd: 14 }, 'highlight', 'pink').value).toBe('=={pink}hi==');
+    expect(applyColorCommandToSourceState({ value: '[hi]{color=red}', selectionStart: 2, selectionEnd: 2 }, 'textColor', 'orange')).toEqual({
+      value: '[hi]{color=orange}', selectionStart: 2, selectionEnd: 2,
+    });
+    expect(applyColorCommandToSourceState({ value: '=={orange}hi==', selectionStart: 11, selectionEnd: 11 }, 'highlight', null)).toEqual({
+      value: 'hi', selectionStart: 1, selectionEnd: 1,
+    });
+    expect(applyColorCommandToSourceState({ value: '上\n\n\n[hi]{color=red}', selectionStart: 2, selectionEnd: 2 }, 'textColor', null).value)
+      .toBe('上\n\n\n[hi]{color=red}');
+
+    // Live-mode collapsed host format commands rewrite/clear covering spans cleanly
+    const clearFg = computeHostFormatTransaction('[hello]{color=red}', { start: { index: 0, offset: 2 }, end: { index: 0, offset: 2 } }, 0, { start: 2, end: 2 }, 'textColor', null);
+    expect(clearFg?.kind === 'apply' && clearFg.nextValue).toBe('hello');
+    const switchFg = computeHostFormatTransaction('[hello]{color=red}', { start: { index: 0, offset: 2 }, end: { index: 0, offset: 2 } }, 0, { start: 2, end: 2 }, 'textColor', 'orange');
+    expect(switchFg?.kind === 'apply' && switchFg.nextValue).toBe('[hello]{color=orange}');
+    const clearBg = computeHostFormatTransaction('=={orange}hello==', { start: { index: 0, offset: 12 }, end: { index: 0, offset: 12 } }, 0, { start: 12, end: 12 }, 'highlight', null);
+    expect(clearBg?.kind === 'apply' && clearBg.nextValue).toBe('hello');
+    const toggleBg = computeHostFormatTransaction('=={orange}hello==', { start: { index: 0, offset: 12 }, end: { index: 0, offset: 12 } }, 0, { start: 12, end: 12 }, 'highlight');
+    expect(toggleBg?.kind === 'apply' && toggleBg.nextValue).toBe('hello');
+    expect(computeHostFormatTransaction('hello', { start: { index: 0, offset: 2 }, end: { index: 0, offset: 2 } }, 0, { start: 2, end: 2 }, 'highlight', null)).toBeNull();
   });
 });

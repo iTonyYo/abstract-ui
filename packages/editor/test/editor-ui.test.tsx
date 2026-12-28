@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createRef } from 'react';
 import { render, fireEvent, act, cleanup } from '@testing-library/react';
 import { buildPersonalDataTrie, EDITOR_SYS_TRIE_PATHS } from '@qipao/taxonomy';
 import {
   clampScrollAssistSpeed,
+  EditorFormatBar,
   extractMarkdownImages,
   ImageBlock,
   ImageGalleryCarousel,
@@ -10,6 +12,7 @@ import {
   ScrollAssist,
   ScrollRail,
   TagTreeRail,
+  type MarkdownEditorHandle,
 } from '../src/index.ts';
 
 afterEach(() => {
@@ -2867,7 +2870,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
       const palette = container.querySelector('[data-md-sel-highlight-palette]')!;
       expect(palette).not.toBeNull();
-      expect(palette.querySelectorAll('[data-md-sel-highlight-color]').length).toBe(5);
+      expect(palette.querySelectorAll('[data-md-sel-highlight-color]').length).toBe(9);
+      expect(palette.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
 
       fireEvent.click(palette.querySelector('[data-md-sel-highlight-color="purple"]')!);
       sync();
@@ -5564,5 +5568,253 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
     expect(container.querySelector('[data-md-virtual-empty]')!.getAttribute('data-blank-slot')).toBe('0');
     window.getSelection()?.removeAllRanges();
+  });
+
+  test('supports 10-item text color & highlight background palettes across SelectionFloatingToolbar, MarkHoverPalette, EditorFormatBar, TableBlockEditor, light/dark CSS, copy/paste, and Undo/Redo', async () => {
+    const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
+    const expectedColors = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+    for (const c of expectedColors) {
+      expect(css).toContain(`.qe-root [data-text-color='${c}']`);
+      expect(css).toContain(`.qe-root[data-color-scheme='light'] [data-text-color='${c}']`);
+      expect(css).toContain(`.qe-root mark[data-highlight-color='${c}']`);
+      expect(css).toContain(`.qe-root[data-color-scheme='light'] mark[data-highlight-color='${c}']`);
+    }
+
+    let latest = '色彩测试 段落';
+    const editorRef = createRef<MarkdownEditorHandle>();
+    const { container, rerender } = render(
+      <div data-color-scheme="dark">
+        <EditorFormatBar
+          open
+          editorMode="live"
+          canEdit
+          colorScheme="dark"
+          onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+          onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+        />
+        <MarkdownEditor
+          editorRef={editorRef}
+          value={latest}
+          colorScheme="dark"
+          onChange={(next) => { latest = next; }}
+        />
+      </div>,
+    );
+    const sync = (scheme: 'dark' | 'light' = 'dark') =>
+      rerender(
+        <div data-color-scheme={scheme}>
+          <EditorFormatBar
+            open
+            editorMode="live"
+            canEdit
+            colorScheme={scheme}
+            onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+            onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+          />
+          <MarkdownEditor
+            editorRef={editorRef}
+            value={latest}
+            colorScheme={scheme}
+            onChange={(next) => { latest = next; }}
+          />
+        </div>,
+      );
+    const flush = () =>
+      act(async () => {
+        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
+        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
+      });
+    const mkRect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) });
+    const rangeProto = Object.getPrototypeOf(document.createRange()) as Range;
+    const origGetClientRectsDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getClientRects');
+    const origGetBoundingClientRectDesc = Object.getOwnPropertyDescriptor(rangeProto, 'getBoundingClientRect');
+    rangeProto.getClientRects = () => [mkRect(80, 420, 160, 440)] as unknown as DOMRectList;
+    rangeProto.getBoundingClientRect = () => mkRect(80, 420, 160, 440);
+
+    try {
+      // 1. SelectionFloatingToolbar 10-item text color menu: apply, compose with highlight, clear, Undo/Redo
+      const selectFirstWord = () => {
+        const leaf = container.querySelector('[data-block-index="0"] span[data-rs]')!;
+        const textNode = leaf.firstChild!;
+        const r = document.createRange();
+        r.setStart(textNode, 0);
+        r.setEnd(textNode, 4);
+        const sel = window.getSelection()!;
+        sel.removeAllRanges();
+        sel.addRange(r);
+        document.dispatchEvent(new Event('selectionchange'));
+      };
+      selectFirstWord();
+      await flush();
+
+      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
+      const fgMenu = container.querySelector('[data-md-sel-text-color-palette]')!;
+      expect(fgMenu.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
+      expect(fgMenu.querySelector('[data-md-sel-text-color-clear]')?.getAttribute('aria-checked')).toBe('true');
+
+      fireEvent.click(fgMenu.querySelector('[data-md-sel-text-color="orange"]')!);
+      sync();
+      await flush();
+      expect(latest).toBe('[色彩测试]{color=orange} 段落');
+      expect(container.querySelector('[data-text-color="orange"]')?.textContent).toBe('色彩测试');
+
+      // Compose highlight background on the colored span
+      selectFirstWord();
+      await flush();
+      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
+      const bgMenu = container.querySelector('[data-md-sel-highlight-palette]')!;
+      expect(bgMenu.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
+      fireEvent.click(bgMenu.querySelector('[data-md-sel-highlight-color="pink"]')!);
+      sync();
+      await flush();
+      expect(latest).toBe('[=={pink}色彩测试==]{color=orange} 段落');
+      expect(container.querySelector('[data-text-color="orange"] mark[data-highlight-color="pink"]')?.textContent).toBe('色彩测试');
+
+      // Undo & Redo
+      act(() => { expect(editorRef.current?.undo()).toBe(true); });
+      sync();
+      expect(latest).toBe('[色彩测试]{color=orange} 段落');
+      act(() => { expect(editorRef.current?.redo()).toBe(true); });
+      sync();
+      expect(latest).toBe('[=={pink}色彩测试==]{color=orange} 段落');
+
+      // Clear text color via Default text item while keeping pink background
+      selectFirstWord();
+      await flush();
+      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
+      fireEvent.click(container.querySelector('[data-md-sel-text-color-clear]')!);
+      sync();
+      expect(latest).toBe('=={pink}色彩测试== 段落');
+
+      // 2. MarkHoverPalette lists all 9 highlight colors + Default clear (10 items) and switches pink -> brown -> clear
+      window.getSelection()?.removeAllRanges();
+      const mark = container.querySelector<HTMLElement>('mark[data-mark-rs][data-mark-re]')!;
+      mark.getBoundingClientRect = () => mkRect(100, 120, 160, 142);
+      fireEvent.mouseOver(mark);
+      const hoverPalette = document.body.querySelector('[data-md-mark-palette]')!;
+      expect(hoverPalette.querySelectorAll('[data-md-mark-color]').length).toBe(9);
+      expect(hoverPalette.querySelector('[data-md-mark-clear]')).not.toBeNull();
+      fireEvent.click(hoverPalette.querySelector('[data-md-mark-color="brown"]')!);
+      sync();
+      expect(latest).toBe('=={brown}色彩测试== 段落');
+
+      // 3. EditorFormatBar inline dropdown exposes all 10 text colors and 10 highlight backgrounds in light scheme too
+      sync('light');
+      const bar = container.querySelector<HTMLElement>('[data-qe-format-bar]')!;
+      selectFirstWord();
+      await flush();
+      fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+      expect(bar.querySelectorAll('[data-fmt-text-color]').length).toBe(9);
+      expect(bar.querySelector('[data-fmt-text-color-clear]')).not.toBeNull();
+      expect(bar.querySelectorAll('[data-fmt-highlight-color]').length).toBe(9);
+      expect(bar.querySelector('[data-fmt-highlight-clear]')).not.toBeNull();
+      fireEvent.click(bar.querySelector('[data-fmt-text-color="gray"]')!);
+      sync('light');
+      expect(latest).toBe('=={brown}[色彩测试]{color=gray}== 段落');
+      expect(container.querySelector('mark[data-highlight-color="brown"] [data-text-color="gray"]')?.textContent).toBe('色彩测试');
+
+      // 4. TableBlockEditor renders inline text color and new highlight colors cleanly
+      latest = '| 列A | 列B |\n| --- | --- |\n| [灰]{color=gray} | =={orange}橙== |';
+      sync('light');
+      expect(container.querySelector('table [data-text-color="gray"]')?.textContent).toBe('灰');
+      expect(container.querySelector('table mark[data-highlight-color="orange"]')?.textContent).toBe('橙');
+
+      // 5. Light-mode palette/tile CSS selectors & Escape / mixed-color / source-mode UI regressions
+      expect(css).toContain("[data-theme='light'] .qe-mark-hover-palette");
+      expect(css).toContain('[data-color-scheme="light"] .qe-fmt-color-tile');
+      expect(css).toContain('[data-theme="light"] .qe-sel-hl-dot');
+
+      latest = '[红]{color=red}[蓝]{color=blue}';
+      sync('dark');
+      const mixedRow = container.querySelector('[data-block-index="0"]')!;
+      const mixedRange = document.createRange();
+      mixedRange.selectNodeContents(mixedRow);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(mixedRange);
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
+      const mixedMenu = container.querySelector<HTMLElement>('[data-md-sel-text-color-palette]')!;
+      expect(mixedMenu.querySelector('[data-md-sel-text-color-clear]')?.getAttribute('aria-checked')).toBe('false');
+      expect(mixedMenu.style.maxHeight).toMatch(/^\d+px$/);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(container.querySelector('[data-md-sel-text-color-palette]')).toBeNull();
+      // Clicking another toolbar button also dismisses the open color menu
+      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
+      expect(container.querySelector('[data-md-sel-highlight-palette]')).not.toBeNull();
+      fireEvent.click(container.querySelector('[data-md-sel-action="copy"]')!);
+      expect(container.querySelector('[data-md-sel-highlight-palette]')).toBeNull();
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
+      else Reflect.deleteProperty(rangeProto, 'getClientRects');
+      if (origGetBoundingClientRectDesc) Object.defineProperty(rangeProto, 'getBoundingClientRect', origGetBoundingClientRectDesc);
+      else Reflect.deleteProperty(rangeProto, 'getBoundingClientRect');
+    }
+  });
+
+  test('EditorFormatBar switches and clears textColor and highlight cleanly in source mode', () => {
+    let latest = '=={orange}测试==';
+    const editorRef = createRef<MarkdownEditorHandle>();
+    const { container, rerender } = render(
+      <div data-color-scheme="dark">
+        <EditorFormatBar
+          open
+          editorMode="source"
+          canEdit
+          colorScheme="dark"
+          onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+          onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+        />
+        <MarkdownEditor editorRef={editorRef} value={latest} mode="source" onChange={(next) => { latest = next; }} />
+      </div>,
+    );
+    const sync = () =>
+      rerender(
+        <div data-color-scheme="dark">
+          <EditorFormatBar
+            open
+            editorMode="source"
+            canEdit
+            colorScheme="dark"
+            onApplyFormat={(cmd, color) => editorRef.current?.applyFormat(cmd, color)}
+            onInsertSnippet={(s, k) => editorRef.current?.insertSnippet(s, k)}
+          />
+          <MarkdownEditor editorRef={editorRef} value={latest} mode="source" onChange={(next) => { latest = next; }} />
+        </div>,
+      );
+    const ta = () => container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const bar = container.querySelector<HTMLElement>('[data-qe-format-bar]')!;
+
+    ta().setSelectionRange(0, latest.length);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-highlight-color="pink"]')!);
+    sync();
+    expect(latest).toBe('=={pink}测试==');
+
+    ta().setSelectionRange(0, latest.length);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-highlight-clear]')!);
+    sync();
+    expect(latest).toBe('测试');
+
+    ta().setSelectionRange(0, latest.length);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-text-color="blue"]')!);
+    sync();
+    expect(latest).toBe('[测试]{color=blue}');
+
+    ta().setSelectionRange(0, latest.length);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-text-color="purple"]')!);
+    sync();
+    expect(latest).toBe('[测试]{color=purple}');
+
+    ta().setSelectionRange(0, latest.length);
+    fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
+    fireEvent.click(bar.querySelector('[data-fmt-text-color-clear]')!);
+    sync();
+    expect(latest).toBe('测试');
   });
 });

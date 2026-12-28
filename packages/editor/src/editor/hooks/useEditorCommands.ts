@@ -23,7 +23,7 @@ import {
 } from '../model/format-commands.ts';
 import { computeInlineFormatTransaction, isWidgetBlock } from '../model/inline-ast-commands.ts';
 import {
-  applyHighlightColorWrap,
+  applyColorCommandToSourceState,
   computeDeleteSelectionTransaction,
   computeInsertSnippetTransaction,
 } from '../model/selection-transactions.ts';
@@ -198,8 +198,12 @@ export function useEditorCommands({
         const ta = sourceTextareaRef.current;
         if (!ta) return;
         const next =
-          cmd === 'highlight' && highlightColor
-            ? applyHighlightColorWrap({ value: ta.value, selectionStart: ta.selectionStart, selectionEnd: ta.selectionEnd }, highlightColor)
+          cmd === 'textColor' || (cmd === 'highlight' && highlightColor !== undefined)
+            ? applyColorCommandToSourceState(
+                { value: ta.value, selectionStart: ta.selectionStart, selectionEnd: ta.selectionEnd },
+                cmd,
+                highlightColor ?? null,
+              )
             : applyFormatCommandToState({ value: ta.value, selectionStart: ta.selectionStart, selectionEnd: ta.selectionEnd }, cmd, ta.value);
         emitLocalChange(next.value, 'boundary', { activeIndex: null, selStart: next.selectionStart, selEnd: next.selectionEnd, virtualEmptyIndex: null });
         window.requestAnimationFrame(() => {
@@ -227,7 +231,7 @@ export function useEditorCommands({
             : { start: p2, end: p1 }
           : null;
       const isInlineCmd =
-        cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strike' || cmd === 'highlight';
+        cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strike' || cmd === 'highlight' || cmd === 'textColor';
       if (isInlineCmd && domSel && !domSel.isCollapsed && orderedSel) {
         applyInlineFormatToSelection(cmd, highlightColor);
         return;

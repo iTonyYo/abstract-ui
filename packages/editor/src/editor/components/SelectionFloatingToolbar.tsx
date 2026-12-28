@@ -10,10 +10,13 @@ import type { AnnotationAnchorRect, AnnotationDraft } from '../../types.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import {
   BEAR_HIGHLIGHT_SWATCHES,
+  BEAR_TEXT_COLOR_SWATCHES,
   type BearHighlightColor,
+  type BearTextColor,
   type InlineFormatCommand,
 } from '../model/format-commands.ts';
 import { inspectSelectionFormats } from '../model/inline-ast-commands.ts';
+import { ColorMenuPalette } from './ColorMenuPalette.tsx';
 import { isPointInsideDomSelection, resolveBlockSelectionPoint } from '../dom/dom-coordinates.ts';
 import { buildSelectionAnnotationDraft } from '../dom/annotation-locator.ts';
 import {
@@ -30,6 +33,9 @@ interface SelectionFabState {
   draft: AnnotationDraft | null;
   activeFormats: Record<InlineFormatCommand, boolean>;
   activeHighlightColor: BearHighlightColor | null;
+  activeTextColor: BearTextColor | null;
+  hasAnyHighlight: boolean;
+  hasAnyTextColor: boolean;
 }
 
 export interface SelectionFloatingToolbarProps {
@@ -95,7 +101,7 @@ export function SelectionFloatingToolbar({
 }: SelectionFloatingToolbarProps) {
   const { doc, blockOffsets, mode, readOnly, getLatestValue } = session;
   const [selectionFab, setSelectionFab] = useState<SelectionFabState | null>(null);
-  const [highlightPaletteOpen, setHighlightPaletteOpen] = useState(false);
+  const [openColorMenu, setOpenColorMenu] = useState<'text' | 'highlight' | null>(null);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const prevTextRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -110,6 +116,9 @@ export function SelectionFloatingToolbar({
     draft: AnnotationDraft | null;
     activeFormats: Record<InlineFormatCommand, boolean>;
     activeHighlightColor: BearHighlightColor | null;
+    activeTextColor: BearTextColor | null;
+    hasAnyHighlight: boolean;
+    hasAnyTextColor: boolean;
   } | null>(null);
   const latestRef = useRef({ doc, blockOffsets, readOnly, mode, getLatestValue, onRequestTagSelection });
   useLayoutEffect(() => {
@@ -122,10 +131,19 @@ export function SelectionFloatingToolbar({
     setPrevToolbarActive(toolbarActive);
     if (!toolbarActive) {
       setSelectionFab(null);
-      setHighlightPaletteOpen(false);
+      setOpenColorMenu(null);
       setSelectionCopied(false);
     }
   }
+
+  useEffect(() => {
+    if (!openColorMenu) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') { ev.stopPropagation(); setOpenColorMenu(null); }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [openColorMenu]);
 
   useEffect(() => {
     dismissRef.current = () => {
@@ -137,7 +155,7 @@ export function SelectionFloatingToolbar({
         copyTimerRef.current = null;
       }
       setSelectionFab(null);
-      setHighlightPaletteOpen(false);
+      setOpenColorMenu(null);
       setSelectionCopied(false);
     };
     return () => {
@@ -148,6 +166,15 @@ export function SelectionFloatingToolbar({
       }
     };
   }, [dismissRef]);
+
+  useEffect(() => {
+    if (!openColorMenu) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') { ev.stopPropagation(); setOpenColorMenu(null); }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [openColorMenu]);
 
   useEffect(() => {
     if (!toolbarActive) {
@@ -193,7 +220,7 @@ export function SelectionFloatingToolbar({
         const cur = latestRef.current;
         const below = anchorRect.top < 64;
         const top = below ? lastRect.bottom + 10 : anchorRect.top - 10;
-        const halfW = cur.readOnly ? 24 : 138;
+        const halfW = cur.readOnly ? 24 : 152;
         const left = Math.max(halfW, Math.min(window.innerWidth - halfW, anchorRect.left + anchorRect.width / 2));
         const cached = rangeMetaCacheRef.current;
         const sameRange =
@@ -215,7 +242,10 @@ export function SelectionFloatingToolbar({
               : null;
           const selInfo = orderedPts
             ? inspectSelectionFormats(cur.doc.blocks, orderedPts[0], orderedPts[1])
-            : { formats: { bold: false, italic: false, underline: false, strike: false, highlight: false }, highlightColor: null };
+            : {
+                formats: { bold: false, italic: false, underline: false, strike: false, highlight: false, textColor: false },
+                highlightColor: null, textColor: null, hasAnyHighlight: false, hasAnyTextColor: false,
+              };
           const built =
             !cur.readOnly && cur.onRequestTagSelection
               ? buildSelectionAnnotationDraft(root, cur.getLatestValue(), cur.doc.blocks, cur.blockOffsets, cur.readOnly, cur.mode, true)
@@ -231,12 +261,15 @@ export function SelectionFloatingToolbar({
             draft: built?.draft ?? null,
             activeFormats: selInfo.formats,
             activeHighlightColor: selInfo.highlightColor,
+            activeTextColor: selInfo.textColor,
+            hasAnyHighlight: selInfo.hasAnyHighlight,
+            hasAnyTextColor: selInfo.hasAnyTextColor,
           };
           rangeMetaCacheRef.current = meta;
           if (prevTextRef.current !== selectedText) {
             prevTextRef.current = selectedText;
             setSelectionCopied(false);
-            setHighlightPaletteOpen(false);
+            setOpenColorMenu(null);
           }
         }
         hasFabRef.current = true;
@@ -253,6 +286,9 @@ export function SelectionFloatingToolbar({
                 draft: meta!.draft,
                 activeFormats: meta!.activeFormats,
                 activeHighlightColor: meta!.activeHighlightColor,
+                activeTextColor: meta!.activeTextColor,
+                hasAnyHighlight: meta!.hasAnyHighlight,
+                hasAnyTextColor: meta!.hasAnyTextColor,
               },
         );
       });
@@ -292,6 +328,11 @@ export function SelectionFloatingToolbar({
 
   if (!enabled || mode !== 'live' || !selectionFab) return null;
 
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const spaceAbove = selectionFab.below ? selectionFab.top - 24 : selectionFab.top - 60;
+  const spaceBelow = selectionFab.below ? vh - selectionFab.top - 60 : vh - selectionFab.top - 24;
+  const colorMenuBelow = selectionFab.below || (spaceAbove < 350 && spaceBelow > spaceAbove);
+  const colorMenuStyle = { maxHeight: `${Math.max(120, Math.min(360, Math.floor((colorMenuBelow ? spaceBelow : spaceAbove) - 8)))}px` };
   return (
     <div
       role="toolbar"
@@ -316,6 +357,7 @@ export function SelectionFloatingToolbar({
                 title={item.title}
                 onClick={(ev) => {
                   ev.stopPropagation();
+                  setOpenColorMenu(null);
                   onApplyInlineFormat(item.cmd);
                 }}
               >
@@ -335,85 +377,60 @@ export function SelectionFloatingToolbar({
               </button>
             );
           })}
-          <div className="qe-sel-hl-wrap">
-            <button
-              type="button"
-              className={`qe-sel-btn${selectionFab.activeFormats.highlight ? ' is-active' : ''}`}
-              data-md-sel-action="highlight"
-              aria-label="马克笔高亮（选择颜色）"
-              aria-haspopup="menu"
-              aria-expanded={highlightPaletteOpen}
-              aria-pressed={selectionFab.activeFormats.highlight}
-              title="马克笔高亮 (⇧⌘M，点击选 5 色)"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                setHighlightPaletteOpen((open) => !open);
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m9.5 2.5 4 4-6.5 6.5-3 .5.5-3L9.5 2.5Z" />
-                <path
-                  d="M3 13.5h10"
-                  stroke={
-                    selectionFab.activeHighlightColor
-                      ? (BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === selectionFab.activeHighlightColor)?.dot ?? 'currentColor')
-                      : 'currentColor'
-                  }
-                  strokeWidth={selectionFab.activeHighlightColor ? 2.2 : 1.6}
-                />
-              </svg>
-            </button>
-            {highlightPaletteOpen && (
-              <div
-                className={`qe-sel-hl-palette${selectionFab.below ? ' is-below' : ''}`}
-                role="menu"
-                aria-label="选择马克笔颜色"
-                data-md-sel-highlight-palette=""
-                onMouseDown={(ev) => ev.preventDefault()}
-              >
-                {BEAR_HIGHLIGHT_SWATCHES.map((swatch) => {
-                  const active = selectionFab.activeHighlightColor === swatch.color;
-                  return (
-                    <button
-                      key={swatch.color}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      aria-label={swatch.label}
-                      title={active ? `取消${swatch.label}` : swatch.label}
-                      data-md-sel-highlight-color={swatch.color}
-                      className={`qe-sel-hl-dot${active ? ' is-active' : ''}`}
-                      style={{ ['--qe-hl-dot' as string]: swatch.dot }}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setHighlightPaletteOpen(false);
-                        onApplyInlineFormat('highlight', swatch.color);
-                      }}
-                    />
-                  );
-                })}
-                {selectionFab.activeFormats.highlight && (
+          {(() => {
+            const activeFg = selectionFab.activeTextColor
+              ? BEAR_TEXT_COLOR_SWATCHES.find((s) => s.color === selectionFab.activeTextColor)
+              : undefined;
+            const activeBg = selectionFab.activeHighlightColor
+              ? BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === selectionFab.activeHighlightColor)
+              : undefined;
+            return (
+              <>
+                <div className="qe-sel-hl-wrap">
                   <button
                     type="button"
-                    role="menuitem"
-                    aria-label="清除高亮"
-                    title="清除高亮"
-                    data-md-sel-highlight-clear=""
-                    className="qe-sel-hl-clear"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      setHighlightPaletteOpen(false);
-                      onApplyInlineFormat('highlight', null);
-                    }}
+                    className={`qe-sel-btn${selectionFab.activeFormats.textColor ? ' is-active' : ''}`}
+                    data-md-sel-action="textColor"
+                    aria-label="文字颜色（选择颜色）"
+                    aria-haspopup="menu"
+                    aria-expanded={openColorMenu === 'text'}
+                    aria-pressed={selectionFab.activeFormats.textColor}
+                    title="文字颜色"
+                    onClick={(ev) => { ev.stopPropagation(); setOpenColorMenu((c) => (c === 'text' ? null : 'text')); }}
                   >
-                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                      <path d="M4 4l8 8M12 4l-8 8" />
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="qe-sel-color-icon" style={activeFg ? ({ '--qe-btn-accent-dark': activeFg.swatchBg, '--qe-btn-accent-light': activeFg.swatchBgLight } as React.CSSProperties) : undefined}>
+                      <path d="M4.2 10.8 8 2.4l3.8 8.4M5.6 8.1h4.8" />
+                      <path d="M2.8 13.5h10.4" className="qe-sel-color-bar" strokeWidth="2.1" />
                     </svg>
                   </button>
-                )}
-              </div>
-            )}
-          </div>
+                  {openColorMenu === 'text' && (
+                    <ColorMenuPalette kind="text" activeColor={selectionFab.activeTextColor} isMixed={selectionFab.hasAnyTextColor && selectionFab.activeTextColor === null} below={colorMenuBelow} style={colorMenuStyle} onSelect={(c) => { setOpenColorMenu(null); onApplyInlineFormat('textColor', c); }} />
+                  )}
+                </div>
+                <div className="qe-sel-hl-wrap">
+                  <button
+                    type="button"
+                    className={`qe-sel-btn${selectionFab.activeFormats.highlight ? ' is-active' : ''}`}
+                    data-md-sel-action="highlight"
+                    aria-label="马克笔高亮（选择颜色）"
+                    aria-haspopup="menu"
+                    aria-expanded={openColorMenu === 'highlight'}
+                    aria-pressed={selectionFab.activeFormats.highlight}
+                    title="马克笔高亮 (⇧⌘M，点击选择颜色)"
+                    onClick={(ev) => { ev.stopPropagation(); setOpenColorMenu((c) => (c === 'highlight' ? null : 'highlight')); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m9.5 2.5 4 4-6.5 6.5-3 .5.5-3L9.5 2.5Z" />
+                      <path d="M3 13.5h10" stroke={activeBg?.dot ?? 'currentColor'} strokeWidth={activeBg ? 2.2 : 1.6} />
+                    </svg>
+                  </button>
+                  {openColorMenu === 'highlight' && (
+                    <ColorMenuPalette kind="highlight" activeColor={selectionFab.activeHighlightColor} isMixed={selectionFab.hasAnyHighlight && selectionFab.activeHighlightColor === null} below={colorMenuBelow} style={colorMenuStyle} onSelect={(c) => { setOpenColorMenu(null); onApplyInlineFormat('highlight', c); }} />
+                  )}
+                </div>
+              </>
+            );
+          })()}
           <span className="qe-sel-divider" aria-hidden="true" />
         </>
       )}
@@ -425,6 +442,7 @@ export function SelectionFloatingToolbar({
         title={selectionCopied ? '已复制' : '复制 (⌘C)'}
         onClick={(ev) => {
           ev.stopPropagation();
+          setOpenColorMenu(null);
           const text = extractSelectionMarkdownFromDom(editorRef.current, latestRef.current.doc) ?? selectionFab.text;
           if (!text) return;
           const markCopied = () => {
@@ -464,6 +482,7 @@ export function SelectionFloatingToolbar({
             const current = selectionFab;
             if (!current.draft) return;
             prevTextRef.current = null;
+            setOpenColorMenu(null);
             setSelectionFab(null);
             onRequestTagSelection(current.draft, current.rect);
           }}

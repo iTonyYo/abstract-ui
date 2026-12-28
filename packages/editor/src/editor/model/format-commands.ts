@@ -6,10 +6,14 @@
 import {
   applyLink,
   applyWikiLink,
+  getHighlightColorPrefix,
   insertFootnote,
   insertHorizontalRule,
+  isInlineColor,
   nextFootnoteLabel,
+  parseInlineLiveTokens,
   setHeadingLevel,
+  stripHighlightColorPrefix,
   toggleBold,
   toggleBulletList,
   toggleHeading,
@@ -24,8 +28,10 @@ import {
   toggleUnderline,
   wrapCodeBlock,
   wrapMathBlock,
+  type HighlightColor,
   type LiveInlineNode,
   type MarkdownEditState,
+  type TextColor,
 } from '@qipao/markdown';
 import { hasPrimaryCommandModifier, isMacPlatform, type ShortcutKeyEvent } from './platform.ts';
 
@@ -35,6 +41,7 @@ export type MarkdownFormatCommand =
   | 'underline'
   | 'strike'
   | 'highlight'
+  | 'textColor'
   | 'code'
   | 'inlineMath'
   | 'mathBlock'
@@ -51,21 +58,54 @@ export type MarkdownFormatCommand =
   | 'wikilink'
   | 'footnote';
 
-export type InlineFormatCommand = 'bold' | 'italic' | 'underline' | 'strike' | 'highlight';
-export type BearHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red';
+export type InlineFormatCommand =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'highlight'
+  | 'textColor';
+export type BearHighlightColor = HighlightColor;
+export type BearTextColor = TextColor;
 
-export const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<{
-  color: BearHighlightColor;
+export interface EditorColorSwatch<C extends HighlightColor = HighlightColor> {
+  color: C;
   emoji: string;
   label: string;
   dot: string;
-}> = [
-  { color: 'yellow', emoji: '', label: '黄色高亮', dot: '#facc15' },
-  { color: 'green', emoji: '🟢', label: '绿色高亮', dot: '#4ade80' },
-  { color: 'blue', emoji: '🔵', label: '蓝色高亮', dot: '#60a5fa' },
-  { color: 'purple', emoji: '🟣', label: '紫色高亮', dot: '#c084fc' },
-  { color: 'red', emoji: '🔴', label: '红色高亮', dot: '#f87171' },
+  /** Preview tint for dark UI menus. */
+  swatchBg: string;
+  /** Preview tint for light UI menus. */
+  swatchBgLight: string;
+}
+
+export const BEAR_HIGHLIGHT_SWATCHES: ReadonlyArray<EditorColorSwatch<BearHighlightColor>> = [
+  { color: 'gray', emoji: '', label: '灰色背景', dot: '#9ca3af', swatchBg: 'rgba(148, 163, 184, 0.28)', swatchBgLight: 'rgba(148, 163, 184, 0.30)' },
+  { color: 'brown', emoji: '', label: '棕色背景', dot: '#b07d56', swatchBg: 'rgba(176, 125, 86, 0.34)', swatchBgLight: 'rgba(176, 125, 86, 0.26)' },
+  { color: 'orange', emoji: '', label: '橙色背景', dot: '#fb923c', swatchBg: 'rgba(251, 146, 60, 0.32)', swatchBgLight: 'rgba(251, 146, 60, 0.34)' },
+  { color: 'yellow', emoji: '', label: '黄色背景', dot: '#facc15', swatchBg: 'rgba(250, 204, 21, 0.34)', swatchBgLight: 'rgba(253, 224, 71, 0.52)' },
+  { color: 'green', emoji: '🟢', label: '绿色背景', dot: '#4ade80', swatchBg: 'rgba(74, 222, 128, 0.30)', swatchBgLight: 'rgba(110, 214, 140, 0.44)' },
+  { color: 'blue', emoji: '🔵', label: '蓝色背景', dot: '#60a5fa', swatchBg: 'rgba(96, 165, 250, 0.30)', swatchBgLight: 'rgba(96, 165, 250, 0.34)' },
+  { color: 'purple', emoji: '🟣', label: '紫色背景', dot: '#c084fc', swatchBg: 'rgba(192, 132, 252, 0.36)', swatchBgLight: 'rgba(216, 180, 254, 0.58)' },
+  { color: 'pink', emoji: '', label: '粉色背景', dot: '#f472b6', swatchBg: 'rgba(244, 114, 182, 0.32)', swatchBgLight: 'rgba(244, 114, 182, 0.32)' },
+  { color: 'red', emoji: '🔴', label: '红色背景', dot: '#f87171', swatchBg: 'rgba(248, 113, 113, 0.30)', swatchBgLight: 'rgba(248, 113, 113, 0.34)' },
 ];
+
+export const BEAR_TEXT_COLOR_SWATCHES: ReadonlyArray<EditorColorSwatch<BearTextColor>> = [
+  { color: 'gray', emoji: '', label: '灰色文字', dot: '#a6a8b0', swatchBg: '#a6a8b0', swatchBgLight: '#65676d' },
+  { color: 'brown', emoji: '', label: '棕色文字', dot: '#d29b78', swatchBg: '#d29b78', swatchBgLight: '#855132' },
+  { color: 'orange', emoji: '', label: '橙色文字', dot: '#f59e42', swatchBg: '#f59e42', swatchBgLight: '#b55613' },
+  { color: 'yellow', emoji: '', label: '黄色文字', dot: '#ecc94b', swatchBg: '#ecc94b', swatchBgLight: '#956d0b' },
+  { color: 'green', emoji: '', label: '绿色文字', dot: '#5ec287', swatchBg: '#5ec287', swatchBgLight: '#2a6f4b' },
+  { color: 'blue', emoji: '', label: '蓝色文字', dot: '#6aa8f8', swatchBg: '#6aa8f8', swatchBgLight: '#2563a8' },
+  { color: 'purple', emoji: '', label: '紫色文字', dot: '#b990f6', swatchBg: '#b990f6', swatchBgLight: '#7243b5' },
+  { color: 'pink', emoji: '', label: '粉色文字', dot: '#ef7db2', swatchBg: '#ef7db2', swatchBgLight: '#ad3269' },
+  { color: 'red', emoji: '', label: '红色文字', dot: '#f27474', swatchBg: '#f27474', swatchBgLight: '#c23636' },
+];
+
+export function isBearHighlightColor(raw: string | null | undefined): raw is BearHighlightColor {
+  return isInlineColor(raw);
+}
 
 export const INLINE_NODE_TO_CMD: Partial<Record<LiveInlineNode['type'], InlineFormatCommand>> = {
   strong: 'bold',
@@ -73,6 +113,7 @@ export const INLINE_NODE_TO_CMD: Partial<Record<LiveInlineNode['type'], InlineFo
   u: 'underline',
   del: 'strike',
   mark: 'highlight',
+  color: 'textColor',
 };
 
 export const INLINE_CMD_MARKER: Record<InlineFormatCommand, string> = {
@@ -81,6 +122,7 @@ export const INLINE_CMD_MARKER: Record<InlineFormatCommand, string> = {
   underline: '~',
   strike: '~~',
   highlight: '==',
+  textColor: '[',
 };
 
 export function rewriteMarkSpanColor(
@@ -91,18 +133,125 @@ export function rewriteMarkSpanColor(
 ): string | null {
   const slice = blockRaw.slice(start, end);
   if (!slice.startsWith('==') || !slice.endsWith('==') || slice.length < 4) return null;
-  let inner = slice.slice(2, -2);
-  for (const sw of BEAR_HIGHLIGHT_SWATCHES) {
-    if (sw.emoji && inner.startsWith(sw.emoji)) {
-      inner = inner.slice(sw.emoji.length);
-      break;
-    }
-  }
+  const { text: inner } = stripHighlightColorPrefix(slice.slice(2, -2));
   const replacement =
     nextColor === null
       ? inner
-      : `==${BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === nextColor)?.emoji ?? ''}${inner}==`;
+      : `==${getHighlightColorPrefix(nextColor)}${inner}==`;
   return blockRaw.slice(0, start) + replacement + blockRaw.slice(end);
+}
+
+/** Escape only unbalanced `]` characters so `[text]{color=...}` stays valid without breaking links/wikilinks. */
+export function escapeUnbalancedCloseBrackets(text: string): string {
+  let depth = 0;
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === '\\' && i + 1 < text.length) {
+      out += text.slice(i, i + 2);
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      depth += 1;
+      out += ch;
+    } else if (ch === ']') {
+      if (depth > 0) {
+        depth -= 1;
+        out += ch;
+      } else {
+        out += '\\]';
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+export interface CoveringColorSpan {
+  start: number;
+  end: number;
+  openLen: number;
+  closeLen: number;
+  color: BearHighlightColor;
+}
+
+/** Locate the innermost `mark` or `color` span in `raw` covering absolute offset `absPos`. */
+export function findCoveringInlineColorSpan(
+  raw: string,
+  prefixLen: number,
+  absPos: number,
+  cmd: 'highlight' | 'textColor',
+): CoveringColorSpan | null {
+  const localPos = absPos - prefixLen;
+  if (localPos < 0 || localPos > raw.length - prefixLen) return null;
+  let found: CoveringColorSpan | null = null;
+  const walk = (nodes: ReadonlyArray<LiveInlineNode>) => {
+    for (const node of nodes) {
+      if (localPos < node.start || localPos > node.end) continue;
+      if (cmd === 'highlight' && node.type === 'mark') {
+        found = {
+          start: prefixLen + node.start,
+          end: prefixLen + node.end,
+          openLen: node.openLen,
+          closeLen: node.closeLen,
+          color: node.color ?? 'yellow',
+        };
+      } else if (cmd === 'textColor' && node.type === 'color') {
+        found = {
+          start: prefixLen + node.start,
+          end: prefixLen + node.end,
+          openLen: node.openLen,
+          closeLen: node.closeLen,
+          color: node.color,
+        };
+      }
+      if ('children' in node) walk(node.children);
+    }
+  };
+  walk(parseInlineLiveTokens(raw.slice(prefixLen)));
+  return found;
+}
+
+/** Rewrite or clear a covering `mark`/`color` span while preserving the caret's logical text offset. */
+export function rewriteColorSpanOrClear(
+  raw: string,
+  span: CoveringColorSpan,
+  cmd: 'highlight' | 'textColor',
+  nextColor: BearHighlightColor | null,
+  caretOffset: number,
+): MarkdownEditState {
+  const innerStart = span.start + span.openLen;
+  const innerEnd = span.end - span.closeLen;
+  const nextRaw =
+    cmd === 'highlight'
+      ? rewriteMarkSpanColor(raw, span.start, span.end, nextColor)
+      : nextColor === null
+        ? raw.slice(0, span.start) + raw.slice(innerStart, innerEnd) + raw.slice(span.end)
+        : raw.slice(0, innerEnd) + `]{color=${nextColor}}` + raw.slice(span.end);
+  if (nextRaw === null) return { value: raw, selectionStart: caretOffset, selectionEnd: caretOffset };
+
+  const newOpenLen =
+    nextColor === null
+      ? 0
+      : cmd === 'highlight'
+        ? 2 + getHighlightColorPrefix(nextColor).length
+        : 1;
+  let nextCaret = caretOffset;
+  if (caretOffset <= span.start) {
+    nextCaret = caretOffset;
+  } else if (caretOffset < innerStart) {
+    nextCaret = span.start + newOpenLen;
+  } else if (caretOffset <= innerEnd) {
+    nextCaret = span.start + newOpenLen + (caretOffset - innerStart);
+  } else if (caretOffset < span.end) {
+    nextCaret = span.start + newOpenLen + (innerEnd - innerStart);
+  } else {
+    nextCaret = caretOffset + (nextRaw.length - raw.length);
+  }
+  const clamped = Math.max(0, Math.min(nextRaw.length, nextCaret));
+  return { value: nextRaw, selectionStart: clamped, selectionEnd: clamped };
 }
 
 /** Structural prefix length to keep outside inline wrapping (`## `, `> `, `- `, `- [ ] `, `1. `). */
@@ -131,6 +280,8 @@ export function applyFormatCommandToState(
       return toggleStrikethrough(state);
     case 'highlight':
       return toggleHighlight(state);
+    case 'textColor':
+      return state;
     case 'code':
       return toggleInlineCode(state);
     case 'inlineMath':

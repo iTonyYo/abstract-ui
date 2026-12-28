@@ -132,6 +132,12 @@ function renderCellInlineNodes(
           </Tag>
         );
       }
+      case 'color':
+        return (
+          <span key={key} data-text-color={node.color}>
+            {renderCellInlineNodes(raw, node.children, opts, key)}
+          </span>
+        );
       case 'hashtag':
         return (
           <span

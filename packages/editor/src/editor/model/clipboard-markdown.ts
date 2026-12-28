@@ -59,7 +59,8 @@ function extractInlineNodesSlice(
       case 'em':
       case 'u':
       case 'del':
-      case 'mark': {
+      case 'mark':
+      case 'color': {
         const innerStart = node.start + node.openLen;
         const innerEnd = node.end - node.closeLen;
         const childStart = Math.max(selStart, innerStart);
@@ -140,7 +141,7 @@ export function balanceInlineMarkdownSlice(raw: string, selStart: number, selEnd
 function firstVisibleOffset(nodes: ReadonlyArray<LiveInlineNode>): number | null {
   for (const node of nodes) {
     if (node.type === 'comment') continue;
-    if (node.type === 'strong' || node.type === 'em' || node.type === 'u' || node.type === 'del' || node.type === 'mark') {
+    if (node.type === 'strong' || node.type === 'em' || node.type === 'u' || node.type === 'del' || node.type === 'mark' || node.type === 'color') {
       return firstVisibleOffset(node.children) ?? node.start + node.openLen;
     }
     if (node.type === 'link') {
@@ -293,7 +294,7 @@ function expandInlineCutBounds(
     const ns = baseOffset + node.start;
     const ne = baseOffset + node.end;
     if (ne <= ds || ns >= de) continue;
-    if (node.type === 'strong' || node.type === 'em' || node.type === 'u' || node.type === 'del' || node.type === 'mark') {
+    if (node.type === 'strong' || node.type === 'em' || node.type === 'u' || node.type === 'del' || node.type === 'mark' || node.type === 'color') {
       const innerStart = ns + node.openLen;
       const innerEnd = ne - node.closeLen;
       [ds, de] = expandInlineCutBounds(node.children, baseOffset, ds, de);

@@ -12,6 +12,9 @@ import {
 import { mapGlobalOffsetToBlock } from './doc-blocks.ts';
 import {
   applyFormatCommandToState,
+  findCoveringInlineColorSpan,
+  getBlockContentStart,
+  rewriteColorSpanOrClear,
   type BearHighlightColor,
   type MarkdownFormatCommand,
 } from './format-commands.ts';
@@ -21,7 +24,7 @@ import {
   type PureCommandResult,
   type RestoreSelSpec,
 } from './inline-ast-commands.ts';
-import { applyHighlightColorWrap } from './selection-transactions.ts';
+import { applyHighlightColorWrap, applyTextColorWrap } from './selection-transactions.ts';
 
 export type HostFormatTxResult =
   | { kind: 'seed'; state: MarkdownEditState }
@@ -149,10 +152,26 @@ export function computeHostFormatTransaction(
     const e = liveMatchesTarget
       ? Math.max(s, Math.min(orderedSel.end.offset, target.raw.length))
       : Math.max(s, Math.min(activeSel.end, target.raw.length));
-    const next =
-      cmd === 'highlight' && highlightColor
-        ? applyHighlightColorWrap({ value: target.raw, selectionStart: s, selectionEnd: e }, highlightColor)
-        : applyFormatCommandToState({ value: target.raw, selectionStart: s, selectionEnd: e }, cmd, fullMarkdown);
+    let next: MarkdownEditState;
+    if (cmd === 'textColor' || cmd === 'highlight') {
+      const span =
+        s === e
+          ? findCoveringInlineColorSpan(target.raw, getBlockContentStart(target), s, cmd)
+          : null;
+      if (span) {
+        next = rewriteColorSpanOrClear(target.raw, span, cmd, highlightColor ?? null, s);
+      } else if (highlightColor === null || (cmd === 'textColor' && highlightColor === undefined)) {
+        return null;
+      } else if (cmd === 'highlight' && highlightColor) {
+        next = applyHighlightColorWrap({ value: target.raw, selectionStart: s, selectionEnd: e }, highlightColor);
+      } else if (cmd === 'textColor' && highlightColor) {
+        next = applyTextColorWrap({ value: target.raw, selectionStart: s, selectionEnd: e }, highlightColor);
+      } else {
+        next = applyFormatCommandToState({ value: target.raw, selectionStart: s, selectionEnd: e }, cmd, fullMarkdown);
+      }
+    } else {
+      next = applyFormatCommandToState({ value: target.raw, selectionStart: s, selectionEnd: e }, cmd, fullMarkdown);
+    }
 
     const parsedNext = parseMarkdownDocument(next.value);
     let nextValue: string;
@@ -213,7 +232,9 @@ export function computeHostFormatTransaction(
   const seed =
     cmd === 'highlight' && highlightColor
       ? applyHighlightColorWrap({ value: '', selectionStart: 0, selectionEnd: 0 }, highlightColor)
-      : applyFormatCommandToState({ value: '', selectionStart: 0, selectionEnd: 0 }, cmd, fullMarkdown);
+      : cmd === 'textColor' && highlightColor
+        ? applyTextColorWrap({ value: '', selectionStart: 0, selectionEnd: 0 }, highlightColor)
+        : applyFormatCommandToState({ value: '', selectionStart: 0, selectionEnd: 0 }, cmd, fullMarkdown);
   if (!seed.value) return null;
   return { kind: 'seed', state: seed };
 }

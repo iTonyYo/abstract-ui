@@ -4,6 +4,7 @@
  */
 
 import {
+  getHighlightColorPrefix,
   parseInlineLiveTokens,
   replaceBlockRaw,
   serializeMarkdownDocument,
@@ -14,13 +15,17 @@ import {
 } from '@qipao/markdown';
 import type { DocUndoCursor } from './doc-blocks.ts';
 import {
-  BEAR_HIGHLIGHT_SWATCHES,
   getBlockContentStart,
   INLINE_CMD_MARKER,
   INLINE_NODE_TO_CMD,
   type BearHighlightColor,
+  type BearTextColor,
   type InlineFormatCommand,
 } from './format-commands.ts';
+import {
+  trySplitEnclosingColorSpan,
+  wrapColorTextPreservingLines,
+} from './inline-color-ops.ts';
 
 export interface BlockSelectionPoint {
   index: number;
@@ -51,6 +56,9 @@ export interface FormatSliceResult {
   hasText: boolean;
   formats: Record<InlineFormatCommand, boolean>;
   highlightColor: BearHighlightColor | null;
+  textColor: BearTextColor | null;
+  hasAnyHighlight?: boolean;
+  hasAnyTextColor?: boolean;
   coveringSpans: Partial<Record<InlineFormatCommand, { start: number; end: number }>>;
 }
 
@@ -106,31 +114,31 @@ export function isWidgetBlock(
   return false;
 }
 
+const INLINE_FORMAT_KEYS: ReadonlyArray<InlineFormatCommand> = ['bold', 'italic', 'underline', 'strike', 'highlight', 'textColor'];
+const emptyFormats = (): Record<InlineFormatCommand, boolean> => ({
+  bold: false, italic: false, underline: false, strike: false, highlight: false, textColor: false,
+});
+
 export function inspectBlockSliceFormats(
   block: { kind: string; raw: string },
   rawS: number,
   rawE: number,
 ): FormatSliceResult {
   const formats: Record<InlineFormatCommand, boolean> = {
-    bold: true,
-    italic: true,
-    underline: true,
-    strike: true,
-    highlight: true,
+    bold: true, italic: true, underline: true, strike: true, highlight: true, textColor: true,
   };
   let highlightColor: BearHighlightColor | null = null;
   let mixedHighlightColor = false;
+  let hasAnyHighlight = false;
+  let textColor: BearTextColor | null = null;
+  let mixedTextColor = false;
+  let hasAnyTextColor = false;
   const coveringSpans: Partial<Record<InlineFormatCommand, { start: number; end: number }>> = {};
   const prefixLen = getBlockContentStart(block);
   const localS = Math.max(0, rawS - prefixLen);
   const localE = Math.max(0, rawE - prefixLen);
   if (localE <= localS) {
-    return {
-      hasText: false,
-      formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
-      highlightColor: null,
-      coveringSpans,
-    };
+    return { hasText: false, formats: emptyFormats(), highlightColor: null, textColor: null, hasAnyHighlight: false, hasAnyTextColor: false, coveringSpans };
   }
   const nodes = parseInlineLiveTokens(block.raw.slice(prefixLen));
   let hasText = false;
@@ -148,10 +156,11 @@ export function inspectBlockSliceFormats(
     for (const node of list) {
       const cmd = INLINE_NODE_TO_CMD[node.type];
       if (cmd && 'children' in node && 'openLen' in node && 'closeLen' in node) {
-        const hlColor: BearHighlightColor | undefined = node.type === 'mark' ? (node.color ?? 'yellow') : undefined;
+        const nodeColor: BearHighlightColor | undefined =
+          node.type === 'mark' ? (node.color ?? 'yellow') : node.type === 'color' ? node.color : undefined;
         visit(node.children, {
           ...activeNodes,
-          [cmd]: { start: node.start, end: node.end, openLen: node.openLen, closeLen: node.closeLen, ...(hlColor ? { color: hlColor } : {}) },
+          [cmd]: { start: node.start, end: node.end, openLen: node.openLen, closeLen: node.closeLen, ...(nodeColor ? { color: nodeColor } : {}) },
         });
         continue;
       }
@@ -164,15 +173,21 @@ export function inspectBlockSliceFormats(
       const spanEnd = node.type === 'escape' ? node.charEnd : node.type === 'code' ? node.innerEnd : node.end;
       if (spanEnd <= localS || spanStart >= localE) continue;
       hasText = true;
-      for (const key of ['bold', 'italic', 'underline', 'strike', 'highlight'] as InlineFormatCommand[]) {
+      for (const key of INLINE_FORMAT_KEYS) {
         const cov = activeNodes[key];
         if (!cov) {
           formats[key] = false;
           continue;
         }
         if (key === 'highlight' && cov.color) {
+          hasAnyHighlight = true;
           if (highlightColor === null) highlightColor = cov.color;
           else if (highlightColor !== cov.color) mixedHighlightColor = true;
+        }
+        if (key === 'textColor' && cov.color) {
+          hasAnyTextColor = true;
+          if (textColor === null) textColor = cov.color;
+          else if (textColor !== cov.color) mixedTextColor = true;
         }
         const fullyCovered = localS <= cov.start + cov.openLen && localE >= cov.end - cov.closeLen;
         const absSpan = { start: prefixLen + cov.start, end: prefixLen + cov.end };
@@ -187,24 +202,39 @@ export function inspectBlockSliceFormats(
   visit(nodes, {});
   for (const key of mixedNode) delete coveringSpans[key];
   if (!hasText) {
-    return {
-      hasText: false,
-      formats: { bold: false, italic: false, underline: false, strike: false, highlight: false },
-      highlightColor: null,
-      coveringSpans: {},
-    };
+    return { hasText: false, formats: emptyFormats(), highlightColor: null, textColor: null, hasAnyHighlight: false, hasAnyTextColor: false, coveringSpans: {} };
   }
-  return { hasText, formats, highlightColor: formats.highlight && !mixedHighlightColor ? highlightColor : null, coveringSpans };
+  return {
+    hasText,
+    formats,
+    highlightColor: formats.highlight && !mixedHighlightColor ? highlightColor : null,
+    textColor: formats.textColor && !mixedTextColor ? textColor : null,
+    hasAnyHighlight,
+    hasAnyTextColor,
+    coveringSpans,
+  };
 }
 
 export function inspectSelectionFormats(
   blocks: ReadonlyArray<{ kind: string; raw: string }>,
   start: BlockSelectionPoint,
   end: BlockSelectionPoint,
-): { formats: Record<InlineFormatCommand, boolean>; highlightColor: BearHighlightColor | null } {
-  const formats: Record<InlineFormatCommand, boolean> = { bold: true, italic: true, underline: true, strike: true, highlight: true };
+): {
+  formats: Record<InlineFormatCommand, boolean>;
+  highlightColor: BearHighlightColor | null;
+  textColor: BearTextColor | null;
+  hasAnyHighlight: boolean;
+  hasAnyTextColor: boolean;
+} {
+  const formats: Record<InlineFormatCommand, boolean> = {
+    bold: true, italic: true, underline: true, strike: true, highlight: true, textColor: true,
+  };
   let color: BearHighlightColor | null = null;
   let mixedColor = false;
+  let hasAnyHighlight = false;
+  let fgColor: BearTextColor | null = null;
+  let mixedFgColor = false;
+  let hasAnyTextColor = false;
   let anyText = false;
   for (let idx = start.index; idx <= end.index; idx += 1) {
     const b = blocks[idx];
@@ -217,17 +247,28 @@ export function inspectSelectionFormats(
     );
     if (!info.hasText) continue;
     anyText = true;
-    for (const cmd of ['bold', 'italic', 'underline', 'strike', 'highlight'] as InlineFormatCommand[]) {
+    for (const cmd of INLINE_FORMAT_KEYS) {
       if (!info.formats[cmd]) formats[cmd] = false;
     }
+    if (info.hasAnyHighlight) hasAnyHighlight = true;
+    if (info.hasAnyTextColor) hasAnyTextColor = true;
     if (!info.formats.highlight || !info.highlightColor) mixedColor = true;
     else if (color === null) color = info.highlightColor;
     else if (color !== info.highlightColor) mixedColor = true;
+    if (!info.formats.textColor || !info.textColor) mixedFgColor = true;
+    else if (fgColor === null) fgColor = info.textColor;
+    else if (fgColor !== info.textColor) mixedFgColor = true;
   }
   if (!anyText) {
-    return { formats: { bold: false, italic: false, underline: false, strike: false, highlight: false }, highlightColor: null };
+    return { formats: emptyFormats(), highlightColor: null, textColor: null, hasAnyHighlight: false, hasAnyTextColor: false };
   }
-  return { formats, highlightColor: formats.highlight && !mixedColor ? color : null };
+  return {
+    formats,
+    highlightColor: formats.highlight && !mixedColor ? color : null,
+    textColor: formats.textColor && !mixedFgColor ? fgColor : null,
+    hasAnyHighlight,
+    hasAnyTextColor,
+  };
 }
 
 export function applyAstInlineFormatToBlock(
@@ -236,15 +277,26 @@ export function applyAstInlineFormatToBlock(
   rawE: number,
   cmd: InlineFormatCommand,
   intent: 'wrap' | 'unwrap',
-  highlightColor?: BearHighlightColor,
+  color?: BearHighlightColor,
 ): MarkdownEditState {
   const marker = INLINE_CMD_MARKER[cmd];
-  const replaceHighlightColor = cmd === 'highlight' && highlightColor !== undefined && intent === 'wrap';
+  const isColorCmd = cmd === 'highlight' || cmd === 'textColor';
+  const replaceColor = isColorCmd && color !== undefined && intent === 'wrap';
   const prefixLen = getBlockContentStart(block);
   const localS = Math.max(0, Math.min(block.raw.length - prefixLen, rawS - prefixLen));
   const localE = Math.max(localS, Math.min(block.raw.length - prefixLen, rawE - prefixLen));
   if (localE <= localS) return { value: block.raw, selectionStart: rawS, selectionEnd: rawE };
   const body = block.raw.slice(prefixLen);
+  if (isColorCmd && (intent === 'unwrap' || color !== undefined)) {
+    const split = trySplitEnclosingColorSpan(body, localS, localE, cmd, intent, color);
+    if (split) {
+      return {
+        value: block.raw.slice(0, prefixLen) + split.body,
+        selectionStart: prefixLen + split.selStart,
+        selectionEnd: prefixLen + split.selEnd,
+      };
+    }
+  }
   const removals: Array<[number, number]> = [];
   let openAlreadyActive = false;
   let closeAlreadyActive = false;
@@ -256,7 +308,7 @@ export function applyAstInlineFormatToBlock(
         if (nodeCmd === cmd) {
           const contentStart = node.start + node.openLen;
           const contentEnd = node.end - node.closeLen;
-          if (intent === 'unwrap' || replaceHighlightColor) {
+          if (intent === 'unwrap' || replaceColor) {
             if (node.end > localS && node.start < localE) removals.push([node.start, contentStart], [contentEnd, node.end]);
           } else if (node.end > localS && node.start < localE) {
             if (node.start < localS && localS < contentEnd) openAlreadyActive = true;
@@ -297,17 +349,36 @@ export function applyAstInlineFormatToBlock(
   cleanBody += body.slice(cursor);
   const mappedS = mapPos(localS);
   const mappedE = mapPos(localE);
-  if (intent === 'unwrap') {
+  if (intent === 'unwrap' || (cmd === 'textColor' && color === undefined)) {
     return { value: block.raw.slice(0, prefixLen) + cleanBody, selectionStart: prefixLen + mappedS, selectionEnd: prefixLen + mappedE };
+  }
+  const selectedSlice = cleanBody.slice(mappedS, mappedE);
+  if (
+    isColorCmd &&
+    !openAlreadyActive &&
+    !closeAlreadyActive &&
+    (selectedSlice.includes('\n') || (cmd === 'textColor' && selectedSlice.includes(']')))
+  ) {
+    const targetColor: BearHighlightColor = color ?? 'yellow';
+    const wrapped = wrapColorTextPreservingLines(selectedSlice, cmd, targetColor);
+    return {
+      value: block.raw.slice(0, prefixLen) + cleanBody.slice(0, mappedS) + wrapped.text + cleanBody.slice(mappedE),
+      selectionStart: prefixLen + mappedS + wrapped.innerStartRel,
+      selectionEnd: prefixLen + mappedS + wrapped.innerEndRel,
+    };
   }
   const openPrefix = openAlreadyActive
     ? ''
-    : cmd === 'highlight' && highlightColor !== undefined
-      ? `${marker}${BEAR_HIGHLIGHT_SWATCHES.find((s) => s.color === highlightColor)?.emoji ?? ''}`
+    : cmd === 'highlight' && color !== undefined
+      ? `${marker}${getHighlightColorPrefix(color)}`
       : marker;
-  const closeSuffix = closeAlreadyActive ? '' : marker;
+  const closeSuffix = closeAlreadyActive
+    ? ''
+    : cmd === 'textColor' && color !== undefined
+      ? `]{color=${color}}`
+      : marker;
   return {
-    value: block.raw.slice(0, prefixLen) + cleanBody.slice(0, mappedS) + openPrefix + cleanBody.slice(mappedS, mappedE) + closeSuffix + cleanBody.slice(mappedE),
+    value: block.raw.slice(0, prefixLen) + cleanBody.slice(0, mappedS) + openPrefix + selectedSlice + closeSuffix + cleanBody.slice(mappedE),
     selectionStart: prefixLen + mappedS + openPrefix.length,
     selectionEnd: prefixLen + mappedE + openPrefix.length,
   };
@@ -319,20 +390,30 @@ export function computeInlineFormatTransaction(
   end: BlockSelectionPoint,
   isSingleActive: boolean,
   cmd: InlineFormatCommand,
-  highlightColor?: BearHighlightColor | null,
+  color?: BearHighlightColor | null,
 ): PureCommandResult | null {
-  const isExplicitHighlight = cmd === 'highlight' && highlightColor !== undefined;
-  if (isSingleActive && doc.blocks[start.index]) {
-    const curBlock = doc.blocks[start.index]!;
+  const isExplicitColor = (cmd === 'highlight' || cmd === 'textColor') && color !== undefined;
+  const resolveIntent = (
+    info: { formats: Record<InlineFormatCommand, boolean>; highlightColor: BearHighlightColor | null; textColor: BearTextColor | null },
+  ): 'wrap' | 'unwrap' => {
+    if (cmd === 'textColor') {
+      if (color === undefined || color === null) return 'unwrap';
+      return info.formats.textColor && info.textColor === color ? 'unwrap' : 'wrap';
+    }
+    if (isExplicitColor) {
+      return color === null || (info.formats.highlight && info.highlightColor === color) ? 'unwrap' : 'wrap';
+    }
+    return info.formats[cmd] ? 'unwrap' : 'wrap';
+  };
+  const curBlock = doc.blocks[start.index];
+  if (isSingleActive && curBlock) {
     const prefixLen = getBlockContentStart(curBlock);
     const s = Math.max(prefixLen, start.offset);
     const e = Math.min(curBlock.raw.length, end.offset);
     if (e <= s) return null;
     const info = inspectBlockSliceFormats(curBlock, s, e);
-    const intent: 'wrap' | 'unwrap' = isExplicitHighlight
-      ? highlightColor === null || (info.formats.highlight && info.highlightColor === highlightColor) ? 'unwrap' : 'wrap'
-      : info.formats[cmd] ? 'unwrap' : 'wrap';
-    const next = applyAstInlineFormatToBlock(curBlock, s, e, cmd, intent, isExplicitHighlight && highlightColor !== null ? highlightColor : undefined);
+    const intent = resolveIntent(info);
+    const next = applyAstInlineFormatToBlock(curBlock, s, e, cmd, intent, isExplicitColor && color !== null ? color : undefined);
     return {
       nextValue: serializeMarkdownDocument(replaceBlockRaw(doc, start.index, next.value)),
       activeBlock: { index: start.index, raw: next.value },
@@ -344,9 +425,7 @@ export function computeInlineFormatTransaction(
   }
 
   const selInfo = inspectSelectionFormats(doc.blocks, start, end);
-  const shouldUnwrapAll = isExplicitHighlight
-    ? highlightColor === null || selInfo.highlightColor === highlightColor
-    : selInfo.formats[cmd];
+  const shouldUnwrapAll = resolveIntent(selInfo) === 'unwrap';
   let nextStartOff = start.offset;
   let nextEndOff = end.offset;
   let changedAny = false;
@@ -357,12 +436,12 @@ export function computeInlineFormatTransaction(
     const e = idx === end.index ? Math.min(block.raw.length, end.offset) : block.raw.length;
     if (e <= s) return block;
     const info = inspectBlockSliceFormats(block, s, e);
-    if (!shouldUnwrapAll && !isExplicitHighlight && info.hasText && info.formats[cmd]) {
+    if (!shouldUnwrapAll && !isExplicitColor && info.hasText && info.formats[cmd]) {
       if (idx === start.index) nextStartOff = s;
       if (idx === end.index) nextEndOff = e;
       return block;
     }
-    const next = applyAstInlineFormatToBlock(block, s, e, cmd, shouldUnwrapAll ? 'unwrap' : 'wrap', isExplicitHighlight && highlightColor !== null ? highlightColor : undefined);
+    const next = applyAstInlineFormatToBlock(block, s, e, cmd, shouldUnwrapAll ? 'unwrap' : 'wrap', isExplicitColor && color !== null ? color : undefined);
     if (next.value !== block.raw) changedAny = true;
     if (idx === start.index) nextStartOff = next.selectionStart;
     if (idx === end.index) nextEndOff = next.selectionEnd;

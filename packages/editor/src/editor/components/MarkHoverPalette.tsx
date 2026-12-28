@@ -11,6 +11,7 @@ import type { EditorSession } from '../model/session-store.ts';
 import { txCommitBlock } from '../model/block-transactions.ts';
 import {
   BEAR_HIGHLIGHT_SWATCHES,
+  isBearHighlightColor,
   rewriteMarkSpanColor,
   type BearHighlightColor,
 } from '../model/format-commands.ts';
@@ -60,17 +61,14 @@ export function MarkHoverPalette({ editorRef, session, colorScheme }: MarkHoverP
       const end = Number(markEl.getAttribute('data-mark-re'));
       if (!Number.isInteger(blockIndex) || !Number.isInteger(start) || !Number.isInteger(end)) return;
       const rawColor = markEl.getAttribute('data-highlight-color') ?? 'yellow';
-      const color: BearHighlightColor =
-        rawColor === 'green' || rawColor === 'red' || rawColor === 'blue' || rawColor === 'purple'
-          ? rawColor
-          : 'yellow';
+      const color: BearHighlightColor = isBearHighlightColor(rawColor) ? rawColor : 'yellow';
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       const rect = markEl.getBoundingClientRect();
       const top = Math.max(40, rect.top - 8);
-      const left = Math.max(100, Math.min(window.innerWidth - 100, rect.left + rect.width / 2));
+      const left = Math.max(132, Math.min(window.innerWidth - 132, rect.left + rect.width / 2));
       setHoveredMark((prev) =>
         prev &&
         prev.blockIndex === blockIndex &&
@@ -154,6 +152,22 @@ export function MarkHoverPalette({ editorRef, session, colorScheme }: MarkHoverP
       }}
       onMouseDown={(ev) => ev.preventDefault()}
     >
+      <button
+        type="button"
+        role="menuitem"
+        aria-label="默认背景（清除马克笔）"
+        title="默认背景（清除马克笔）"
+        data-md-mark-clear=""
+        className="qe-sel-hl-clear"
+        onClick={(ev) => {
+          ev.stopPropagation();
+          applyColor(null);
+        }}
+      >
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
       {BEAR_HIGHLIGHT_SWATCHES.map((sw) => {
         const active = hoveredMark.color === sw.color;
         return (
@@ -174,22 +188,6 @@ export function MarkHoverPalette({ editorRef, session, colorScheme }: MarkHoverP
           />
         );
       })}
-      <button
-        type="button"
-        role="menuitem"
-        aria-label="清除马克笔"
-        title="清除马克笔"
-        data-md-mark-clear=""
-        className="qe-sel-hl-clear"
-        onClick={(ev) => {
-          ev.stopPropagation();
-          applyColor(null);
-        }}
-      >
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8" />
-        </svg>
-      </button>
     </div>,
     document.body,
   );
