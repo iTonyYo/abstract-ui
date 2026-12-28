@@ -4932,7 +4932,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
   test('renders curved SVG marker strokes, switches/clears highlight color on hover, keeps blank lines on delete/EOF blur, and commits emoji after stuck composition', async () => {
     const css = await Bun.file(new URL('../src/editor.css', import.meta.url)).text();
     expect(css).toContain("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'");
-    expect(css).toMatch(/\.qe-blank-line,\s*\.qe-block-row\[data-md-virtual-empty\]\s*\{[^}]*padding-block:\s*var\(--qe-paragraph-spacing,\s*10px\);/);
+    expect(css).toMatch(/\.qe-blank-line,\s*\.qe-block-row\[data-md-virtual-empty\]\s*\{[^}]*padding-block:\s*0;/);
 
     // 1. Hovering a <mark> switches color via floating palette & clears highlight cleanly
     let latest = '第一段 ==🟣雪山== 风景';
