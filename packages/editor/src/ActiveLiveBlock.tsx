@@ -1211,8 +1211,9 @@ export function ActiveLiveBlock({
           return;
         }
         ev.preventDefault();
-        const text = ev.clipboardData.getData('text/plain');
-        if (!text) return;
+        const rawText = ev.clipboardData.getData('text/plain');
+        if (!rawText) return;
+        const text = rawText.replace(/\r\n?/g, '\n');
         const { start, end } = selRef.current;
         const curRaw = lastRawRef.current;
         const nextRaw = curRaw.slice(0, start) + text + curRaw.slice(end);
