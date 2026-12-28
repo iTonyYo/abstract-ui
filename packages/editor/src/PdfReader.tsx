@@ -102,6 +102,7 @@ function PdfPageItem({
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [inView, setInView] = useState(pageNumber <= 2);
   const [aspect, setAspect] = useState<number>(defaultAspect);
+  const [renderError, setRenderError] = useState<string | null>(null);
   const dragRef = useRef<{
     id: string;
     startX: number;
@@ -162,6 +163,7 @@ function PdfPageItem({
         canvas.height = Math.max(1, Math.floor(vp.height));
         canvas.style.width = `${Math.round(targetWidth)}px`;
         canvas.style.height = `${Math.round(targetWidth * nextAspect)}px`;
+        setRenderError(null);
         // PDF.js v6 contract: pass `canvas` without `canvasContext`.
         renderTask = page.render({ canvas, viewport: vp, background: '#ffffff' });
         await renderTask.promise;
@@ -186,7 +188,7 @@ function PdfPageItem({
         }
       } catch (err) {
         if (!cancelled && err instanceof Error && err.name !== 'RenderingCancelledException') {
-          // Swallow transient cancellation/destroyed errors cleanly during rapid zoom.
+          setRenderError(err.message || '页面渲染失败');
         }
       }
     })();
@@ -227,6 +229,11 @@ function PdfPageItem({
       onClick={handleSurfaceClick}
     >
       <canvas ref={canvasRef} className="qe-pdf-canvas" />
+      {renderError && (
+        <div className="qe-attachment-pdf-empty" role="alert" style={{ position: 'absolute', inset: 0 }}>
+          第 {pageNumber} 页渲染失败：{renderError}
+        </div>
+      )}
       <div
         ref={textLayerRef}
         className={`qe-pdf-text-layer${toolMode === 'text' ? ' is-disabled' : ''}`}
