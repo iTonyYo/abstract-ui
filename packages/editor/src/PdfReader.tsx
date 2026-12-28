@@ -439,10 +439,16 @@ export function PdfReader({
 
     void (async () => {
       try {
-        const pdfjs = await import('pdfjs-dist');
+        const [pdfjs, res] = await Promise.all([
+          import('pdfjs-dist'),
+          fetch(src),
+        ]);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const pdfBytes = new Uint8Array(await res.arrayBuffer());
+        if (cancelled) return;
         pdfjs.GlobalWorkerOptions.workerSrc = PDF_WORKER_SRC;
         const task = pdfjs.getDocument({
-          url: src,
+          data: pdfBytes,
           cMapUrl: PDF_CMAP_URL,
           cMapPacked: true,
           standardFontDataUrl: PDF_STANDARD_FONTS_URL,
