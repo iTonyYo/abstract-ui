@@ -3048,7 +3048,7 @@ ol.qe-list > li::marker {
   align-items: center;
   gap: 1px;
   height: 40px;
-  padding: 0 6px 0 4px;
+  padding: 0 4px 0 6px;
   max-width: calc(100vw - 16px);
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -3089,7 +3089,7 @@ ol.qe-list > li::marker {
   width: 18px;
   height: 26px;
   padding: 0;
-  margin-inline-end: 1px;
+  margin-inline-start: 1px;
   border: 0;
   border-radius: 999px;
   background: transparent;

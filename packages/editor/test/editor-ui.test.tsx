@@ -2430,6 +2430,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const bar = container.querySelector<HTMLElement>('[data-qe-format-bar]');
     expect(bar?.classList.contains('qe-root')).toBe(true);
     expect(bar?.querySelector('[data-fmt-drag-handle]')).toBeTruthy();
+    expect(bar?.lastElementChild?.hasAttribute('data-fmt-drag-handle')).toBe(true);
 
     fireEvent.click(bar!.querySelector<HTMLButtonElement>('button[aria-label="待办清单"]')!);
     expect(latest).toContain('- [ ] ');

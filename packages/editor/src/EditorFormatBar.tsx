@@ -306,26 +306,6 @@ export function EditorFormatBar({
         startDrag(ev);
       }}
     >
-      <button
-        type="button"
-        className="qe-fmt-grip"
-        data-fmt-drag-handle=""
-        aria-label="拖动格式工具栏"
-        title="拖动移动位置（双击重置居中）"
-        onMouseDown={keepFocus}
-        onPointerDown={startDrag}
-        onDoubleClick={resetPos}
-      >
-        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor" aria-hidden="true">
-          <circle cx="2" cy="2.5" r="1.05" />
-          <circle cx="6" cy="2.5" r="1.05" />
-          <circle cx="2" cy="7" r="1.05" />
-          <circle cx="6" cy="7" r="1.05" />
-          <circle cx="2" cy="11.5" r="1.05" />
-          <circle cx="6" cy="11.5" r="1.05" />
-        </svg>
-      </button>
-
       {canEdit && (
         <>
           {renderDropdown({
@@ -603,6 +583,26 @@ export function EditorFormatBar({
             </>
           ),
         })}
+
+      <button
+        type="button"
+        className="qe-fmt-grip"
+        data-fmt-drag-handle=""
+        aria-label="拖动格式工具栏"
+        title="拖动移动位置（双击重置居中）"
+        onMouseDown={keepFocus}
+        onPointerDown={startDrag}
+        onDoubleClick={resetPos}
+      >
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor" aria-hidden="true">
+          <circle cx="2" cy="2.5" r="1.05" />
+          <circle cx="6" cy="2.5" r="1.05" />
+          <circle cx="2" cy="7" r="1.05" />
+          <circle cx="6" cy="7" r="1.05" />
+          <circle cx="2" cy="11.5" r="1.05" />
+          <circle cx="6" cy="11.5" r="1.05" />
+        </svg>
+      </button>
     </div>
   );
 }
