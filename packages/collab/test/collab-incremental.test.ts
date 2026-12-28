@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import {
   decodeDeltaEnvelope,
+  minimalMarkdownEdit,
   remapActiveBlockIndex,
   remapSelectionAcrossTextChange,
+  spliceHintToMarkdownEdit,
   tsCollabEngine,
 } from '../src/index.ts';
 import { resetCollabEngineForTests, selectCollabEngine } from '../src/node.ts';
@@ -90,5 +92,47 @@ describe('@qipao/collab TS/WASM parity, incremental deltas & caret map', () => {
         1,
       ),
     ).toBe(2);
+  });
+
+  test('computes minimal code-point edits without splitting surrogate pairs and honors splice hints', () => {
+    expect(minimalMarkdownEdit('a😀b', 'a😁b')).toEqual({ index: 1, deleteCount: 1, text: '😁' });
+    expect(minimalMarkdownEdit('a𐐷', 'b𑐷')).toEqual({ index: 0, deleteCount: 2, text: 'b𑐷' });
+    expect(minimalMarkdownEdit('prefix 你好 suffix', 'prefix 你好世界 suffix')).toEqual({
+      index: 9,
+      deleteCount: 0,
+      text: '世界',
+    });
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 3, utf16DeleteCount: 1, insertText: 'Z' }),
+    ).toEqual({ index: 2, deleteCount: 1, text: 'Z' });
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 0, utf16DeleteCount: 0, insertText: '' }),
+    ).toBeNull();
+    // Mid-surrogate-pair boundaries must be rejected instead of fabricating lone surrogates.
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 2, utf16DeleteCount: 0, insertText: 'X' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 1, utf16DeleteCount: 1, insertText: '' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 2, utf16DeleteCount: 1, insertText: '' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('a😀b', { utf16Index: 1, utf16DeleteCount: 2, insertText: '😄' }),
+    ).toEqual({ index: 1, deleteCount: 1, text: '😄' });
+    // Non-finite, negative, and non-integer offsets must be rejected cleanly.
+    expect(
+      spliceHintToMarkdownEdit('hello', { utf16Index: Number.NaN, utf16DeleteCount: 1, insertText: 'x' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('hello', { utf16Index: 1.5, utf16DeleteCount: 0, insertText: 'x' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('hello', { utf16Index: -1, utf16DeleteCount: 1, insertText: 'x' }),
+    ).toBeNull();
+    expect(
+      spliceHintToMarkdownEdit('hello', { utf16Index: 0, utf16DeleteCount: Number.POSITIVE_INFINITY, insertText: '' }),
+    ).toBeNull();
   });
 });

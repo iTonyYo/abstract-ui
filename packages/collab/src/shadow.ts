@@ -17,27 +17,133 @@ export interface MarkdownSpliceEdit {
   text: string;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function countCodePoints(text: string, start: number, end: number): number {
+  let cp = 0;
+  let i = start;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (
+      isHighSurrogate(code) &&
+      i + 1 < end &&
+      isLowSurrogate(text.charCodeAt(i + 1))
+    ) {
+      i += 2;
+    } else {
+      i += 1;
+    }
+    cp += 1;
+  }
+  return cp;
+}
+
+export interface Utf16SpliceHint {
+  utf16Index: number;
+  utf16DeleteCount: number;
+  insertText: string;
+}
+
+/**
+ * Convert an exact UTF-16 splice directly into a code-point CRDT splice without scanning
+ * or allocating arrays for the entire document suffix.
+ */
+export function spliceHintToMarkdownEdit(
+  prev: string,
+  hint: Utf16SpliceHint,
+): MarkdownSpliceEdit | null {
+  if (
+    !Number.isInteger(hint.utf16Index) ||
+    !Number.isInteger(hint.utf16DeleteCount) ||
+    hint.utf16Index < 0 ||
+    hint.utf16DeleteCount < 0
+  ) {
+    return null;
+  }
+  const utf16Start = Math.min(hint.utf16Index, prev.length);
+  const utf16End = Math.min(utf16Start + hint.utf16DeleteCount, prev.length);
+  if (utf16Start === utf16End && hint.insertText.length === 0) return null;
+  // Reject splice boundaries that cut inside a UTF-16 surrogate pair in `prev`
+  // instead of splicing `insertText` between halves and fabricating lone surrogates.
+  if (
+    utf16Start > 0 &&
+    utf16Start < prev.length &&
+    isHighSurrogate(prev.charCodeAt(utf16Start - 1)) &&
+    isLowSurrogate(prev.charCodeAt(utf16Start))
+  ) {
+    return null;
+  }
+  if (
+    utf16End > 0 &&
+    utf16End < prev.length &&
+    isHighSurrogate(prev.charCodeAt(utf16End - 1)) &&
+    isLowSurrogate(prev.charCodeAt(utf16End))
+  ) {
+    return null;
+  }
+  const index = countCodePoints(prev, 0, utf16Start);
+  const deleteCount = countCodePoints(prev, utf16Start, utf16End);
+  return {
+    index,
+    deleteCount,
+    text: hint.insertText,
+  };
+}
+
+/**
+ * Compute minimal code-point splice edit by trimming matching prefix/suffix in UTF-16 first
+ * (zero full-document array allocations), snapping cleanly to surrogate-pair boundaries.
+ */
 export function minimalMarkdownEdit(
   prev: string,
   next: string,
 ): MarkdownSpliceEdit | null {
   if (prev === next) return null;
-  const a = Array.from(prev);
-  const b = Array.from(next);
+  const prevLen = prev.length;
+  const nextLen = next.length;
+  const minLen = Math.min(prevLen, nextLen);
   let prefix = 0;
-  const minLen = Math.min(a.length, b.length);
-  while (prefix < minLen && a[prefix] === b[prefix]) prefix += 1;
+  while (prefix < minLen && prev.charCodeAt(prefix) === next.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  // Never split a surrogate pair across the prefix boundary.
+  if (
+    prefix > 0 &&
+    isHighSurrogate(prev.charCodeAt(prefix - 1)) &&
+    ((prefix < prevLen && isLowSurrogate(prev.charCodeAt(prefix))) ||
+      (prefix < nextLen && isLowSurrogate(next.charCodeAt(prefix))))
+  ) {
+    prefix -= 1;
+  }
   let suffix = 0;
+  const maxSuffix = minLen - prefix;
   while (
-    suffix < minLen - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    suffix < maxSuffix &&
+    prev.charCodeAt(prevLen - 1 - suffix) === next.charCodeAt(nextLen - 1 - suffix)
   ) {
     suffix += 1;
   }
+  // Never split a surrogate pair across the suffix boundary.
+  if (
+    suffix > 0 &&
+    isLowSurrogate(prev.charCodeAt(prevLen - suffix)) &&
+    ((prevLen - suffix > prefix && isHighSurrogate(prev.charCodeAt(prevLen - suffix - 1))) ||
+      (nextLen - suffix > prefix && isHighSurrogate(next.charCodeAt(nextLen - suffix - 1))))
+  ) {
+    suffix -= 1;
+  }
+  const prevEnd = prevLen - suffix;
+  const nextEnd = nextLen - suffix;
   return {
-    index: prefix,
-    deleteCount: a.length - prefix - suffix,
-    text: b.slice(prefix, b.length - suffix).join(''),
+    index: countCodePoints(prev, 0, prefix),
+    deleteCount: countCodePoints(prev, prefix, prevEnd),
+    text: next.slice(prefix, nextEnd),
   };
 }
 
