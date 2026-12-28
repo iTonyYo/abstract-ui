@@ -121,6 +121,11 @@
   cursor: text;
 }
 
+/* Keep Bear 2 single-Enter soft-break row visually grouped with the paragraph above it. */
+.qe-block-row[data-soft-next="true"] + .qe-block-row[data-md-virtual-empty] {
+  margin-bottom: var(--qe-paragraph-spacing, 10px);
+}
+
 .qe-block-rendered {
   cursor: text;
   white-space: pre-wrap;

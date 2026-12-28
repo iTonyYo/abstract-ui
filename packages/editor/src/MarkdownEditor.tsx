@@ -1232,6 +1232,31 @@ export function MarkdownEditor({
     [doc, emitLocalChange, virtualEmptyJoin, virtualEmptySlot],
   );
 
+  const isWidgetBlockAt = (bi: number): boolean => {
+    const b = doc.blocks[bi];
+    if (!b) return false;
+    if (b.kind === 'image') return true;
+    if (b.kind === 'code' && isWhiteboardCodeBlock(b.raw)) return true;
+    if (!revealHighlightSyntax) {
+      if (b.kind === 'table' || b.kind === 'hr' || b.kind === 'comment') return true;
+      if (b.kind === 'paragraph') {
+        const att = parseBearAttachmentLine(b.raw);
+        if (att && isSafeLiveUrl(att.href)) return true;
+        const pToks = parseInlineLiveTokens(b.raw);
+        const imgs = pToks.filter((n) => n.type === 'imageRef');
+        if (
+          imgs.length > 0 &&
+          pToks.every(
+            (n) => n.type === 'imageRef' || (n.type === 'text' && b.raw.slice(n.start, n.end).trim().length === 0),
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const renderVirtualEmptyRow = (insertAt: number) => (
     <div
       key={`b-${insertAt}`}
@@ -1340,6 +1365,20 @@ export function MarkdownEditor({
                 if (insertAt === doc.blocks.length && countExtraBlankLines(doc.tail) > 0) {
                   const nextTail = doc.tail.slice(0, -1);
                   const extraAfter = countExtraBlankLines(nextTail);
+                  if (virtualEmptySlot === 0) {
+                    const prevIdx = Math.min(insertAt - 1, doc.blocks.length - 1);
+                    const prevRaw = doc.blocks[prevIdx]?.raw ?? '';
+                    virtualEmptyPersistRef.current = false;
+                    setActiveSel({ start: prevRaw.length, end: prevRaw.length });
+                    setActiveIndexAt(prevIdx, prevRaw);
+                    emitLocalChange(
+                      serializeMarkdownDocument({ blocks: doc.blocks, tail: nextTail }),
+                      'boundary',
+                      { activeIndex: prevIdx, selStart: prevRaw.length, selEnd: prevRaw.length, virtualEmptyIndex: null },
+                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                    );
+                    return;
+                  }
                   setVirtualEmptySlot((s) =>
                     s === null ? null : extraAfter > 0 ? Math.max(0, s - 1) : null,
                   );
@@ -1358,6 +1397,20 @@ export function MarkdownEditor({
                   const nextBlocks = doc.blocks.map((b, i) =>
                     i === insertAt ? { ...b, before: nextBefore } : b,
                   );
+                  if (virtualEmptySlot === 0) {
+                    const prevIdx = Math.min(insertAt - 1, doc.blocks.length - 1);
+                    const prevRaw = doc.blocks[prevIdx]?.raw ?? '';
+                    virtualEmptyPersistRef.current = false;
+                    setActiveSel({ start: prevRaw.length, end: prevRaw.length });
+                    setActiveIndexAt(prevIdx, prevRaw);
+                    emitLocalChange(
+                      serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                      'boundary',
+                      { activeIndex: prevIdx, selStart: prevRaw.length, selEnd: prevRaw.length, virtualEmptyIndex: null },
+                      { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+                    );
+                    return;
+                  }
                   setVirtualEmptySlot((s) =>
                     s === null ? null : extraAfter > 0 ? Math.max(0, s - 1) : null,
                   );
@@ -1386,14 +1439,77 @@ export function MarkdownEditor({
               }
             : undefined
         }
-        onNavigateBlock={(dir) => {
+        onNavigateBlock={(dir, caretX) => {
+          const isTail = insertAt === doc.blocks.length;
+          const extraCount =
+            insertAt === 0
+              ? 0
+              : isTail
+                ? countExtraBlankLines(doc.tail)
+                : countExtraBlankLines(doc.blocks[insertAt]!.before);
+          if (virtualEmptySlot !== null && extraCount > 0) {
+            const nextSlot = virtualEmptySlot + dir;
+            if (nextSlot >= 0 && nextSlot < extraCount) {
+              virtualEmptyPersistRef.current = false;
+              virtualEmptyStateRef.current = { index: insertAt, slot: nextSlot, join: '\n\n' };
+              setVirtualEmptySlot(nextSlot);
+              setSyncRev((r) => r + 1);
+              return;
+            }
+          }
           if (dir === -1 && insertAt > 0) {
-            const prevIdx = Math.min(insertAt - 1, doc.blocks.length - 1);
-            setActiveSel({ start: 0, end: 0 });
-            setActiveIndexAt(prevIdx, doc.blocks[prevIdx]?.raw ?? '');
+            if (isTail && virtualEmptyJoin === '\n' && doc.tail === '\n') {
+              virtualEmptyPersistRef.current = false;
+              emitLocalChange(
+                serializeMarkdownDocument({ blocks: doc.blocks, tail: '' }),
+                'boundary',
+                { activeIndex: insertAt - 1, selStart: doc.blocks[insertAt - 1]?.raw.length ?? 0, selEnd: doc.blocks[insertAt - 1]?.raw.length ?? 0, virtualEmptyIndex: null },
+                { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: insertAt },
+              );
+            }
+            let target = Math.min(insertAt - 1, doc.blocks.length - 1);
+            while (target >= 0 && isWidgetBlockAt(target)) target -= 1;
+            if (target < 0) return;
+            const destBlock = doc.blocks[target]!;
+            const destRaw = destBlock.raw;
+            const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+            let destPos = destFence ? destFence.bodyEnd : destRaw.length;
+            let destAffinity: 'upstream' | 'downstream' | undefined;
+            if (caretX !== undefined && !destFence && editorRef.current) {
+              const destRow = editorRef.current.querySelector<HTMLElement>(
+                `[data-block-index="${target}"], [data-active-block-index="${target}"]`,
+              );
+              const rr = destRow?.getBoundingClientRect();
+              if (destRow && rr && (rr.width > 0 || rr.height > 0)) {
+                const resolved = resolveBlockOffsetAtClientPoint(destRow, destBlock, target, caretX, rr.bottom - 4);
+                destPos = resolved.offset;
+                destAffinity = resolved.affinity;
+              }
+            }
+            setActiveSel({ start: destPos, end: destPos, affinity: destAffinity });
+            setActiveIndexAt(target, destRaw);
           } else if (dir === 1 && insertAt < doc.blocks.length) {
-            setActiveSel({ start: 0, end: 0 });
-            setActiveIndexAt(insertAt, doc.blocks[insertAt]?.raw ?? '');
+            let target = insertAt;
+            while (target < doc.blocks.length && isWidgetBlockAt(target)) target += 1;
+            if (target >= doc.blocks.length) return;
+            const destBlock = doc.blocks[target]!;
+            const destRaw = destBlock.raw;
+            const destFence = !revealHighlightSyntax ? inspectActiveCodeFenceBounds(destRaw) : null;
+            let destPos = destFence ? destFence.bodyStart : 0;
+            let destAffinity: 'upstream' | 'downstream' | undefined;
+            if (caretX !== undefined && !destFence && editorRef.current) {
+              const destRow = editorRef.current.querySelector<HTMLElement>(
+                `[data-block-index="${target}"], [data-active-block-index="${target}"]`,
+              );
+              const rr = destRow?.getBoundingClientRect();
+              if (destRow && rr && (rr.width > 0 || rr.height > 0)) {
+                const resolved = resolveBlockOffsetAtClientPoint(destRow, destBlock, target, caretX, rr.top + 4);
+                destPos = resolved.offset;
+                destAffinity = resolved.affinity;
+              }
+            }
+            setActiveSel({ start: destPos, end: destPos, affinity: destAffinity });
+            setActiveIndexAt(target, destRaw);
           }
         }}
         onExit={() => {
@@ -4074,30 +4190,6 @@ export function MarkdownEditor({
         // Interactive widget blocks render directly without collapsing to raw Markdown syntax
         const flashCls = flashBlockIndices.has(index) ? ' is-flash' : '';
         const flashAttr = flashBlockIndices.has(index) ? 'true' : undefined;
-        const isWidgetBlockAt = (bi: number): boolean => {
-          const b = doc.blocks[bi];
-          if (!b) return false;
-          if (b.kind === 'image') return true;
-          if (b.kind === 'code' && isWhiteboardCodeBlock(b.raw)) return true;
-          if (!revealHighlightSyntax) {
-            if (b.kind === 'table' || b.kind === 'hr' || b.kind === 'comment') return true;
-            if (b.kind === 'paragraph') {
-              const att = parseBearAttachmentLine(b.raw);
-              if (att && isSafeLiveUrl(att.href)) return true;
-              const pToks = parseInlineLiveTokens(b.raw);
-              const imgs = pToks.filter((n) => n.type === 'imageRef');
-              if (
-                imgs.length > 0 &&
-                pToks.every(
-                  (n) => n.type === 'imageRef' || (n.type === 'text' && b.raw.slice(n.start, n.end).trim().length === 0),
-                )
-              ) {
-                return true;
-              }
-            }
-          }
-          return false;
-        };
 
         if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) {
           const wbOrdinal = doc.blocks
@@ -4621,6 +4713,22 @@ export function MarkdownEditor({
               onMergeWithPrev={
                 index > 0
                   ? (tail) => {
+                      const curBefore = doc.blocks[index]!.before;
+                      if (countExtraBlankLines(curBefore) > 0) {
+                        const nextBefore = curBefore.slice(0, -1);
+                        const nextBlocks = doc.blocks.map((b, i) =>
+                          i === index ? { ...b, before: nextBefore } : b,
+                        );
+                        setActiveSel({ start: 0, end: 0 });
+                        setSyncRev((r) => r + 1);
+                        emitLocalChange(
+                          serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail }),
+                          'boundary',
+                          { activeIndex: index, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                          { activeIndex: index, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
+                        );
+                        return;
+                      }
                       const prevRaw = doc.blocks[index - 1]!.raw;
                       const merged = prevRaw + tail;
                       const nextBlocks = doc.blocks
@@ -4648,6 +4756,31 @@ export function MarkdownEditor({
                   : undefined
               }
               onNavigateBlock={(dir, caretX) => {
+                if (dir === -1 && index > 0 && countExtraBlankLines(doc.blocks[index]!.before) > 0) {
+                  const extraCount = countExtraBlankLines(doc.blocks[index]!.before);
+                  virtualEmptyPersistRef.current = false;
+                  virtualEmptyStateRef.current = { index, slot: extraCount - 1, join: '\n\n' };
+                  setVirtualEmptyJoin('\n\n');
+                  setVirtualEmptyIndex(index);
+                  setVirtualEmptySlot(extraCount - 1);
+                  setActiveSel({ start: 0, end: 0 });
+                  setActiveBlock({ index, raw: '' });
+                  return;
+                }
+                if (dir === 1) {
+                  const nextIdx = index + 1;
+                  const sep = nextIdx < doc.blocks.length ? doc.blocks[nextIdx]!.before : doc.tail;
+                  if (countExtraBlankLines(sep) > 0) {
+                    virtualEmptyPersistRef.current = false;
+                    virtualEmptyStateRef.current = { index: nextIdx, slot: 0, join: '\n\n' };
+                    setVirtualEmptyJoin('\n\n');
+                    setVirtualEmptyIndex(nextIdx);
+                    setVirtualEmptySlot(0);
+                    setActiveSel({ start: 0, end: 0 });
+                    setActiveBlock({ index: nextIdx, raw: '' });
+                    return;
+                  }
+                }
                 let target = index + dir;
                 while (target >= 0 && target < doc.blocks.length && isWidgetBlockAt(target)) {
                   target += dir;

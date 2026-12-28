@@ -4354,4 +4354,96 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     }
     sel.removeAllRanges();
   });
+
+  test('ArrowUp/ArrowDown and Backspace step accurately across blank lines, land at previous block end, and clean trailing soft newline', () => {
+    let latest = '第一段\n\n\n\n第二段';
+    const { container, rerender } = render(
+      <MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />,
+    );
+    const sync = () => rerender(<MarkdownEditor value={latest} onChange={(v) => { latest = v; }} />);
+
+    // 1. ArrowDown from end of block 0 steps into blank slot 0 -> slot 1 -> block 1
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    let active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf0 = active.querySelector('span[data-rs]')!.firstChild!;
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(leaf0, leaf0.textContent!.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'ArrowDown' });
+    sync();
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+    expect(container.querySelector('[data-md-blank-line]')!.getAttribute('data-blank-slot')).toBe('1');
+
+    // Step from slot 0 -> slot 1
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'ArrowDown' });
+    sync();
+    expect(container.querySelector('[data-md-blank-line]')!.getAttribute('data-blank-slot')).toBe('0');
+
+    // Step from slot 1 -> block 1 (start)
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'ArrowDown' });
+    sync();
+    expect(container.querySelector('[data-active-block-index="1"]')).not.toBeNull();
+
+    // 2. Backspace at offset 0 of block 1 deletes 1 blank line instead of merging into block 0
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const leaf1 = active.querySelector('span[data-rs]')!.firstChild!;
+    const r1 = document.createRange();
+    r1.setStart(leaf1, 0);
+    r1.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r1);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('第一段\n\n\n第二段');
+    expect(container.querySelectorAll('[data-md-blank-line]').length).toBe(1);
+
+    // 3. ArrowUp from offset 0 of block 1 steps into blank slot 0, ArrowUp again lands at END of block 0 (offset 3)
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    fireEvent.keyDown(active, { key: 'ArrowUp' });
+    sync();
+    expect(container.querySelectorAll('[data-md-virtual-empty]').length).toBe(1);
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'ArrowUp' });
+    sync();
+    expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
+    expect(window.getSelection()?.anchorOffset).toBe(3);
+
+    // 4. Backspace on slot 0 of 2 blank lines removes 1 blank line and returns to END of block 0
+    latest = '甲\n\n\n\n乙';
+    sync();
+    fireEvent.click(container.querySelectorAll<HTMLElement>('[data-md-blank-line]')[0]!);
+    sync();
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'Backspace' });
+    sync();
+    expect(latest).toBe('甲\n\n\n乙');
+    expect(container.querySelector('[data-active-block-index="0"]')).not.toBeNull();
+    expect(window.getSelection()?.anchorOffset).toBe(1);
+
+    // 5. ArrowUp from trailing soft Enter (`\n`) removes unused trailing newline
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-block-active-input]')!, { key: 'Escape' });
+    latest = '末尾';
+    sync();
+    fireEvent.click(container.querySelector<HTMLElement>('[data-block-index="0"]')!);
+    active = container.querySelector<HTMLElement>('[data-md-block-active-input]')!;
+    const lf = active.querySelector('span[data-rs]')!.firstChild!;
+    const rEnd = document.createRange();
+    rEnd.setStart(lf, lf.textContent!.length);
+    rEnd.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rEnd);
+    fireEvent.mouseUp(active);
+    fireEvent.keyDown(active, { key: 'Enter' });
+    sync();
+    expect(latest).toBe('末尾\n');
+    fireEvent.keyDown(container.querySelector<HTMLElement>('[data-md-virtual-empty] [data-md-block-active-input]')!, { key: 'ArrowUp' });
+    sync();
+    expect(latest).toBe('末尾');
+    sel.removeAllRanges();
+  });
+
 });

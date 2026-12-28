@@ -447,9 +447,15 @@ function isCaretOnVisualLineEdge(
   if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
     return { measured: false, onEdge: false };
   }
-  const caretRects = range.getClientRects();
-  const caretRect = caretRects.length > 0 ? caretRects[0]! : range.getBoundingClientRect();
-  if (!caretRect || (caretRect.width === 0 && caretRect.height === 0 && caretRect.top === 0 && caretRect.bottom === 0)) {
+  const caretRects = Array.from(range.getClientRects()).filter((r) => r.height > 0);
+  const fallbackRect = range.getBoundingClientRect();
+  const caretRect =
+    caretRects.length > 0
+      ? caretRects[0]!
+      : fallbackRect && fallbackRect.height > 0
+        ? fallbackRect
+        : null;
+  if (!caretRect) {
     return { measured: false, onEdge: false };
   }
   let minTop = Infinity;
@@ -688,7 +694,7 @@ export function ActiveLiveBlock({
     paintDom(raw, remapped.start, remapped.end, true);
   }, [raw, syncRev, initialCaretAffinity, revealHighlightSyntax, initialSelStart, initialSelEnd, paintDom, consumeStaleEcho]);
 
-  // Initial focus + caret lock (runs focus before placing selection, and re-asserts on next frame for Safari/Chrome).
+  // Initial focus + caret lock (only re-asserts on next frame when focus dropped, never clobbering user moves).
   useEffect(() => {
     const el = elRef.current;
     if (!el) return;
@@ -696,8 +702,10 @@ export function ActiveLiveBlock({
     paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, true);
     const raf = window.requestAnimationFrame(() => {
       if (composingRef.current) return;
-      if (document.activeElement !== el) el.focus({ preventScroll: true });
-      paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, true);
+      if (document.activeElement !== el) {
+        el.focus({ preventScroll: true });
+        paintDom(lastRawRef.current, selRef.current.start, selRef.current.end, true);
+      }
     });
     return () => window.cancelAnimationFrame(raf);
   }, [paintDom]);
