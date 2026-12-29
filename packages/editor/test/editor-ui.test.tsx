@@ -4728,7 +4728,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       />,
     );
     expect(container.querySelector('object.qe-attachment-pdf')).toBeNull();
-    expect(container.querySelector('.qe-attachment-pdf-empty')).not.toBeNull();
+    const empty = container.querySelector('.qe-attachment-pdf-empty');
+    expect(empty).not.toBeNull();
+    expect(empty?.textContent).toContain('重试');
+    expect(empty?.textContent).toContain('下载');
+    expect(empty?.textContent).toContain('收起');
   });
 
   test('switching between adjacent blank lines focuses the newly clicked slot on the very first click', () => {

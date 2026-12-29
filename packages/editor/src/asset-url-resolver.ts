@@ -43,6 +43,7 @@ export function useAssetUrlResolver(): AssetUrlResolverContextValue {
 export function useResolvedAssetUrl(
   canonicalUrl: string | null,
   overrideResolver?: ResolveAssetUrlFn,
+  retryKey = 0,
 ): { url: string | null; resolving: boolean } {
   const ctx = useContext(AssetUrlResolverContext);
   const resolver = overrideResolver ?? ctx.resolveAssetUrl;
@@ -53,7 +54,11 @@ export function useResolvedAssetUrl(
         canonicalUrl.startsWith('/api/public/share/')),
   );
 
-  const [resolved, setResolved] = useState<{ src: string; url: string | null } | null>(null);
+  const [resolved, setResolved] = useState<{
+    src: string;
+    retryKey: number;
+    url: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!canonicalUrl || !needsAsync || !resolver) {
@@ -73,18 +78,18 @@ export function useResolvedAssetUrl(
           return;
         }
         if (!result) {
-          setResolved({ src: canonicalUrl, url: null });
+          setResolved({ src: canonicalUrl, retryKey, url: null });
           return;
         }
         if (typeof result === 'string') {
-          setResolved({ src: canonicalUrl, url: result });
+          setResolved({ src: canonicalUrl, retryKey, url: result });
         } else {
           cleanup = result.revoke;
-          setResolved({ src: canonicalUrl, url: result.url });
+          setResolved({ src: canonicalUrl, retryKey, url: result.url });
         }
       } catch {
         if (active && !ac.signal.aborted) {
-          setResolved({ src: canonicalUrl, url: null });
+          setResolved({ src: canonicalUrl, retryKey, url: null });
         }
       }
     })();
@@ -94,11 +99,11 @@ export function useResolvedAssetUrl(
       ac.abort();
       if (cleanup) cleanup();
     };
-  }, [canonicalUrl, needsAsync, resolver]);
+  }, [canonicalUrl, needsAsync, resolver, retryKey]);
 
   if (!canonicalUrl) return { url: null, resolving: false };
   if (!needsAsync) return { url: canonicalUrl, resolving: false };
-  if (resolved && resolved.src === canonicalUrl) {
+  if (resolved && resolved.src === canonicalUrl && resolved.retryKey === retryKey) {
     return { url: resolved.url, resolving: false };
   }
   return { url: null, resolving: true };

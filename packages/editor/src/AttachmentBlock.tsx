@@ -83,12 +83,13 @@ export function AttachmentBlock({
   const isPdf = ext === 'PDF' || /\.pdf(?:[?#]|$)/i.test(href);
   const [previewOpen, setPreviewOpen] = useState(Boolean(defaultPreview && isPdf));
   const [viewMode, setViewMode] = useState<PdfViewMode>('note');
+  const [retryNonce, setRetryNonce] = useState(0);
   const [editorRect, setEditorRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const { onDownloadAsset } = useAssetUrlResolver();
   const isAudioHref = safeHref ? (isAudioMediaUrl(safeHref) || isAudioMediaUrl(name)) : false;
   const needsResolved = Boolean(safeHref && ((isPdf && (previewOpen || viewMode !== 'note')) || isAudioHref));
-  const resolvedMedia = useResolvedAssetUrl(needsResolved ? safeHref : null);
+  const resolvedMedia = useResolvedAssetUrl(needsResolved ? safeHref : null, undefined, retryNonce);
   const effectiveHref = needsResolved ? resolvedMedia.url : safeHref;
   const pdfNotes = useMemo(
     () => (isPdf ? (parseBearAttachmentLine(raw)?.pdfNotes ?? []) : []),
@@ -219,7 +220,49 @@ export function AttachmentBlock({
   ) : (
     <div className="qe-attachment-pdf-frame">
       <div className="qe-attachment-pdf-empty">
-        {resolvedMedia.resolving ? '正在解密 PDF 预览…' : '当前无法内嵌预览此 PDF，请点击「下载」查看。'}
+        {resolvedMedia.resolving ? (
+          '正在解密 PDF 预览…'
+        ) : (
+          <>
+            <span>当前无法内嵌预览此 PDF</span>
+            <div className="qe-attachment-pdf-empty-actions">
+              <button
+                type="button"
+                className="qe-attachment-btn"
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  setRetryNonce((n) => n + 1);
+                }}
+              >
+                重试
+              </button>
+              <button
+                type="button"
+                className="qe-attachment-btn is-primary"
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  triggerOriginalDownload();
+                }}
+              >
+                下载
+              </button>
+              <button
+                type="button"
+                className="qe-attachment-btn"
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  setViewMode('note');
+                  setPreviewOpen(false);
+                }}
+              >
+                收起
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
