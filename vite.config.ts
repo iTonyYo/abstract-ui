@@ -44,6 +44,10 @@ export default defineConfig({
         rootDir,
         'packages/segmented-control/src/index.ts',
       ),
+      '@qipao/select-field': resolve(
+        rootDir,
+        'packages/select-field/src/index.ts',
+      ),
       '@qipao/range-slider': resolve(
         rootDir,
         'packages/range-slider/src/index.ts',

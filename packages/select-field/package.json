@@ -1,0 +1,27 @@
+{
+  "name": "@qipao/select-field",
+  "version": "0.1.0",
+  "description": "Concrete styled native select field atom with SVG chevron and default/sketch theme support",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@qipao/class-merge": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "package.json"
+  ]
+}
