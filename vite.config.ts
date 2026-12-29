@@ -27,6 +27,10 @@ export default defineConfig({
         rootDir,
         'packages/theme-tokens/src/index.ts',
       ),
+      '@qipao/class-merge': resolve(
+        rootDir,
+        'packages/class-merge/src/index.ts',
+      ),
       '@qipao/markdown/tag-paths': resolve(rootDir, 'packages/markdown/src/tag-paths.ts'),
       '@qipao/markdown/bear-syntax': resolve(rootDir, 'packages/markdown/src/bear-syntax.ts'),
       '@qipao/markdown': resolve(rootDir, 'packages/markdown/src/index.ts'),
