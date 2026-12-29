@@ -246,12 +246,17 @@ export function DbViewBar({
       </div>
 
       <div className="qe-db-actions">
-        {!readOnly && activeView.type !== 'table' && (
+        {!readOnly && (
           <button
             type="button"
-            className={`qe-db-chip-btn${activeView.splitTable ? ' is-active' : ''}`}
-            aria-pressed={Boolean(activeView.splitTable)}
-            title="切换上图下表分屏联动"
+            className={`qe-db-chip-btn${activeView.type !== 'table' && activeView.splitTable ? ' is-active' : ''}`}
+            disabled={activeView.type === 'table'}
+            aria-pressed={activeView.type !== 'table' && Boolean(activeView.splitTable)}
+            title={
+              activeView.type === 'table'
+                ? '切换到图表或集合视图后可启用分屏'
+                : '切换上图下表分屏联动'
+            }
             onClick={onToggleSplitTable}
           >
             分屏
