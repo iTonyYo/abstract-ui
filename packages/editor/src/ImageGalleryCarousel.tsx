@@ -38,7 +38,7 @@ export function extractImagesFromBlocks(blocks: ReadonlyArray<DocBlock>): Galler
   const occurrences = new Map<string, number>();
 
   const pushImage = (src: string, alt: string, blockIndex: number, width?: number) => {
-    if (!isSafeLiveUrl(src) || isVideoMediaUrl(src)) return;
+    if (!isSafeLiveUrl(src) || isVideoMediaUrl(src) || isVideoMediaUrl(alt)) return;
     const occ = occurrences.get(src) ?? 0;
     occurrences.set(src, occ + 1);
     items.push({

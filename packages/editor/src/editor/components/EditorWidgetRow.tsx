@@ -92,7 +92,7 @@ function makeImageProps(
     tagCount: meta?.tagCount ?? 0,
     mediaMeta: meta?.mediaMeta,
     onOpenGallery:
-      p.hasOpenGallery && src && !isVideoMediaUrl(src) && !isRawPhotoUrl(src)
+      p.hasOpenGallery && src && !isVideoMediaUrl(src) && !isVideoMediaUrl(alt) && !isRawPhotoUrl(src)
         ? () => p.callbacks.onOpenGallery({ src, alt, blockIndex: p.index, galleryIndex: meta?.galleryIndex ?? 0 })
         : undefined,
     onTag: p.hasRequestTag ? openOrTag : undefined,
