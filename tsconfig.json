@@ -27,6 +27,8 @@
       "@qipao/collab/node": ["./packages/collab/src/node.ts"],
       "@qipao/taxonomy": ["./packages/taxonomy/src/index.ts"],
       "@qipao/taxonomy/node": ["./packages/taxonomy/src/node.ts"],
+      "@qipao/element-sdk": ["./packages/element-sdk/src/index.ts"],
+      "@qipao/element-sdk/*": ["./packages/element-sdk/src/*"],
       "@qipao/editor": ["./packages/editor/src/index.ts"],
       "@qipao/piece-window": ["./packages/piece-window/src/index.ts"],
       "@qipao/piece-window/*": ["./packages/piece-window/src/*"]

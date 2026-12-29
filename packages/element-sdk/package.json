@@ -1,0 +1,21 @@
+{
+  "name": "@qipao/element-sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency microkernel element manifest, dual-form Bear Markdown payload, QipaoElementBridge v1 RPC protocol, entitlement seam, and WebGL/WASM resource governor",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "package.json"
+  ]
+}
