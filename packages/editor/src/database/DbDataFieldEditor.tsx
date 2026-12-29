@@ -866,9 +866,9 @@ export function DbDataFieldEditor({
       <>
         {renderFloatingPanel({
           id,
-          title: activeTab === 'data' ? '编辑图表数据' : '字段与样式',
+          title: '字段与数据',
           anchor,
-          width: activeTab === 'data' ? 620 : 360,
+          width: 500,
           onClose,
           children: panelBody,
         })}
@@ -879,7 +879,7 @@ export function DbDataFieldEditor({
   return (
     <div className="qe-db-drawer-inline" data-db-ui="" data-db-inspector="">
       <div className="qe-db-drawer-inline-head">
-        <span>{activeTab === 'data' ? '编辑图表数据' : '字段与样式'}</span>
+        <span>字段与数据</span>
         <button type="button" className="qe-db-mini-del" aria-label="关闭检查器" onClick={onClose}>
           <IconClose size={12} />
         </button>
