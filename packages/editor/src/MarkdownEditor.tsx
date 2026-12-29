@@ -138,7 +138,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   });
   const flashBlockIndices = useAnnotationHighlights({ editorRef, session, annotations, activeTagDraft, focusedAnnotation });
   useGlobalEditorShortcuts({
-    editorRef, session, onRequestTagSelection,
+    editorRef, session, annotations, onAnnotationClick, onRequestTagSelection,
     deleteRenderedSelection: commands.deleteRenderedSelection,
     applyInlineFormatToSelection: commands.applyInlineFormatToSelection,
     applyHostFormat: commands.applyHostFormat, dismissSelectionToolbarRef,

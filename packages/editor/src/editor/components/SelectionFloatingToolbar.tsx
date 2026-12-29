@@ -18,7 +18,10 @@ import {
 import { inspectSelectionFormats } from '../model/inline-ast-commands.ts';
 import { ColorMenuPalette } from './ColorMenuPalette.tsx';
 import { isPointInsideDomSelection, resolveBlockSelectionPoint } from '../dom/dom-coordinates.ts';
-import { buildSelectionAnnotationDraft } from '../dom/annotation-locator.ts';
+import {
+  buildSelectionAnnotationDraft,
+  matchExistingAnnotationForDraft,
+} from '../dom/annotation-locator.ts';
 import {
   extractSelectionMarkdownFromDom,
   isInsideEmbeddedNonMarkdownControl,
@@ -473,15 +476,9 @@ export function SelectionFloatingToolbar({
         )}
       </button>
       {!readOnly && onRequestTagSelection && selectionFab.draft && (() => {
-        const draftExcerpt = (selectionFab.draft.excerpt || '').trim().toLowerCase();
-        const existingMatch =
-          onAnnotationClick && annotations && annotations.length > 0 && draftExcerpt
-            ? annotations.find(
-                (a) =>
-                  a.kind === 'text' &&
-                  (a.excerpt || '').trim().toLowerCase() === draftExcerpt,
-              )
-            : undefined;
+        const existingMatch = onAnnotationClick
+          ? matchExistingAnnotationForDraft(annotations, selectionFab.draft)
+          : undefined;
         return (
           <button
             type="button"

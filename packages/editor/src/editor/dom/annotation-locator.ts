@@ -96,6 +96,82 @@ export function buildSelectionAnnotationDraft(
   };
 }
 
+export function matchExistingAnnotationForDraft(
+  annotations: ReadonlyArray<EditorAnnotation> | undefined,
+  draft: AnnotationDraft | null | undefined,
+): EditorAnnotation | undefined {
+  if (!annotations || annotations.length === 0 || !draft) return undefined;
+  const draftExcerpt = (draft.excerpt || '').trim().toLowerCase();
+  const primarySel = draft.selectors?.[0];
+  const hasOffsets =
+    typeof primarySel?.startOffset === 'number' && typeof primarySel?.endOffset === 'number';
+  const draftStart = hasOffsets ? primarySel!.startOffset! : -1;
+  const draftEnd = hasOffsets ? primarySel!.endOffset! : -1;
+  const draftExact = typeof primarySel?.exact === 'string' ? primarySel.exact : '';
+
+  let best: EditorAnnotation | undefined;
+  let bestScore = 0;
+
+  for (const ann of annotations) {
+    if (draft.kind === 'image' && ann.kind !== 'image') continue;
+    if (draft.kind !== 'image' && ann.kind === 'image') continue;
+
+    let score = 0;
+    for (const sel of ann.selectors ?? []) {
+      if (
+        hasOffsets &&
+        typeof sel.startOffset === 'number' &&
+        typeof sel.endOffset === 'number' &&
+        sel.startOffset === draftStart &&
+        sel.endOffset === draftEnd
+      ) {
+        score = Math.max(score, 100);
+        if (primarySel?.blockKind && sel.blockKind === primarySel.blockKind) score = Math.max(score, 110);
+      } else if (
+        draftExact &&
+        sel.exact === draftExact &&
+        primarySel?.blockKind &&
+        sel.blockKind === primarySel.blockKind
+      ) {
+        score = Math.max(score, 85);
+      } else if (
+        draft.kind === 'composite' &&
+        ann.kind === 'composite' &&
+        hasOffsets &&
+        typeof sel.startOffset === 'number' &&
+        typeof sel.endOffset === 'number'
+      ) {
+        const overlap = Math.min(draftEnd, sel.endOffset) - Math.max(draftStart, sel.startOffset);
+        const span = Math.max(draftEnd - draftStart, sel.endOffset - sel.startOffset, 1);
+        if (overlap > 0 && overlap / span >= 0.85) {
+          score = Math.max(score, 75);
+        }
+      }
+      if (
+        primarySel?.resourceRef &&
+        sel.resourceRef &&
+        sel.resourceRef === primarySel.resourceRef
+      ) {
+        score = Math.max(score, 95);
+      }
+    }
+
+    if (score === 0 && draftExcerpt) {
+      const annExcerpt = (ann.excerpt || '').trim().toLowerCase();
+      if (annExcerpt && annExcerpt === draftExcerpt) {
+        score = 50;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = ann;
+    }
+  }
+
+  return best;
+}
+
 export function locateAnnotationTargets(
   root: HTMLElement,
   fullMd: string,

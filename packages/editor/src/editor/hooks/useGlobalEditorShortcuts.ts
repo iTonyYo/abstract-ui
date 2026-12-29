@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { AnnotationAnchorRect, AnnotationDraft } from '../../types.ts';
+import type { AnnotationAnchorRect, AnnotationDraft, EditorAnnotation } from '../../types.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { resolveUndoRedoShortcut } from '../model/doc-blocks.ts';
 import {
@@ -15,7 +15,10 @@ import {
   type InlineFormatCommand,
   type MarkdownFormatCommand,
 } from '../model/format-commands.ts';
-import { buildSelectionAnnotationDraft } from '../dom/annotation-locator.ts';
+import {
+  buildSelectionAnnotationDraft,
+  matchExistingAnnotationForDraft,
+} from '../dom/annotation-locator.ts';
 import {
   extractSelectionMarkdownFromDom,
   isInsideEmbeddedNonMarkdownControl,
@@ -25,6 +28,8 @@ import {
 export interface UseGlobalEditorShortcutsOptions {
   editorRef: React.RefObject<HTMLDivElement | null>;
   session: EditorSession;
+  annotations?: ReadonlyArray<EditorAnnotation>;
+  onAnnotationClick?: (annotation: EditorAnnotation, anchorRect: AnnotationAnchorRect) => void;
   onRequestTagSelection?: (draft: AnnotationDraft, anchorRect: AnnotationAnchorRect) => void;
   deleteRenderedSelection: () => boolean;
   applyInlineFormatToSelection: (cmd: InlineFormatCommand, highlightColor?: BearHighlightColor | null) => boolean;
@@ -35,6 +40,8 @@ export interface UseGlobalEditorShortcutsOptions {
 export function useGlobalEditorShortcuts({
   editorRef,
   session,
+  annotations,
+  onAnnotationClick,
   onRequestTagSelection,
   deleteRenderedSelection,
   applyInlineFormatToSelection,
@@ -47,6 +54,8 @@ export function useGlobalEditorShortcuts({
     doc,
     blockOffsets,
     readOnly,
+    annotations,
+    onAnnotationClick,
     onRequestTagSelection,
     deleteRenderedSelection,
     applyInlineFormatToSelection,
@@ -60,6 +69,8 @@ export function useGlobalEditorShortcuts({
       doc,
       blockOffsets,
       readOnly,
+      annotations,
+      onAnnotationClick,
       onRequestTagSelection,
       deleteRenderedSelection,
       applyInlineFormatToSelection,
@@ -129,7 +140,14 @@ export function useGlobalEditorShortcuts({
         if (built) {
           ev.preventDefault();
           dismissSelectionToolbarRef.current?.();
-          cur.onRequestTagSelection(built.draft, built.rect);
+          const existingMatch = cur.onAnnotationClick
+            ? matchExistingAnnotationForDraft(cur.annotations, built.draft)
+            : undefined;
+          if (existingMatch && cur.onAnnotationClick) {
+            cur.onAnnotationClick(existingMatch, built.rect);
+          } else {
+            cur.onRequestTagSelection(built.draft, built.rect);
+          }
         }
         return;
       }

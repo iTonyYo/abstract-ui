@@ -19,3 +19,4 @@ export * from './SlidingDrawerPane.tsx';
 export * from './NoteInspector.tsx';
 export * from './ScrollAssist.tsx';
 export * from './ScrollRail.tsx';
+export { matchExistingAnnotationForDraft } from './editor/dom/annotation-locator.ts';
