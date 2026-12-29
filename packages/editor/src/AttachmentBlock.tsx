@@ -249,7 +249,7 @@ export function AttachmentBlock({
           <div className="qe-attachment-sub">{subtitle}</div>
         </div>
         <div className="qe-attachment-actions">
-          {tagCount > 0 && (
+          {tagCount > 0 ? (
             <button
               type="button"
               className="qe-attachment-btn"
@@ -263,6 +263,37 @@ export function AttachmentBlock({
             >
               #{tagCount}
             </button>
+          ) : (
+            !readOnly &&
+            onTag && (
+              <button
+                type="button"
+                className="qe-attachment-btn"
+                aria-label="添加标签"
+                title="贴标签"
+                onMouseDown={(ev) => ev.preventDefault()}
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  onTag(ev.currentTarget);
+                }}
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2.5 8.5V3a.5.5 0 0 1 .5-.5h5.5L13.5 7.5a1 1 0 0 1 0 1.4l-4.6 4.6a1 1 0 0 1-1.4 0L2.5 8.5Z" />
+                  <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+                </svg>
+              </button>
+            )
           )}
           {isPdf && (
             <button

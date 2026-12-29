@@ -236,7 +236,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         const endOffset = baseOffset + localEnd;
         const existing = matchAnnotationsForImage(annotations, src, rawSlice)[0];
         if (existing && onAnnotationClick) onAnnotationClick(existing, rect);
-        else if (onRequestTagSelection) onRequestTagSelection({ kind: 'image', excerpt: alt || '图片', selectors: [{ kind: 'image', startOffset, endOffset, resourceRef: src, exact: rawSlice, blockKind: 'image' }] }, rect);
+        else if (onRequestTagSelection) {
+          const probe = `${alt} ${(src ?? '').split(/[?#]/)[0] ?? ''}`.toLowerCase();
+          const mediaKind =
+            /\.(?:mp4|mov|webm|m4v)\b/.test(probe)
+              ? 'video'
+              : /\.(?:mp3|m4a|wav|flac|aac|ogg)\b/.test(probe)
+                ? 'audio'
+                : /\.(?:pdf|zip|tar|gz|tgz|7z|rar|doc|docx|xls|xlsx|csv|tsv|ppt|pptx|txt|md|json|yaml|yml|toml|ini|conf|pem|key|crt|dng|raw|cr2|nef|arw)\b/.test(probe) ||
+                    /^\[/.test(rawSlice.trim())
+                  ? 'file'
+                  : 'image';
+          onRequestTagSelection(
+            {
+              kind: 'image',
+              excerpt: alt || (mediaKind === 'audio' ? '音频' : mediaKind === 'video' ? '视频' : mediaKind === 'file' ? '附件' : '图片'),
+              selectors: [{ kind: 'image', startOffset, endOffset, resourceRef: src, exact: rawSlice, blockKind: mediaKind }],
+            },
+            rect,
+          );
+        }
       },
       onOpenGallery: (info) => onOpenGallery?.(info),
       onInlineImageClick: (src, alt) => {
