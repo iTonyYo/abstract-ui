@@ -36,6 +36,10 @@ export default defineConfig({
         rootDir,
         'packages/action-button/src/index.ts',
       ),
+      '@qipao/glass-icon-button': resolve(
+        rootDir,
+        'packages/glass-icon-button/src/index.ts',
+      ),
       '@qipao/file-dropzone': resolve(
         rootDir,
         'packages/file-dropzone/src/index.ts',
