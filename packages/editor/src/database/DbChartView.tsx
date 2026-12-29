@@ -285,9 +285,12 @@ export function DbChartView({
 
   const signature = useMemo(() => {
     const curveMode = view.curve ?? palette.defaultCurve;
+    const hasRightAxis =
+      chartType !== 'barh' && runtimeSeries.some((s) => !s.hidden && s.scaleKey === 'y2');
     return [
       chartType,
       isStacked ? 'stk' : 'grp',
+      hasRightAxis ? 'r1' : 'r0',
       compiled.xScale,
       compiled.hasTime ? 't' : 'd',
       compiled.emptyPolicy,
@@ -413,6 +416,13 @@ export function DbChartView({
         existing.setSize({ width: lastSizeRef.current.w, height });
         lastSizeRef.current.h = height;
       }
+      // Sync series visibility (legend toggles & inspector `hidden` flags) in place with zero flicker.
+      runtimeSeries.forEach((s, idx) => {
+        const si = idx + 1;
+        if (existing.series[si] && Boolean(existing.series[si].show) !== !s.hidden) {
+          existing.setSeries(si, { show: !s.hidden }, false);
+        }
+      });
       // `setData(..., true)` already triggers full scale recalculation & repaint; avoid chaining
       // `redraw()` with no args which calls `_setScale(min, max)` on already-padded bounds.
       existing.setData(alignedData, !isZoomedRef.current);
@@ -895,7 +905,7 @@ export function DbChartView({
     setHiddenLabels((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
-      else if (runtimeSeries.length - next.size > 1) next.add(key);
+      else if (runtimeSeries.filter((s) => !s.hidden).length > 1) next.add(key);
       return next;
     });
   };
