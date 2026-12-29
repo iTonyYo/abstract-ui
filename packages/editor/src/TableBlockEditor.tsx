@@ -8,6 +8,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './elements/table.css';
 import {
+  addTableColumn,
+  addTableRow,
   applyFiltersAndSort,
   buildChartSeriesData,
   buildDefaultViewForType,
@@ -17,8 +19,11 @@ import {
   getActiveDbView,
   insertTableRowAt,
   parsePipeTable,
+  removeTableColumn,
+  removeTableRow,
   serializePipeTable,
   serializeTableToCsv,
+  setTableColumnWidths,
   setTableDbMeta,
   type DbTableMeta,
   type DbTableViewConfig,
@@ -94,6 +99,7 @@ export function TableBlockEditor({
   const [localViewId, setLocalViewId] = useState<string | null>(null);
   const [localTempView, setLocalTempView] = useState<DbTableViewConfig | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [inspectorAnchor, setInspectorAnchor] = useState<HTMLElement | null>(null);
   const [tableEditingCell, setTableEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -389,6 +395,8 @@ export function TableBlockEditor({
           blockKeyPrefix={blockKeyPrefix}
           editingCell={tableEditingCell}
           onEditingCellChange={setTableEditingCell}
+          showFilters={filtersOpen}
+          onShowFiltersChange={setFiltersOpen}
           onUpdateView={(patch) => handleUpdateView({ ...activeView, ...patch })}
           onChange={commitTable}
           onExitBelow={onExitBelow}
@@ -482,6 +490,11 @@ export function TableBlockEditor({
 
   const containerCls = `qe-db-block${activeView.wide ? ' is-wide' : ''}${isFullscreen ? ' is-fullscreen' : ''}${activeView.type === 'table' ? ' is-table-mode' : ' is-view-mode'}`;
 
+  const hasCustomColWidths = Boolean(
+    table.colWidths?.some((w) => typeof w === 'number' && Number.isFinite(w) && w >= 52),
+  );
+  const activeFilterCount = activeView.filters?.length ?? 0;
+
   return (
     <div ref={rootRef} className={containerCls} data-db-block="" data-db-view={activeView.type}>
       <DbViewBar
@@ -492,6 +505,11 @@ export function TableBlockEditor({
         readOnly={readOnly}
         inspectorOpen={inspectorOpen}
         isFullscreen={isFullscreen}
+        tableRowCount={table.rows.length}
+        tableColCount={table.headers.length}
+        hasCustomColWidths={hasCustomColWidths}
+        activeFilterCount={activeFilterCount}
+        filtersOpen={filtersOpen}
         onSelectView={handleSelectView}
         onPinDefaultView={handlePinDefaultView}
         onAddView={handleAddView}
@@ -502,6 +520,45 @@ export function TableBlockEditor({
         onToggleFullscreen={() => setIsFullscreen((v) => !v)}
         onQuickLog={handleQuickLog}
         onToggleInspector={toggleInspector}
+        onToggleFilters={() => {
+          if (filtersOpen && activeFilterCount === 0) {
+            setFiltersOpen(false);
+          } else {
+            setFiltersOpen(true);
+            if (activeFilterCount === 0) {
+              handleUpdateView({
+                ...activeView,
+                filters: [{ col: 0, op: 'not_empty', value: '' }],
+              });
+            }
+          }
+        }}
+        onAddRow={() => commitTable(serializePipeTable(addTableRow(table)), { undoKind: 'boundary' })}
+        onAddColumn={() =>
+          commitTable(
+            serializePipeTable(addTableColumn(table, `列 ${table.headers.length + 1}`)),
+            { undoKind: 'boundary' },
+          )
+        }
+        onRemoveLastRow={() => {
+          if (table.rows.length > 0) {
+            commitTable(serializePipeTable(removeTableRow(table, table.rows.length - 1)), {
+              undoKind: 'boundary',
+            });
+          }
+        }}
+        onRemoveLastColumn={() => {
+          if (table.headers.length > 1) {
+            commitTable(serializePipeTable(removeTableColumn(table, table.headers.length - 1)), {
+              undoKind: 'boundary',
+            });
+          }
+        }}
+        onResetColWidths={() =>
+          commitTable(serializePipeTable(setTableColumnWidths(table, null)), {
+            undoKind: 'boundary',
+          })
+        }
         onExportImage={() => void handleExportImage()}
         onCopyImage={() => void handleCopyImage()}
         onExportCsv={handleExportCsv}
@@ -522,6 +579,8 @@ export function TableBlockEditor({
             blockKeyPrefix={blockKeyPrefix}
             editingCell={tableEditingCell}
             onEditingCellChange={setTableEditingCell}
+            showFilters={filtersOpen}
+            onShowFiltersChange={setFiltersOpen}
             onUpdateView={(patch) => handleUpdateView({ ...activeView, ...patch })}
             onChange={commitTable}
             onExitBelow={onExitBelow}

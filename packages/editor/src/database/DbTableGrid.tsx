@@ -9,12 +9,12 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  addTableColumn,
   addTableRow,
   applyRectangularPaste,
   computeSummaryLabel,
   DB_COLUMN_TYPES,
   insertTableColumnAt,
+  insertTableRowAt,
   isSafeLiveUrl,
   moveTableColumn,
   moveTableRow,
@@ -288,6 +288,8 @@ export interface DbTableGridProps {
   blockKeyPrefix: string;
   editingCell?: { row: number; col: number } | null;
   onEditingCellChange?: (cell: { row: number; col: number } | null) => void;
+  showFilters?: boolean;
+  onShowFiltersChange?: (show: boolean) => void;
   onUpdateView?: (patch: Partial<DbTableViewConfig>) => void;
   onChange: (nextRaw: string, meta?: { undoKind?: 'typing' | 'boundary'; coalesceKey?: string }) => void;
   onExitBelow?: () => void;
@@ -306,10 +308,12 @@ export function DbTableGrid({
   rowIndices,
   readOnly,
   revealHighlightSyntax,
-  labels,
+  labels: _labels,
   blockKeyPrefix,
   editingCell: controlledEditingCell,
   onEditingCellChange,
+  showFilters: controlledShowFilters,
+  onShowFiltersChange,
   onUpdateView,
   onChange,
   onExitBelow,
@@ -352,20 +356,39 @@ export function DbTableGrid({
   });
   const [expandedAll, setExpandedAll] = useState(false);
   const [colMenu, setColMenu] = useState<{ col: number; left: number; top: number } | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
+  const [rowMenu, setRowMenu] = useState<{ row: number; left: number; top: number } | null>(null);
+  const [innerShowFilters, setInnerShowFilters] = useState(false);
+  const showFilters = controlledShowFilters !== undefined ? controlledShowFilters : innerShowFilters;
+  const setShowFilters = useCallback(
+    (next: boolean) => {
+      if (controlledShowFilters === undefined) setInnerShowFilters(next);
+      onShowFiltersChange?.(next);
+    },
+    [controlledShowFilters, onShowFiltersChange],
+  );
   const colMenuRef = useRef<HTMLDivElement | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!colMenu) return;
+    if (!colMenu && !rowMenu) return;
     const onDown = (ev: MouseEvent) => {
       if (colMenuRef.current?.contains(ev.target as Node)) return;
+      if (rowMenuRef.current?.contains(ev.target as Node)) return;
       if ((ev.target as HTMLElement | null)?.closest?.('[data-table-col-menu-btn]')) return;
+      if ((ev.target as HTMLElement | null)?.closest?.('[data-table-row-grip]')) return;
       setColMenu(null);
+      setRowMenu(null);
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setColMenu(null);
+      if (ev.key === 'Escape') {
+        setColMenu(null);
+        setRowMenu(null);
+      }
     };
-    const onScroll = () => setColMenu(null);
+    const onScroll = () => {
+      setColMenu(null);
+      setRowMenu(null);
+    };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onScroll, true);
@@ -374,7 +397,17 @@ export function DbTableGrid({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [colMenu]);
+  }, [colMenu, rowMenu]);
+
+  const openRowMenu = (ri: number, left: number, top: number) => {
+    setColMenu(null);
+    const menuW = 168;
+    setRowMenu({
+      row: ri,
+      left: Math.max(10, Math.min(window.innerWidth - menuW - 10, left)),
+      top: Math.max(10, Math.min(window.innerHeight - 150, top)),
+    });
+  };
 
   const updateColMeta = (colIdx: number, patch: Partial<DbColumnMeta>) => {
     const prevDb = table.db ?? {};
@@ -584,19 +617,22 @@ export function DbTableGrid({
   };
 
   const handleRowGripPointerDown = (fromRow: number, ev: React.PointerEvent<HTMLButtonElement>) => {
-    if (readOnly || rowCount <= 1 || ev.button !== 0) return;
+    if (readOnly || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    const gripEl = ev.currentTarget;
     const startY = ev.clientY;
     let started = false;
     let currentTargetRow = fromRow;
 
     startWindowPointerDrag(
-      ev.currentTarget,
+      gripEl,
       ev.pointerId,
       (moveEv) => {
+        if (rowCount <= 1) return;
         if (!started && Math.abs(moveEv.clientY - startY) < 4) return;
         started = true;
+        setRowMenu(null);
         const tbl = tableRef.current;
         if (!tbl) return;
         const trs = Array.from(tbl.querySelectorAll<HTMLTableRowElement>('tbody tr'));
@@ -620,6 +656,12 @@ export function DbTableGrid({
           onChange(serializePipeTable(moveTableRow(table, fromRow, currentTargetRow)), {
             undoKind: 'boundary',
           });
+        } else if (!started) {
+          if (rowMenu?.row === fromRow) setRowMenu(null);
+          else {
+            const r = gripEl.getBoundingClientRect();
+            openRowMenu(fromRow, r.right + 4, r.top);
+          }
         }
       },
     );
@@ -960,6 +1002,11 @@ export function DbTableGrid({
                     key={ri}
                     data-row-index={ri}
                     className={rowDrag?.fromRow === ri ? 'is-row-dragging' : undefined}
+                    onContextMenu={(ev) => {
+                      if (readOnly) return;
+                      ev.preventDefault();
+                      openRowMenu(ri, ev.clientX, ev.clientY);
+                    }}
                   >
                     {row.map((cell, ci) => (
                       <td
@@ -968,13 +1015,13 @@ export function DbTableGrid({
                         className={colDrag?.fromCol === ci ? 'is-col-dragging' : undefined}
                         style={!effectiveWidths ? { minWidth: `${autoMinWidths[ci]}px` } : undefined}
                       >
-                        {!readOnly && ci === 0 && rowCount > 1 && (
+                        {!readOnly && ci === 0 && (
                           <button
                             type="button"
-                            className="qe-table-row-grip"
+                            className={`qe-table-row-grip${rowMenu?.row === ri ? ' is-visible' : ''}`}
                             data-table-row-grip={ri}
                             aria-label={`拖拽移动第 ${ri + 1} 行`}
-                            title="拖拽调整行顺序（上下方向键也可移动）"
+                            title="点击打开行菜单，拖拽调整行顺序"
                             onMouseDown={(ev) => {
                               ev.preventDefault();
                               ev.stopPropagation();
@@ -1086,118 +1133,70 @@ export function DbTableGrid({
         </div>
       )}
 
-      {!readOnly && (
-        <div className="qe-table-controls" role="toolbar" aria-label="表格操作">
-          <button
-            type="button"
-            className="qe-table-icon-btn"
-            aria-label={labels.addRow}
-            title={labels.addRow}
-            onClick={() =>
-              onChange(serializePipeTable(addTableRow(table)), { undoKind: 'boundary' })
-            }
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2" y="2.5" width="12" height="4.2" rx="1.1" fill="currentColor" fillOpacity="0.18" />
-              <path d="M8 9.2v4.3M5.85 11.35h4.3" strokeWidth="1.6" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="qe-table-icon-btn"
-            aria-label={labels.addColumn}
-            title={labels.addColumn}
-            onClick={() =>
-              onChange(serializePipeTable(addTableColumn(table, `列 ${table.headers.length + 1}`)), {
-                undoKind: 'boundary',
-              })
-            }
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2.5" y="2" width="4.2" height="12" rx="1.1" fill="currentColor" fillOpacity="0.18" />
-              <path d="M11.35 5.85v4.3M9.2 8h4.3" strokeWidth="1.6" />
-            </svg>
-          </button>
-          {(table.rows.length > 0 || table.headers.length > 1) && (
-            <span className="qe-table-sep" aria-hidden="true" />
-          )}
-          {table.rows.length > 0 && (
+      {rowMenu !== null && !readOnly && (
+        <div
+          ref={rowMenuRef}
+          className="qe-db-col-menu qe-db-row-menu"
+          data-db-ui=""
+          role="menu"
+          aria-label={`第 ${rowMenu.row + 1} 行菜单`}
+          style={{ left: `${rowMenu.left}px`, top: `${rowMenu.top}px` }}
+        >
+          <div className="qe-db-col-menu-title">第 {rowMenu.row + 1} 行</div>
+          <div className="qe-db-col-menu-sec">
             <button
               type="button"
-              className="qe-table-icon-btn is-danger"
-              aria-label={labels.removeRow}
-              title={labels.removeRow}
-              onClick={() =>
-                onChange(serializePipeTable(removeTableRow(table, table.rows.length - 1)), {
+              role="menuitem"
+              className="qe-db-menu-item"
+              onClick={() => {
+                onChange(serializePipeTable(insertTableRowAt(table, rowMenu.row)), {
                   undoKind: 'boundary',
-                })
-              }
+                });
+                setRowMenu(null);
+              }}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2" y="2.5" width="12" height="4.2" rx="1.1" fill="currentColor" fillOpacity="0.18" />
-                <path d="M5.6 11.35h4.8" strokeWidth="1.7" />
-              </svg>
+              在上方插入行
             </button>
-          )}
-          {table.headers.length > 1 && (
             <button
               type="button"
-              className="qe-table-icon-btn is-danger"
-              aria-label={labels.removeColumn}
-              title={labels.removeColumn}
-              onClick={() =>
-                onChange(serializePipeTable(removeTableColumn(table, table.headers.length - 1)), {
+              role="menuitem"
+              className="qe-db-menu-item"
+              onClick={() => {
+                onChange(serializePipeTable(insertTableRowAt(table, rowMenu.row + 1)), {
                   undoKind: 'boundary',
-                })
-              }
+                });
+                setRowMenu(null);
+              }}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2.5" y="2" width="4.2" height="12" rx="1.1" fill="currentColor" fillOpacity="0.18" />
-                <path d="M9.1 8h4.8" strokeWidth="1.7" />
-              </svg>
+              在下方插入行
             </button>
-          )}
-          {hasPersistedWidths && (
-            <>
-              <span className="qe-table-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className="qe-table-reset-btn"
-                aria-label="重置列宽"
-                title="恢复自动列宽"
-                onClick={() =>
-                  onChange(serializePipeTable(setTableColumnWidths(table, null)), {
-                    undoKind: 'boundary',
-                  })
-                }
-              >
-                自适应列宽
-              </button>
-            </>
-          )}
-          {onUpdateView && (
-            <>
-              <span className="qe-table-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className={`qe-table-reset-btn${showFilters || activeFilters.length > 0 ? ' is-active' : ''}`}
-                aria-pressed={showFilters || activeFilters.length > 0}
-                onClick={() => {
-                  if (showFilters && activeFilters.length === 0) setShowFilters(false);
-                  else {
-                    setShowFilters(true);
-                    if (activeFilters.length === 0) {
-                      onUpdateView({
-                        filters: [{ col: 0, op: 'not_empty', value: '' }],
-                      });
-                    }
-                  }
-                }}
-              >
-                筛选{activeFilters.length > 0 ? ` (${activeFilters.length})` : ''}
-              </button>
-            </>
-          )}
+            <button
+              type="button"
+              role="menuitem"
+              className="qe-db-menu-item"
+              onClick={() => {
+                onChange(serializePipeTable(addTableRow(table)), { undoKind: 'boundary' });
+                setRowMenu(null);
+              }}
+            >
+              在末尾追加行
+            </button>
+          </div>
+          <div className="qe-db-col-menu-sec">
+            <button
+              type="button"
+              role="menuitem"
+              className="qe-db-menu-item is-danger"
+              onClick={() => {
+                onChange(serializePipeTable(removeTableRow(table, rowMenu.row)), {
+                  undoKind: 'boundary',
+                });
+                setRowMenu(null);
+              }}
+            >
+              删除此行
+            </button>
+          </div>
         </div>
       )}
 
@@ -1324,6 +1323,21 @@ export function DbTableGrid({
             >
               在右侧插入列
             </button>
+            {hasPersistedWidths && (
+              <button
+                type="button"
+                role="menuitem"
+                className="qe-db-menu-item"
+                onClick={() => {
+                  onChange(serializePipeTable(setTableColumnWidths(table, null)), {
+                    undoKind: 'boundary',
+                  });
+                  setColMenu(null);
+                }}
+              >
+                恢复自适应列宽
+              </button>
+            )}
             {table.headers.length > 1 && (
               <button
                 type="button"

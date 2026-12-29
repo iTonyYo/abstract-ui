@@ -11,7 +11,7 @@ import {
   type DbTableViewConfig,
   type DbViewType,
 } from '@qipao/markdown';
-import { DbViewIcon, IconClose, IconPlus } from './DbIcons.tsx';
+import { DbViewIcon, IconClose, IconFilter, IconMore, IconPlus } from './DbIcons.tsx';
 
 export interface DbViewBarProps {
   views: ReadonlyArray<DbTableViewConfig>;
@@ -21,6 +21,11 @@ export interface DbViewBarProps {
   readOnly: boolean;
   inspectorOpen: boolean;
   isFullscreen: boolean;
+  tableRowCount?: number;
+  tableColCount?: number;
+  hasCustomColWidths?: boolean;
+  activeFilterCount?: number;
+  filtersOpen?: boolean;
   onSelectView: (viewId: string) => void;
   onPinDefaultView: (viewId: string) => void;
   onAddView: (type: DbViewType) => void;
@@ -31,6 +36,12 @@ export interface DbViewBarProps {
   onToggleFullscreen: () => void;
   onQuickLog: () => void;
   onToggleInspector: (anchor: HTMLElement | null) => void;
+  onToggleFilters?: () => void;
+  onAddRow?: () => void;
+  onAddColumn?: () => void;
+  onRemoveLastRow?: () => void;
+  onRemoveLastColumn?: () => void;
+  onResetColWidths?: () => void;
   onExportImage: () => void;
   onCopyImage: () => void;
   onExportCsv: () => void;
@@ -44,6 +55,11 @@ export function DbViewBar({
   readOnly,
   inspectorOpen,
   isFullscreen,
+  tableRowCount = 0,
+  tableColCount = 1,
+  hasCustomColWidths = false,
+  activeFilterCount = 0,
+  filtersOpen = false,
   onSelectView,
   onPinDefaultView,
   onAddView,
@@ -54,27 +70,36 @@ export function DbViewBar({
   onToggleFullscreen,
   onQuickLog,
   onToggleInspector,
+  onToggleFilters,
+  onAddRow,
+  onAddColumn,
+  onRemoveLastRow,
+  onRemoveLastColumn,
+  onResetColWidths,
   onExportImage,
   onCopyImage,
   onExportCsv,
 }: DbViewBarProps) {
   const [addOpen, setAddOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const barRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!addOpen && !exportOpen) return;
+    if (!addOpen && !exportOpen && !moreOpen) return;
     const onDown = (ev: MouseEvent) => {
       if (barRef.current?.contains(ev.target as Node)) return;
       setAddOpen(false);
       setExportOpen(false);
+      setMoreOpen(false);
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setAddOpen(false);
         setExportOpen(false);
+        setMoreOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -83,7 +108,7 @@ export function DbViewBar({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [addOpen, exportOpen]);
+  }, [addOpen, exportOpen, moreOpen]);
 
   const showPinButton =
     !readOnly && hasLivePeers && activeView.id !== 'default-table' && activeView.id !== persistedActiveViewId;
@@ -187,6 +212,7 @@ export function DbViewBar({
               aria-expanded={addOpen}
               onClick={() => {
                 setExportOpen(false);
+                setMoreOpen(false);
                 setAddOpen((v) => !v);
               }}
             >
@@ -298,6 +324,7 @@ export function DbViewBar({
             aria-expanded={exportOpen}
             onClick={() => {
               setAddOpen(false);
+              setMoreOpen(false);
               setExportOpen((v) => !v);
             }}
           >
@@ -345,6 +372,115 @@ export function DbViewBar({
             </div>
           )}
         </div>
+
+        {!readOnly && (
+          <div className="qe-db-menu-anchor">
+            <button
+              type="button"
+              className={`qe-db-icon-btn${moreOpen || filtersOpen || activeFilterCount > 0 ? ' is-active' : ''}`}
+              aria-label="表格更多操作"
+              title="筛选与行列操作"
+              aria-expanded={moreOpen}
+              onClick={() => {
+                setAddOpen(false);
+                setExportOpen(false);
+                setMoreOpen((v) => !v);
+              }}
+            >
+              <IconMore size={13} />
+            </button>
+            {moreOpen && (
+              <div className="qe-db-popover qe-db-export-menu" role="menu" aria-label="表格操作菜单">
+                {onToggleFilters && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-db-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleFilters();
+                    }}
+                  >
+                    <IconFilter size={12} />
+                    <span>
+                      筛选条件{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                    </span>
+                  </button>
+                )}
+                <div className="qe-db-menu-sep" role="separator" />
+                {onAddRow && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-db-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onAddRow();
+                    }}
+                  >
+                    添加一行
+                  </button>
+                )}
+                {onAddColumn && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-db-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onAddColumn();
+                    }}
+                  >
+                    添加一列
+                  </button>
+                )}
+                {tableRowCount > 0 && onRemoveLastRow && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-db-menu-item is-danger"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onRemoveLastRow();
+                    }}
+                  >
+                    删除末行
+                  </button>
+                )}
+                {tableColCount > 1 && onRemoveLastColumn && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-db-menu-item is-danger"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onRemoveLastColumn();
+                    }}
+                  >
+                    删除末列
+                  </button>
+                )}
+                {hasCustomColWidths && onResetColWidths && (
+                  <>
+                    <div className="qe-db-menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="qe-db-menu-item"
+                      aria-label="重置列宽"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onResetColWidths();
+                      }}
+                    >
+                      自适应列宽
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

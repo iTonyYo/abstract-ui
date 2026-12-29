@@ -201,7 +201,20 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
     const sortedView = parsePipeTable(latest)!.db!.views!.find((v) => v.id === 'v-table');
     expect(sortedView?.sort).toEqual({ col: 1, dir: 'desc' });
 
-    const emptyCell = getByRole('textbox', { name: '第 3 行第 2 列' });
+    // No bottom `.qe-table-controls` row; row menu on grip & `⋯` menu keep all table actions accessible
+    expect(container.querySelector('.qe-table-controls')).toBeNull();
+    const grip0 = container.querySelector<HTMLElement>('[data-table-row-grip="0"]')!;
+    fireEvent.pointerDown(grip0, { button: 0, clientY: 50, pointerId: 9 });
+    fireEvent.pointerUp(window, { clientY: 50 });
+    fireEvent.click(getByRole('menuitem', { name: '在下方插入行' }));
+    rerenderLatest();
+    expect(parsePipeTable(latest)!.rows.length).toBe(4);
+
+    fireEvent.click(getByRole('button', { name: '表格更多操作' }));
+    fireEvent.click(getByRole('menuitem', { name: /筛选条件/ }));
+    expect(container.querySelector('.qe-db-table-filterbar')).not.toBeNull();
+
+    const emptyCell = getByRole('textbox', { name: '第 4 行第 2 列' });
     fireEvent.click(emptyCell);
     const wrap = container.querySelector('.qe-table-cell-edit-wrap');
     const sizer = wrap?.querySelector('.qe-table-cell-sizer');
@@ -213,7 +226,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
     // Typing into reserved row 2026/12/30 updates underlying Markdown immediately
     fireEvent.change(ta!, { target: { value: '122' } });
     rerenderLatest();
-    expect(parsePipeTable(latest)!.rows[2]![1]).toBe('122');
+    expect(parsePipeTable(latest)!.rows[3]![1]).toBe('122');
   });
 
   test('coalesceKey merges consecutive table cell edits within 450ms into a single Undo frame and ignores ⌘Z inside data-db-local-input', () => {

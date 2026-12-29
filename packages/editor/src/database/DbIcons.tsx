@@ -213,3 +213,29 @@ export function IconChevronLeft({ size = 12, className }: IconProps) {
     </SvgBase>
   );
 }
+
+export function IconMore({ size = 14, className }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <circle cx="4" cy="9" r="1.4" />
+      <circle cx="9" cy="9" r="1.4" />
+      <circle cx="14" cy="9" r="1.4" />
+    </svg>
+  );
+}
+
+export function IconFilter({ size = 12, className }: IconProps) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M2.6 4.2h12.8l-4.8 5.6v4.1l-3.2 1.3V9.8Z" />
+    </SvgBase>
+  );
+}

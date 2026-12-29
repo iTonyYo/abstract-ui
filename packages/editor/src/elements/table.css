@@ -243,7 +243,8 @@
   opacity: 0.72;
 }
 .qe-table-row-grip:hover,
-.qe-table-row-grip:focus-visible {
+.qe-table-row-grip:focus-visible,
+.qe-table-row-grip.is-visible {
   opacity: 1;
   color: var(--qe-ink);
   background: color-mix(in srgb, var(--qe-accent) 20%, var(--qe-surface-hover));
@@ -481,6 +482,8 @@
 
 /* Calm micro toolbar (same position, height, and opacity in every view) */
 .qe-db-viewbar {
+  position: relative;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -493,8 +496,10 @@
 }
 .qe-db-block:hover .qe-db-viewbar,
 .qe-db-block:focus-within .qe-db-viewbar,
-.qe-db-viewbar.is-pinned-visible {
+.qe-db-viewbar.is-pinned-visible,
+.qe-db-viewbar:has(.qe-db-popover) {
   opacity: 1;
+  z-index: 60;
 }
 .qe-db-tabs {
   display: flex;
@@ -1812,6 +1817,18 @@
   padding: 3px 8px;
   font-size: 11.5px;
   color: var(--qe-ink-secondary);
+}
+.qe-db-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--qe-border);
+}
+.qe-db-row-menu {
+  width: 168px;
+}
+.qe-db-menu-item.is-danger:hover {
+  background: rgba(248, 113, 113, 0.14);
+  color: #f87171;
 }
 .qe-db-col-menu .qe-db-menu-item.is-active {
   background: color-mix(in srgb, var(--qe-accent) 16%, transparent);

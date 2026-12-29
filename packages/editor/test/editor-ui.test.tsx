@@ -3646,7 +3646,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(bodyLines[2]).toContain('| 5 |');
     expect(bodyLines[3]).toContain('| 1 |');
 
-    // 5. Clicking "重置列宽" (`自适应列宽`) removes explicit widths cleanly
+    // 5. Clicking "重置列宽" (`自适应列宽`) inside the header `⋯` menu removes explicit widths cleanly
     rerender(
       <MarkdownEditor
         value={latest}
@@ -3655,6 +3655,9 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         }}
       />,
     );
+    const moreBtn = container.querySelector<HTMLElement>('button[aria-label="表格更多操作"]')!;
+    expect(moreBtn).not.toBeNull();
+    fireEvent.click(moreBtn);
     const resetBtn = container.querySelector<HTMLElement>('button[aria-label="重置列宽"]')!;
     expect(resetBtn).not.toBeNull();
     fireEvent.click(resetBtn);
