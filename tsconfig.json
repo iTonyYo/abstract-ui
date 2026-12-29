@@ -36,6 +36,7 @@
       "@qipao/select-field": ["./packages/select-field/src/index.ts"],
       "@qipao/range-slider": ["./packages/range-slider/src/index.ts"],
       "@qipao/setting-card": ["./packages/setting-card/src/index.ts"],
+      "@qipao/spinner": ["./packages/spinner/src/index.ts"],
       "@qipao/modal-dialog": ["./packages/modal-dialog/src/index.ts"],
       "@qipao/file-dropzone": ["./packages/file-dropzone/src/index.ts"],
       "@qipao/element-sdk": ["./packages/element-sdk/src/index.ts"],

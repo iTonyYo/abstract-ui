@@ -56,6 +56,7 @@ export default defineConfig({
         rootDir,
         'packages/setting-card/src/index.ts',
       ),
+      '@qipao/spinner': resolve(rootDir, 'packages/spinner/src/index.ts'),
       '@qipao/modal-dialog': resolve(
         rootDir,
         'packages/modal-dialog/src/index.ts',
