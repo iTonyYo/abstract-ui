@@ -40,6 +40,10 @@ export default defineConfig({
         rootDir,
         'packages/glass-icon-button/src/index.ts',
       ),
+      '@qipao/segmented-control': resolve(
+        rootDir,
+        'packages/segmented-control/src/index.ts',
+      ),
       '@qipao/range-slider': resolve(
         rootDir,
         'packages/range-slider/src/index.ts',

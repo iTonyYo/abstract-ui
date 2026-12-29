@@ -32,6 +32,7 @@
       "@qipao/class-merge": ["./packages/class-merge/src/index.ts"],
       "@qipao/action-button": ["./packages/action-button/src/index.ts"],
       "@qipao/glass-icon-button": ["./packages/glass-icon-button/src/index.ts"],
+      "@qipao/segmented-control": ["./packages/segmented-control/src/index.ts"],
       "@qipao/range-slider": ["./packages/range-slider/src/index.ts"],
       "@qipao/modal-dialog": ["./packages/modal-dialog/src/index.ts"],
       "@qipao/file-dropzone": ["./packages/file-dropzone/src/index.ts"],
