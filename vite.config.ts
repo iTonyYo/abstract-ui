@@ -40,6 +40,10 @@ export default defineConfig({
         rootDir,
         'packages/glass-icon-button/src/index.ts',
       ),
+      '@qipao/range-slider': resolve(
+        rootDir,
+        'packages/range-slider/src/index.ts',
+      ),
       '@qipao/modal-dialog': resolve(
         rootDir,
         'packages/modal-dialog/src/index.ts',
