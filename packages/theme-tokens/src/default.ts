@@ -1,0 +1,82 @@
+import {
+  DEFAULT_THEME_ID,
+  SYSTEM_FONT_HAND,
+  SYSTEM_FONT_MONO,
+  SYSTEM_FONT_SANS,
+  type VisualTheme,
+} from './schema.ts';
+
+/**
+ * Abstract UI 默认视觉风格（暗色沉静高对比表面）。
+ */
+export const DEFAULT_VISUAL_THEME: VisualTheme = {
+  id: DEFAULT_THEME_ID,
+  name: '默认视觉风格（Default）',
+  description: '暗色沉静基底、微弱明度阶梯、极窄圆角与克制主强调色',
+  colorScheme: 'dark',
+  style: 'default',
+  surface: {
+    canvas: '#000000',
+    app: '#1c1c1e',
+    elevated: '#2d2f2f',
+    keycap: '#3a3c3c',
+    control: '#444646',
+    controlHover: '#505252',
+    border: '#3c3e3e',
+    borderStrong: '#555757',
+    rail: '#242628',
+    list: '#1c1c1e',
+    cardSelected: '#2d2f2f',
+    hover: 'rgba(255, 255, 255, 0.06)',
+    selection: 'rgba(234, 81, 78, 0.24)',
+    wash: 'rgba(234, 81, 78, 0.14)',
+    washHover: 'rgba(234, 81, 78, 0.22)',
+    highlight: 'rgba(234, 81, 78, 0.2)',
+    sheetSheen: 'rgba(255, 255, 255, 0.06)',
+  },
+  text: {
+    primary: '#f5f5f7',
+    regular: '#e7e7e7',
+    secondary: '#a1a2a2',
+    muted: '#8b8d8d',
+    subtle: '#7c7e7e',
+  },
+  accent: {
+    primary: '#ea514e',
+    contrast: '#ffffff',
+    focusRing: '#ffffff',
+    soft: 'rgba(234, 81, 78, 0.14)',
+    danger: '#f87171',
+    dangerSoft: 'rgba(248, 113, 113, 0.14)',
+  },
+  cta: {
+    bg: '#f5f5f7',
+    ink: '#18191b',
+    shadow: 'rgba(0, 0, 0, 0.45)',
+    highlight: 'rgba(255, 255, 255, 0.2)',
+  },
+  font: {
+    sans: SYSTEM_FONT_SANS,
+    mono: SYSTEM_FONT_MONO,
+    hand: SYSTEM_FONT_HAND,
+  },
+  radius: {
+    control: '3px',
+    kbd: '4px',
+    window: '6px',
+    button: '8px',
+    buttonPrimary: '8px',
+    card: '10px',
+    pill: '999px',
+    modal: '14px',
+    segActive: '7px',
+  },
+  shadow: {
+    window: 'inset 0 0 1px #737474, 0px 10px 30px #000000',
+    control: 'none',
+    cta: 'none',
+    sheet: '0 24px 64px rgba(0, 0, 0, 0.48)',
+    activeCard: 'none',
+    segActive: '0 1px 2px rgba(0, 0, 0, 0.26)',
+  },
+} as const;

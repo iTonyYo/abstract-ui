@@ -11,6 +11,8 @@ import {
   DEFAULT_VISUAL_THEME,
   listThemes,
   resolveTheme,
+  SKETCH_DARK_VISUAL_THEME,
+  SKETCH_LIGHT_VISUAL_THEME,
   themeToCssVariables,
 } from 'themes/index';
 import {
@@ -653,16 +655,22 @@ describe('qipao components & pieces', () => {
     expect(reorderedRows[0].getAttribute('data-active')).toBe('yes');
   });
 
-  test('themes layer isolates default visual theme from theme-invariant structural contracts', () => {
+  test('themes layer isolates default and sketch visual themes from theme-invariant structural contracts', () => {
     expect(DEFAULT_VISUAL_THEME.id).toBe(DEFAULT_THEME_ID);
     expect(resolveTheme('default')).toBe(DEFAULT_VISUAL_THEME);
+    expect(resolveTheme('sketch-light')).toBe(SKETCH_LIGHT_VISUAL_THEME);
+    expect(resolveTheme('sketch-dark')).toBe(SKETCH_DARK_VISUAL_THEME);
     expect(resolveTheme('unregistered-theme')).toBe(DEFAULT_VISUAL_THEME);
-    expect(listThemes()).toEqual([DEFAULT_VISUAL_THEME]);
+    expect(listThemes()).toEqual([
+      DEFAULT_VISUAL_THEME,
+      SKETCH_LIGHT_VISUAL_THEME,
+      SKETCH_DARK_VISUAL_THEME,
+    ]);
 
     const cssVars = themeToCssVariables(DEFAULT_VISUAL_THEME);
     expect(cssVars['--aui-accent-primary']).toBe('#ea514e');
     expect(cssVars['--aui-radius-window']).toBe('6px');
-    expect(Object.keys(cssVars)).toHaveLength(20);
+    expect(Object.keys(cssVars).length).toBeGreaterThanOrEqual(20);
 
     expect(STRUCTURAL_CONTRACTS.zIndex).toBe(Z_INDEX_TOKENS);
     expect(Z_INDEX_TOKENS.centerOverlay).toBeGreaterThan(

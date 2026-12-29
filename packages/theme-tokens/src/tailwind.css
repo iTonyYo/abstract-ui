@@ -1,0 +1,62 @@
+/* Tailwind CSS v4 主题预设与官方变体（供 abstract-ui 与所有宿主消费） */
+
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *, [data-aui-scheme="light"], [data-aui-scheme="light"] *));
+@custom-variant sketch (&:where([data-aui-style="sketch"], [data-aui-style="sketch"] *, [data-style="sketch"], [data-style="sketch"] *));
+
+@theme inline {
+  --color-aui-canvas: var(--aui-surface-canvas);
+  --color-aui-app: var(--aui-surface-app);
+  --color-aui-rail: var(--aui-surface-rail);
+  --color-aui-list: var(--aui-surface-list);
+  --color-aui-surface: var(--aui-surface-elevated);
+  --color-aui-card-selected: var(--aui-surface-card-selected);
+  --color-aui-keycap: var(--aui-surface-keycap);
+  --color-aui-control: var(--aui-surface-control);
+  --color-aui-control-hover: var(--aui-surface-control-hover);
+  --color-aui-hover: var(--aui-surface-hover);
+  --color-aui-selection: var(--aui-surface-selection);
+  --color-aui-border: var(--aui-surface-border);
+  --color-aui-border-strong: var(--aui-surface-border-strong);
+
+  --color-aui-ink: var(--aui-text-primary);
+  --color-aui-ink-2: var(--aui-text-regular);
+  --color-aui-secondary: var(--aui-text-secondary);
+  --color-aui-muted: var(--aui-text-muted);
+  --color-aui-subtle: var(--aui-text-subtle);
+
+  --color-aui-accent: var(--aui-accent-primary);
+  --color-aui-accent-contrast: var(--aui-accent-contrast);
+  --color-aui-accent-soft: var(--aui-accent-soft);
+  --color-aui-danger: var(--aui-danger);
+  --color-aui-danger-soft: var(--aui-danger-soft);
+  --color-aui-focus-ring: var(--aui-focus-ring);
+
+  --color-aui-cta-bg: var(--aui-cta-bg);
+  --color-aui-cta-ink: var(--aui-cta-ink);
+  --color-aui-wash: var(--aui-wash);
+  --color-aui-wash-hover: var(--aui-wash-hover);
+  --color-aui-highlight: var(--aui-highlight);
+
+  --radius-aui-control: var(--aui-radius-control);
+  --radius-aui-kbd: var(--aui-radius-kbd);
+  --radius-aui-button: var(--aui-radius-button);
+  --radius-aui-button-primary: var(--aui-radius-button-primary);
+  --radius-aui-card: var(--aui-radius-card);
+  --radius-aui-pill: var(--aui-radius-pill);
+  --radius-aui-window: var(--aui-radius-window);
+  --radius-aui-modal: var(--aui-radius-modal);
+  --radius-aui-seg-active: var(--aui-radius-seg-active);
+
+  --shadow-aui-window: var(--aui-shadow-window);
+  --shadow-aui-btn: var(--aui-shadow-control);
+  --shadow-aui-cta: var(--aui-shadow-cta);
+  --shadow-aui-sheet: var(--aui-shadow-sheet);
+  --shadow-aui-active-card: var(--aui-shadow-active-card);
+  --shadow-aui-seg-active: var(--aui-shadow-seg-active);
+
+  --font-aui-sans: var(--aui-font-sans);
+  --font-aui-mono: var(--aui-font-mono);
+  --font-aui-hand: var(--aui-font-hand);
+
+  --ease-aui-standard: var(--aui-ease-standard);
+}

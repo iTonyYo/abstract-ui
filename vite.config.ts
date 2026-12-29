@@ -15,6 +15,18 @@ export default defineConfig({
       utilities: resolve(rootDir, 'src/utilities'),
       components: resolve(rootDir, 'src/qipao/components'),
       pieces: resolve(rootDir, 'src/qipao/pieces'),
+      '@qipao/theme-tokens/themes.css': resolve(
+        rootDir,
+        'packages/theme-tokens/src/themes.css',
+      ),
+      '@qipao/theme-tokens/tailwind.css': resolve(
+        rootDir,
+        'packages/theme-tokens/src/tailwind.css',
+      ),
+      '@qipao/theme-tokens': resolve(
+        rootDir,
+        'packages/theme-tokens/src/index.ts',
+      ),
       '@qipao/markdown/tag-paths': resolve(rootDir, 'packages/markdown/src/tag-paths.ts'),
       '@qipao/markdown/bear-syntax': resolve(rootDir, 'packages/markdown/src/bear-syntax.ts'),
       '@qipao/markdown': resolve(rootDir, 'packages/markdown/src/index.ts'),

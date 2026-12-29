@@ -1,1 +1,1 @@
-export { DEFAULT_VISUAL_THEME } from './theme.ts';
+export { DEFAULT_VISUAL_THEME } from '@qipao/theme-tokens';
