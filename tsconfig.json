@@ -33,6 +33,7 @@
       "@qipao/action-button": ["./packages/action-button/src/index.ts"],
       "@qipao/glass-icon-button": ["./packages/glass-icon-button/src/index.ts"],
       "@qipao/segmented-control": ["./packages/segmented-control/src/index.ts"],
+      "@qipao/toggle-switch": ["./packages/toggle-switch/src/index.ts"],
       "@qipao/text-input": ["./packages/text-input/src/index.ts"],
       "@qipao/select-field": ["./packages/select-field/src/index.ts"],
       "@qipao/range-slider": ["./packages/range-slider/src/index.ts"],
