@@ -712,6 +712,9 @@ describe('@qipao/editor Wave 1–4 UX regression matrix (15 defects + user video
     expect(taAfter.selectionStart).toBe(3);
     expect(taAfter.selectionEnd).toBe(3);
     expect(latest).toBe('| A | B |\n| --- | --- |\n| ab<br>cd | 1 |');
+    // Out-of-flow textarea + cols=1 keeps auto-layout tables from jumping width on cell activation.
+    expect(taAfter.getAttribute('cols')).toBe('1');
+    expect(taAfter.closest('.qe-table-cell-edit-wrap')?.querySelector('.qe-table-cell-sizer')).not.toBeNull();
   });
 
   test('19. CaretViewportCoordinator syncs horizontal scrollLeft inside overflowing white-space: pre code blocks', () => {
