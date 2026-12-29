@@ -1,0 +1,27 @@
+{
+  "name": "@qipao/action-button",
+  "version": "0.1.0",
+  "description": "Concrete Tailwind CSS v4 action button atom (secondary/primary/danger/ghost) supporting default & sketch themes",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@qipao/class-merge": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "package.json"
+  ]
+}

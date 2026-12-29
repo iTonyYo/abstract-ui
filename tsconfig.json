@@ -30,6 +30,7 @@
       "@qipao/theme-tokens": ["./packages/theme-tokens/src/index.ts"],
       "@qipao/theme-tokens/*": ["./packages/theme-tokens/src/*"],
       "@qipao/class-merge": ["./packages/class-merge/src/index.ts"],
+      "@qipao/action-button": ["./packages/action-button/src/index.ts"],
       "@qipao/element-sdk": ["./packages/element-sdk/src/index.ts"],
       "@qipao/element-sdk/*": ["./packages/element-sdk/src/*"],
       "@qipao/editor": ["./packages/editor/src/index.ts"],

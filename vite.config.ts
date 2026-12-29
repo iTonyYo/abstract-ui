@@ -32,6 +32,10 @@ export default defineConfig({
         rootDir,
         'packages/class-merge/src/index.ts',
       ),
+      '@qipao/action-button': resolve(
+        rootDir,
+        'packages/action-button/src/index.ts',
+      ),
       '@qipao/markdown/tag-paths': resolve(
         rootDir,
         'packages/markdown/src/tag-paths.ts',
