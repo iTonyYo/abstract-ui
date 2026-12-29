@@ -1,0 +1,16 @@
+{
+  "name": "@qipao/element-model3d",
+  "version": "1.0.0",
+  "description": "Tier-2 sandboxed 3D/CAD/point-cloud element (STL/GLB/GLTF/OBJ/3MF + PLY/PCD/XYZ/PTS + on-demand LAZ/LAS & STEP/IGES WASM workers)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "laz-perf": "0.0.7",
+    "occt-import-js": "0.0.23",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.188.0"
+  }
+}
