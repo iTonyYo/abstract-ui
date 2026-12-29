@@ -152,7 +152,9 @@ export const ScrollRail = memo(function ScrollRail({
   }, [showPreview, debouncedMarkdown]);
 
   const outlineHeadingsRef = useRef(outlineHeadings);
-  outlineHeadingsRef.current = outlineHeadings;
+  useIsomorphicLayoutEffect(() => {
+    outlineHeadingsRef.current = outlineHeadings;
+  }, [outlineHeadings]);
 
   const measureTicks = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -233,7 +235,7 @@ export const ScrollRail = memo(function ScrollRail({
       if (tickTimer !== null) window.clearTimeout(tickTimer);
       detach();
     };
-  }, [scrollContainerRef, docKey, hidden, measure, showPreview]);
+  }, [scrollContainerRef, docKey, hidden, measure, measureTicks, showPreview]);
 
   useEffect(() => {
     if (!showPreview) return;
