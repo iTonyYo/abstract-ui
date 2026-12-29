@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import type { DbChartSeriesConfig, DbTrendType } from '@qipao/markdown';
 import { DB_COLOR_SWATCHES } from './db-palettes.ts';
+import { IconChevronLeft } from './DbIcons.tsx';
 
 export interface DbSeriesInspectorProps {
   series: DbChartSeriesConfig;
@@ -38,7 +39,12 @@ export function DbSeriesInspector({
   return (
     <div className="qe-db-series-drawer" data-db-ui="">
       <div className="qe-db-sub-head">
-        <span>系列精修 · {series.label || defaultLabel}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <button type="button" className="qe-db-icon-btn" aria-label="返回" onClick={onClose}>
+            <IconChevronLeft size={12} />
+          </button>
+          <span>系列精修 · {series.label || defaultLabel}</span>
+        </span>
         <button type="button" className="qe-db-link-btn" onClick={onClose}>
           完成
         </button>

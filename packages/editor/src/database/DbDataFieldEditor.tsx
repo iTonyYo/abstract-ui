@@ -16,7 +16,6 @@ import {
   type DbRefBand,
   type DbRefLine,
   type DbTableViewConfig,
-  type DbViewType,
   type DbXScaleMode,
   type ParsedPipeTable,
 } from '@qipao/markdown';
@@ -24,6 +23,14 @@ import type { DbFloatingPanelParams } from '../types.ts';
 import type { DbResolvedPalette } from './db-palettes.ts';
 import { DbDataGridTab } from './DbDataGridTab.tsx';
 import { DbSeriesInspector } from './DbSeriesInspector.tsx';
+import {
+  DbViewIcon,
+  IconChevronRight,
+  IconClose,
+  IconGripDots,
+  IconPlus,
+  IconTranspose,
+} from './DbIcons.tsx';
 
 export interface DbDataFieldEditorProps {
   id: string;
@@ -44,21 +51,6 @@ export interface DbDataFieldEditorProps {
   onPreviewHeight?: (height: number | null) => void;
   onClose: () => void;
 }
-
-const VIEW_SHORT_LABELS: Record<DbViewType, string> = {
-  table: '表',
-  line: '折',
-  area: '面',
-  bar: '柱',
-  barh: '条',
-  scatter: '散',
-  pie: '饼',
-  donut: '环',
-  kpi: '卡',
-  cards: '格',
-  kanban: '板',
-  list: '单',
-};
 
 export function DbDataFieldEditor({
   id,
@@ -259,7 +251,7 @@ export function DbDataFieldEditor({
                     }}
                   >
                     <span className="qe-db-type-glyph" aria-hidden="true">
-                      {VIEW_SHORT_LABELS[type]}
+                      <DbViewIcon type={type} size={18} />
                     </span>
                     <span className="qe-db-type-name">{DB_VIEW_LABELS[type]}</span>
                   </button>
@@ -275,7 +267,8 @@ export function DbDataFieldEditor({
                   className={`qe-db-chip-btn${orientation === 'rows' ? ' is-active' : ''}`}
                   onClick={toggleOrientation}
                 >
-                  {orientation === 'rows' ? '行作系列' : '列作系列'} · 转置
+                  <IconTranspose size={12} />
+                  <span>{orientation === 'rows' ? '行作系列' : '列作系列'} · 转置</span>
                 </button>
               </div>
 
@@ -389,7 +382,7 @@ export function DbDataFieldEditor({
                             aria-label="拖拽排序系列"
                             onPointerDown={(ev) => startSeriesReorderDrag(pos, ev)}
                           >
-                            ⋮⋮
+                            <IconGripDots size={12} />
                           </button>
                           <span className="qe-db-legend-swatch" style={{ background: color }} />
                           <button
@@ -397,9 +390,10 @@ export function DbDataFieldEditor({
                             className="qe-db-series-name"
                             onClick={() => setEditingSeriesCol(s.col)}
                           >
-                            <span>{s.label || defLabel}</span>
+                            <span className="qe-db-series-label-text">{s.label || defLabel}</span>
                             {s.axis === 'right' && <span className="qe-db-mini-badge">右轴</span>}
                             {s.unit && <span className="qe-db-mini-badge">{s.unit}</span>}
+                            <IconChevronRight size={12} className="qe-db-series-chevron" />
                           </button>
                           <button
                             type="button"
@@ -407,7 +401,7 @@ export function DbDataFieldEditor({
                             aria-label={`移除系列 ${defLabel}`}
                             onClick={() => toggleSeriesCol(s.col)}
                           >
-                            ×
+                            <IconClose size={11} />
                           </button>
                         </div>
                       );
@@ -420,10 +414,11 @@ export function DbDataFieldEditor({
                         <button
                           key={c.col}
                           type="button"
-                          className="qe-db-chip-btn"
+                          className="qe-db-chip-btn is-dashed"
                           onClick={() => toggleSeriesCol(c.col)}
                         >
-                          + {c.label}
+                          <IconPlus size={11} />
+                          <span>{c.label}</span>
                         </button>
                       ))}
                   </div>
@@ -726,7 +721,8 @@ export function DbDataFieldEditor({
                         })
                       }
                     >
-                      + 参考线
+                      <IconPlus size={11} />
+                      <span>参考线</span>
                     </button>
                   </div>
                   {refLines.map((rl, idx) => (
@@ -779,7 +775,7 @@ export function DbDataFieldEditor({
                           patchView({ refLines: next.length > 0 ? next : undefined });
                         }}
                       >
-                        ×
+                        <IconClose size={11} />
                       </button>
                     </div>
                   ))}
@@ -798,7 +794,8 @@ export function DbDataFieldEditor({
                         })
                       }
                     >
-                      + 色带
+                      <IconPlus size={11} />
+                      <span>色带</span>
                     </button>
                   </div>
                   {refBands.map((rb, idx) => (
@@ -851,7 +848,7 @@ export function DbDataFieldEditor({
                           patchView({ refBands: next.length > 0 ? next : undefined });
                         }}
                       >
-                        ×
+                        <IconClose size={11} />
                       </button>
                     </div>
                   ))}
@@ -871,7 +868,7 @@ export function DbDataFieldEditor({
           id,
           title: activeTab === 'data' ? '编辑图表数据' : '字段与样式',
           anchor,
-          width: activeTab === 'data' ? 560 : 360,
+          width: activeTab === 'data' ? 620 : 360,
           onClose,
           children: panelBody,
         })}
@@ -884,7 +881,7 @@ export function DbDataFieldEditor({
       <div className="qe-db-drawer-inline-head">
         <span>{activeTab === 'data' ? '编辑图表数据' : '字段与样式'}</span>
         <button type="button" className="qe-db-mini-del" aria-label="关闭检查器" onClick={onClose}>
-          ×
+          <IconClose size={12} />
         </button>
       </div>
       {panelBody}

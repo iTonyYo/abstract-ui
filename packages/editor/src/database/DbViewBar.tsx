@@ -11,6 +11,7 @@ import {
   type DbTableViewConfig,
   type DbViewType,
 } from '@qipao/markdown';
+import { DbViewIcon, IconClose, IconPlus } from './DbIcons.tsx';
 
 export interface DbViewBarProps {
   views: ReadonlyArray<DbTableViewConfig>;
@@ -35,21 +36,6 @@ export interface DbViewBarProps {
   onCopyImage: () => void;
   onExportCsv: () => void;
 }
-
-const VIEW_ICON_SHORT: Record<DbViewType, string> = {
-  table: '表',
-  line: '折',
-  area: '面',
-  bar: '柱',
-  barh: '条',
-  scatter: '散',
-  pie: '饼',
-  donut: '环',
-  kpi: '卡',
-  cards: '格',
-  kanban: '板',
-  list: '单',
-};
 
 export function DbViewBar({
   views,
@@ -171,7 +157,7 @@ export function DbViewBar({
                 }}
               >
                 <span className="qe-db-tab-badge" aria-hidden="true">
-                  {VIEW_ICON_SHORT[v.type]}
+                  <DbViewIcon type={v.type} size={13} />
                 </span>
                 <span className="qe-db-tab-text">{v.name || DB_VIEW_LABELS[v.type]}</span>
               </button>
@@ -186,7 +172,7 @@ export function DbViewBar({
                     onRemoveView(v.id);
                   }}
                 >
-                  ×
+                  <IconClose size={10} />
                 </button>
               )}
             </div>
@@ -206,7 +192,7 @@ export function DbViewBar({
                 setAddOpen((v) => !v);
               }}
             >
-              +
+              <IconPlus size={12} />
             </button>
             {addOpen && (
               <div className="qe-db-popover qe-db-add-view-menu" role="menu">
@@ -222,7 +208,7 @@ export function DbViewBar({
                     }}
                   >
                     <span className="qe-db-tab-badge" aria-hidden="true">
-                      {VIEW_ICON_SHORT[type]}
+                      <DbViewIcon type={type} size={13} />
                     </span>
                     <span>{DB_VIEW_LABELS[type]}</span>
                   </button>

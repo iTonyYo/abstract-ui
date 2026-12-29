@@ -26,6 +26,7 @@ import {
   type ParsedPipeTable,
 } from '@qipao/markdown';
 import { DbCellInput } from './DbCellInput.tsx';
+import { IconClose, IconPlus } from './DbIcons.tsx';
 
 const COL_TYPE_LABELS: Record<DbColumnType, string> = {
   text: '文本',
@@ -165,7 +166,8 @@ export function DbDataGridTab({
     <div className="qe-db-data-tab" data-db-ui="">
       <div className="qe-db-data-toolbar">
         <button type="button" className="qe-db-action-btn is-primary" onClick={() => handleQuickLog(false)}>
-          + 记一笔
+          <IconPlus size={12} />
+          <span>记一笔</span>
         </button>
         <button type="button" className="qe-db-action-btn" onClick={() => handleQuickLog(true)}>
           填入今天
@@ -175,7 +177,8 @@ export function DbDataGridTab({
           className="qe-db-action-btn"
           onClick={() => setAddingCol((v) => !v)}
         >
-          + 新增字段
+          <IconPlus size={12} />
+          <span>新增字段</span>
         </button>
       </div>
 
@@ -220,10 +223,10 @@ export function DbDataGridTab({
             <tr>
               <th className="qe-db-mini-idx" aria-label="行号">#</th>
               {table.headers.map((h, ci) => {
-                const meta = table.db?.columns?.[String(ci)];
+                const isNumeric = (colTypes[ci] ?? 'text') === 'number';
                 const isEditingHead = editing?.row === -1 && editing.col === ci;
                 return (
-                  <th key={ci}>
+                  <th key={ci} className={isNumeric ? 'is-num-col' : undefined}>
                     <div className="qe-db-mini-th-top">
                       <select
                         className="qe-db-mini-type-select"
@@ -239,24 +242,10 @@ export function DbDataGridTab({
                           </option>
                         ))}
                       </select>
-                      <select
-                        className="qe-db-mini-type-select"
-                        aria-label={`第 ${ci + 1} 列汇总`}
-                        value={meta?.summary ?? 'none'}
-                        onChange={(ev) =>
-                          updateColMeta(ci, { summary: ev.currentTarget.value as DbSummaryType })
-                        }
-                      >
-                        {(Object.keys(SUMMARY_LABELS) as DbSummaryType[]).map((s) => (
-                          <option key={s} value={s}>
-                            {SUMMARY_LABELS[s]}
-                          </option>
-                        ))}
-                      </select>
                       {table.headers.length > 1 && (
                         <button
                           type="button"
-                          className="qe-db-mini-del"
+                          className="qe-db-mini-del qe-db-mini-th-del"
                           aria-label={`删除列 ${h}`}
                           title="删除此列"
                           onClick={() =>
@@ -265,7 +254,7 @@ export function DbDataGridTab({
                             })
                           }
                         >
-                          ×
+                          <IconClose size={10} />
                         </button>
                       )}
                     </div>
@@ -273,7 +262,7 @@ export function DbDataGridTab({
                       <DbCellInput
                         value={h}
                         ariaLabel={`编辑表头 ${ci + 1}`}
-                        align="start"
+                        align={isNumeric ? 'right' : 'start'}
                         readOnly={false}
                         localDraft
                         onChangeValue={(nextVal) =>
@@ -287,7 +276,7 @@ export function DbDataGridTab({
                       />
                     ) : (
                       <div
-                        className="qe-table-cell-view"
+                        className={`qe-table-cell-view qe-db-mini-th-title${!h.trim() ? ' is-placeholder' : ''}`}
                         role="textbox"
                         tabIndex={0}
                         onClick={() => setEditing({ row: -1, col: ci })}
@@ -302,12 +291,12 @@ export function DbDataGridTab({
           </thead>
           <tbody>
             {table.rows.map((row, ri) => (
-              <tr key={ri}>
+              <tr key={ri} className="qe-db-mini-row">
                 <td className="qe-db-mini-idx">
-                  <span>{ri + 1}</span>
+                  <span className="qe-db-mini-row-num">{ri + 1}</span>
                   <button
                     type="button"
-                    className="qe-db-mini-del"
+                    className="qe-db-mini-del qe-db-mini-row-del"
                     aria-label={`删除第 ${ri + 1} 行`}
                     title="删除此行"
                     onClick={() =>
@@ -316,19 +305,20 @@ export function DbDataGridTab({
                       })
                     }
                   >
-                    ×
+                    <IconClose size={10} />
                   </button>
                 </td>
                 {table.headers.map((_, ci) => {
                   const val = row[ci] ?? '';
+                  const isNumeric = (colTypes[ci] ?? 'text') === 'number';
                   const isEditingCell = editing?.row === ri && editing.col === ci;
                   return (
-                    <td key={ci}>
+                    <td key={ci} className={isNumeric ? 'is-num-col' : undefined}>
                       {isEditingCell ? (
                         <DbCellInput
                           value={val}
                           ariaLabel={`编辑第 ${ri + 1} 行第 ${ci + 1} 列`}
-                          align="start"
+                          align={isNumeric ? 'right' : 'start'}
                           readOnly={false}
                           localDraft
                           onChangeValue={(nextVal) =>
@@ -372,6 +362,33 @@ export function DbDataGridTab({
               </tr>
             ))}
           </tbody>
+          <tfoot>
+            <tr className="qe-db-mini-summary-foot">
+              <td className="qe-db-mini-idx" title="汇总行">Σ</td>
+              {table.headers.map((_, ci) => {
+                const meta = table.db?.columns?.[String(ci)];
+                const isNumeric = (colTypes[ci] ?? 'text') === 'number';
+                return (
+                  <td key={ci} className={isNumeric ? 'is-num-col' : undefined}>
+                    <select
+                      className="qe-db-mini-type-select qe-db-mini-summary-select"
+                      aria-label={`第 ${ci + 1} 列汇总`}
+                      value={meta?.summary ?? 'none'}
+                      onChange={(ev) =>
+                        updateColMeta(ci, { summary: ev.currentTarget.value as DbSummaryType })
+                      }
+                    >
+                      {(Object.keys(SUMMARY_LABELS) as DbSummaryType[]).map((s) => (
+                        <option key={s} value={s}>
+                          {SUMMARY_LABELS[s]}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                );
+              })}
+            </tr>
+          </tfoot>
         </table>
       </div>
 
@@ -425,7 +442,8 @@ export function DbDataGridTab({
               })
             }
           >
-            + 添加
+            <IconPlus size={11} />
+            <span>添加</span>
           </button>
         </div>
         {filters.map((f, idx) => (
@@ -474,13 +492,13 @@ export function DbDataGridTab({
                 onUpdateView({ filters: next.length > 0 ? next : undefined });
               }}
             >
-              ×
+              <IconClose size={11} />
             </button>
           </div>
         ))}
       </div>
 
-      <div className="qe-db-footnote">提示：支持直接从 Excel / Apple Numbers 复制多行多列粘贴进任意单元格。</div>
+      <div className="qe-db-data-tip">提示：支持直接从 Excel / Apple Numbers 复制多行多列粘贴进任意单元格。</div>
     </div>
   );
 }
