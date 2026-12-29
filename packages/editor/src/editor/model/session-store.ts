@@ -219,19 +219,22 @@ export function useEditorSession({
         }
         if (hist.cursor < hist.stack.length - 1) hist.stack = hist.stack.slice(0, hist.cursor + 1);
         const top = hist.stack[hist.cursor]!;
+        const keyMatched =
+          Boolean(afterCursor.coalesceKey) && top.coalesceKey === afterCursor.coalesceKey;
         const canCoalesce =
           kind === 'typing' &&
           top.kind === 'typing' &&
           hist.cursor > 0 &&
           now - top.ts <= DOC_UNDO_COALESCE_MS &&
-          top.activeIndex === afterCursor.activeIndex &&
-          top.virtualEmptyIndex === afterCursor.virtualEmptyIndex &&
-          afterCursor.selStart === afterCursor.selEnd &&
-          top.selStart === top.selEnd &&
-          ((nextValue.length > top.value.length &&
-            afterCursor.selStart === top.selStart + (nextValue.length - top.value.length)) ||
-            (nextValue.length < top.value.length &&
-              afterCursor.selStart === top.selStart - (top.value.length - nextValue.length)));
+          (keyMatched ||
+            (top.activeIndex === afterCursor.activeIndex &&
+              top.virtualEmptyIndex === afterCursor.virtualEmptyIndex &&
+              afterCursor.selStart === afterCursor.selEnd &&
+              top.selStart === top.selEnd &&
+              ((nextValue.length > top.value.length &&
+                afterCursor.selStart === top.selStart + (nextValue.length - top.value.length)) ||
+                (nextValue.length < top.value.length &&
+                  afterCursor.selStart === top.selStart - (top.value.length - nextValue.length)))));
         const frame: DocUndoFrame = { value: nextValue, ...afterCursor, ts: now, kind };
         if (canCoalesce) hist.stack[hist.cursor] = frame;
         else {
@@ -275,12 +278,18 @@ export function useEditorSession({
       }
       if (tx.bumpSyncRev) setSyncRev((r) => r + 1);
       if (tx.nextValue !== undefined && !readOnly) {
-        emitLocalChange(
-          tx.nextValue,
-          tx.undoKind ?? 'boundary',
-          tx.afterCursor ?? { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
-          tx.beforeCursor,
-        );
+        const after: DocUndoCursor = tx.afterCursor
+          ? tx.coalesceKey && !tx.afterCursor.coalesceKey
+            ? { ...tx.afterCursor, coalesceKey: tx.coalesceKey }
+            : tx.afterCursor
+          : {
+              activeIndex: null,
+              selStart: 0,
+              selEnd: 0,
+              virtualEmptyIndex: null,
+              ...(tx.coalesceKey ? { coalesceKey: tx.coalesceKey } : {}),
+            };
+        emitLocalChange(tx.nextValue, tx.undoKind ?? 'boundary', after, tx.beforeCursor);
       }
       return tx.handled ?? true;
     },

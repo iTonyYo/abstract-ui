@@ -111,6 +111,9 @@ export function useGlobalEditorShortcuts({
 
       const histCmd = resolveUndoRedoShortcut(ev);
       if (histCmd) {
+        if (target instanceof Element && target.closest('[data-db-local-input]')) {
+          return;
+        }
         const isSourceTa = mode === 'source' && target === sourceTextareaRef.current;
         if (mode === 'live' || isSourceTa) {
           ev.preventDefault();

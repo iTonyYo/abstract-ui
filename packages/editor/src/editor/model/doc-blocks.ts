@@ -81,6 +81,7 @@ export interface DocUndoCursor {
   selStart: number;
   selEnd: number;
   virtualEmptyIndex: number | null;
+  coalesceKey?: string;
 }
 
 export interface DocUndoFrame extends DocUndoCursor {

@@ -15,6 +15,18 @@ import {
   MATH_SINGLE_LINE_RE,
   TODO_LINE_RE,
 } from './grammar.ts';
+import {
+  healDbMetaWithTable,
+  parseDbTableMeta,
+  remapDbMetaOnColumnInsert,
+  remapDbMetaOnColumnMove,
+  remapDbMetaOnColumnRemove,
+  remapDbMetaOnRowInsert,
+  remapDbMetaOnRowMove,
+  remapDbMetaOnRowRemove,
+  serializePipeTableMetaComment,
+  type DbTableMeta,
+} from './db-table.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Image resize metadata (`<!-- {"width":562} -->`)                            */
@@ -360,30 +372,81 @@ export interface ParsedPipeTable {
   rows: string[][];
   /** Optional explicit column widths in CSS pixels (`48..1600`), or `null` for auto-sized columns. */
   colWidths?: Array<number | null>;
+  /** Optional inline database metadata (column types, views, chart configs). */
+  db?: DbTableMeta;
+  /** Preserved unknown top-level metadata keys for forward compatibility. */
+  rawMetaExtra?: Record<string, unknown>;
 }
 
 const TABLE_META_COMMENT_LINE_RE =
-  /^[ \t]*<!--\s*(\{\s*"colWidths"\s*:\s*\[[^\]]*\]\s*\})\s*-->[ \t]*$/;
+  /^[ \t]*<!--\s*(\{[^\r\n]*\})\s*-->[ \t]*$/;
+const TABLE_META_FALLBACK_COMMENT_RE =
+  /^[ \t]*<!--\s*(\{[^\r\n]*)\s*-->[ \t]*$/;
 
 export function isPipeTableMetaCommentLine(line: string): boolean {
-  return TABLE_META_COMMENT_LINE_RE.test(line ?? '');
+  const m = TABLE_META_FALLBACK_COMMENT_RE.exec(line ?? '');
+  if (!m?.[1]) return false;
+  if (TABLE_META_COMMENT_LINE_RE.test(line ?? '')) {
+    try {
+      const parsed = JSON.parse(m[1]) as unknown;
+      return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+    } catch {
+      return m[1].includes('"colWidths"') || m[1].includes('"db"');
+    }
+  }
+  return m[1].includes('"colWidths"') || m[1].includes('"db"');
 }
 
-function parseTableColWidthsComment(
+function parseTableMetaComment(
   line: string,
   colCount: number,
-): Array<number | null> | undefined {
-  const m = TABLE_META_COMMENT_LINE_RE.exec(line);
-  if (!m?.[1]) return undefined;
+): {
+  colWidths?: Array<number | null>;
+  db?: DbTableMeta;
+  rawMetaExtra?: Record<string, unknown>;
+} {
+  const m = TABLE_META_FALLBACK_COMMENT_RE.exec(line);
+  if (!m?.[1]) return {};
   try {
-    const parsed = JSON.parse(m[1]) as { colWidths?: unknown };
-    if (!Array.isArray(parsed.colWidths)) return undefined;
-    return normalizeColWidths(
-      parsed.colWidths as ReadonlyArray<number | null | undefined>,
-      colCount,
-    );
+    const parsed = JSON.parse(m[1]) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const rec = parsed as Record<string, unknown>;
+    const colWidths = Array.isArray(rec.colWidths)
+      ? normalizeColWidths(
+          rec.colWidths as ReadonlyArray<number | null | undefined>,
+          colCount,
+        )
+      : undefined;
+    const db = rec.db !== undefined ? parseDbTableMeta(rec.db) : undefined;
+    const rawMetaExtra: Record<string, unknown> = {};
+    for (const k of Object.keys(rec).sort()) {
+      if (k !== 'colWidths' && k !== 'db' && rec[k] !== undefined) {
+        rawMetaExtra[k] = rec[k];
+      }
+    }
+    return {
+      ...(colWidths ? { colWidths } : {}),
+      ...(db ? { db } : {}),
+      ...(Object.keys(rawMetaExtra).length > 0 ? { rawMetaExtra } : {}),
+    };
   } catch {
-    return undefined;
+    // Safe degradation: salvage valid `"colWidths":[...]` even when `"db"` JSON is corrupted.
+    const cwMatch = /"colWidths"\s*:\s*(\[[^\]]*\])/.exec(m[1]);
+    if (cwMatch?.[1]) {
+      try {
+        const arr = JSON.parse(cwMatch[1]) as unknown;
+        if (Array.isArray(arr)) {
+          const colWidths = normalizeColWidths(
+            arr as ReadonlyArray<number | null | undefined>,
+            colCount,
+          );
+          if (colWidths) return { colWidths };
+        }
+      } catch {
+        // fall through to plain table degradation
+      }
+    }
+    return {};
   }
 }
 
@@ -459,10 +522,20 @@ export function parsePipeTable(raw: string): ParsedPipeTable | null {
     while (cells.length < colCount) cells.push('');
     return cells.slice(0, colCount);
   });
-  const colWidths = trailingMetaLine
-    ? parseTableColWidthsComment(trailingMetaLine, colCount)
+  const parsedMeta = trailingMetaLine
+    ? parseTableMetaComment(trailingMetaLine, colCount)
+    : {};
+  const healedDb = parsedMeta.db
+    ? healDbMetaWithTable(parsedMeta.db, headers, rows)
     : undefined;
-  return colWidths ? { headers, alignments, rows, colWidths } : { headers, alignments, rows };
+  return {
+    headers,
+    alignments,
+    rows,
+    ...(parsedMeta.colWidths ? { colWidths: parsedMeta.colWidths } : {}),
+    ...(healedDb ? { db: healedDb } : {}),
+    ...(parsedMeta.rawMetaExtra ? { rawMetaExtra: parsedMeta.rawMetaExtra } : {}),
+  };
 }
 
 function escapeCell(value: string): string {
@@ -501,8 +574,13 @@ export function serializePipeTable(table: ParsedPipeTable): string {
   }).join(' | ')} |`;
   const lines = [normRow(table.headers), sepRow, ...table.rows.map(normRow)];
   const widths = normalizeColWidths(table.colWidths, colCount);
-  if (widths) {
-    lines.push(`<!-- ${JSON.stringify({ colWidths: widths })} -->`);
+  const metaComment = serializePipeTableMetaComment({
+    colWidths: widths,
+    db: table.db,
+    extra: table.rawMetaExtra,
+  });
+  if (metaComment) {
+    lines.push(metaComment);
   }
   return lines.join('\n');
 }
@@ -516,56 +594,141 @@ export function updateTableCell(
   if (colIndex < 0 || colIndex >= table.headers.length) return table;
   if (rowIndex === -1) {
     const headers = table.headers.map((h, i) => (i === colIndex ? value : h));
-    return { ...table, headers };
+    let nextDb = table.db;
+    if (nextDb) {
+      const nextCols = nextDb.columns
+        ? {
+            ...nextDb.columns,
+            ...(nextDb.columns[String(colIndex)]
+              ? { [String(colIndex)]: { ...nextDb.columns[String(colIndex)]!, header: value } }
+              : {}),
+          }
+        : undefined;
+      const nextViews = nextDb.views?.map((v) =>
+        v.orientation === 'rows' || !v.series
+          ? v
+          : {
+              ...v,
+              series: v.series.map((s) => (s.col === colIndex ? { ...s, header: value } : s)),
+            },
+      );
+      nextDb = {
+        ...nextDb,
+        ...(nextCols ? { columns: nextCols } : {}),
+        ...(nextViews ? { views: nextViews } : {}),
+      };
+    }
+    return {
+      ...table,
+      headers,
+      ...(nextDb ? { db: nextDb } : {}),
+    };
   }
   if (rowIndex < 0 || rowIndex >= table.rows.length) return table;
   const rows = table.rows.map((row, r) =>
     r === rowIndex ? row.map((c, ci) => (ci === colIndex ? value : c)) : row,
   );
-  return { ...table, rows };
+  let nextDb = table.db;
+  if (colIndex === 0 && nextDb?.views?.some((v) => v.orientation === 'rows')) {
+    nextDb = {
+      ...nextDb,
+      views: nextDb.views.map((v) =>
+        v.orientation !== 'rows' || !v.series
+          ? v
+          : {
+              ...v,
+              series: v.series.map((s) => (s.col === rowIndex ? { ...s, header: value } : s)),
+            },
+      ),
+    };
+  }
+  return {
+    ...table,
+    rows,
+    ...(nextDb ? { db: nextDb } : {}),
+  };
+}
+
+export function insertTableRowAt(
+  table: ParsedPipeTable,
+  insertAt: number,
+  rowValues?: ReadonlyArray<string>,
+): ParsedPipeTable {
+  const at = Math.max(0, Math.min(table.rows.length, insertAt));
+  const newRow = Array.from({ length: table.headers.length }, (_, ci) => rowValues?.[ci] ?? '');
+  const nextRows = [...table.rows.slice(0, at), newRow, ...table.rows.slice(at)];
+  const nextDb = remapDbMetaOnRowInsert(table.db, at, nextRows);
+  return {
+    ...table,
+    rows: nextRows,
+    ...(nextDb ? { db: nextDb } : {}),
+  };
 }
 
 export function addTableRow(table: ParsedPipeTable): ParsedPipeTable {
-  return {
-    ...table,
-    rows: [...table.rows, table.headers.map(() => '')],
-  };
+  return insertTableRowAt(table, table.rows.length);
 }
 
 export function removeTableRow(table: ParsedPipeTable, rowIndex: number): ParsedPipeTable {
   if (rowIndex < 0 || rowIndex >= table.rows.length) return table;
+  const nextRows = table.rows.filter((_, idx) => idx !== rowIndex);
+  const nextDb = remapDbMetaOnRowRemove(table.db, rowIndex, nextRows);
   return {
     ...table,
-    rows: table.rows.filter((_, idx) => idx !== rowIndex),
+    rows: nextRows,
+    ...(nextDb ? { db: nextDb } : {}),
+  };
+}
+
+export function insertTableColumnAt(
+  table: ParsedPipeTable,
+  insertAt: number,
+  title = '列',
+): ParsedPipeTable {
+  const at = Math.max(0, Math.min(table.headers.length, insertAt));
+  const nextHeaders = [...table.headers.slice(0, at), title, ...table.headers.slice(at)];
+  const nextAligns = [...table.alignments.slice(0, at), null, ...table.alignments.slice(at)];
+  const nextRows = table.rows.map((r) => [...r.slice(0, at), '', ...r.slice(at)]);
+  const nextWidths = normalizeColWidths(
+    table.colWidths
+      ? [...table.colWidths.slice(0, at), null, ...table.colWidths.slice(at)]
+      : undefined,
+    nextHeaders.length,
+  );
+  const nextDb = remapDbMetaOnColumnInsert(table.db, at, nextHeaders);
+  return {
+    headers: nextHeaders,
+    alignments: nextAligns,
+    rows: nextRows,
+    ...(nextWidths ? { colWidths: nextWidths } : {}),
+    ...(nextDb ? { db: nextDb } : {}),
+    ...(table.rawMetaExtra ? { rawMetaExtra: table.rawMetaExtra } : {}),
   };
 }
 
 export function addTableColumn(table: ParsedPipeTable, title = '列'): ParsedPipeTable {
-  const nextWidths = normalizeColWidths(
-    table.colWidths ? [...table.colWidths, null] : undefined,
-    table.headers.length + 1,
-  );
-  return {
-    headers: [...table.headers, title],
-    alignments: [...table.alignments, null],
-    rows: table.rows.map((r) => [...r, '']),
-    ...(nextWidths ? { colWidths: nextWidths } : {}),
-  };
+  return insertTableColumnAt(table, table.headers.length, title);
 }
 
 export function removeTableColumn(table: ParsedPipeTable, colIndex: number): ParsedPipeTable {
   if (table.headers.length <= 1 || colIndex < 0 || colIndex >= table.headers.length) {
     return table;
   }
+  const nextHeaders = table.headers.filter((_, i) => i !== colIndex);
+  const nextAligns = table.alignments.filter((_, i) => i !== colIndex);
+  const nextRows = table.rows.map((r) => r.filter((_, i) => i !== colIndex));
   const nextWidths = normalizeColWidths(
     table.colWidths ? table.colWidths.filter((_, i) => i !== colIndex) : undefined,
-    table.headers.length - 1,
+    nextHeaders.length,
   );
+  const nextDb = remapDbMetaOnColumnRemove(table.db, colIndex, nextHeaders);
   return {
-    headers: table.headers.filter((_, i) => i !== colIndex),
-    alignments: table.alignments.filter((_, i) => i !== colIndex),
-    rows: table.rows.map((r) => r.filter((_, i) => i !== colIndex)),
+    headers: nextHeaders,
+    alignments: nextAligns,
+    rows: nextRows,
     ...(nextWidths ? { colWidths: nextWidths } : {}),
+    ...(nextDb ? { db: nextDb } : {}),
+    ...(table.rawMetaExtra ? { rawMetaExtra: table.rawMetaExtra } : {}),
   };
 }
 
@@ -578,8 +741,25 @@ export function setTableColumnWidths(
     headers: [...table.headers],
     alignments: [...table.alignments],
     rows: table.rows.map((r) => [...r]),
+    ...(table.db ? { db: table.db } : {}),
+    ...(table.rawMetaExtra ? { rawMetaExtra: table.rawMetaExtra } : {}),
   };
   if (nextWidths) copy.colWidths = nextWidths;
+  return copy;
+}
+
+export function setTableDbMeta(
+  table: ParsedPipeTable,
+  db: DbTableMeta | undefined,
+): ParsedPipeTable {
+  const copy: ParsedPipeTable = {
+    headers: [...table.headers],
+    alignments: [...table.alignments],
+    rows: table.rows.map((r) => [...r]),
+    ...(table.colWidths ? { colWidths: [...table.colWidths] } : {}),
+    ...(table.rawMetaExtra ? { rawMetaExtra: table.rawMetaExtra } : {}),
+  };
+  if (db) copy.db = db;
   return copy;
 }
 
@@ -623,11 +803,14 @@ export function moveTableColumn(
         colCount,
       )
     : undefined;
+  const nextDb = remapDbMetaOnColumnMove(table.db, fromColIndex, toColIndex, nextHeaders);
   return {
     headers: nextHeaders,
     alignments: nextAligns,
     rows: nextRows,
     ...(nextWidths ? { colWidths: nextWidths } : {}),
+    ...(nextDb ? { db: nextDb } : {}),
+    ...(table.rawMetaExtra ? { rawMetaExtra: table.rawMetaExtra } : {}),
   };
 }
 
@@ -647,9 +830,12 @@ export function moveTableRow(
   ) {
     return table;
   }
+  const nextRows = reorderItem(table.rows, fromRowIndex, toRowIndex);
+  const nextDb = remapDbMetaOnRowMove(table.db, fromRowIndex, toRowIndex, nextRows);
   return {
     ...table,
-    rows: reorderItem(table.rows, fromRowIndex, toRowIndex),
+    rows: nextRows,
+    ...(nextDb ? { db: nextDb } : {}),
   };
 }
 

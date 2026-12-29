@@ -16,6 +16,7 @@ import {
   DEFAULT_EDITOR_LABELS,
   type AnnotationAnchorRect,
   type AnnotationDraft,
+  type DbFloatingPanelParams,
   type EditorAnnotation,
   type EditorLabels,
   type EditorMode,
@@ -58,6 +59,10 @@ export interface MarkdownEditorProps {
   mode?: EditorMode;
   readOnly?: boolean;
   colorScheme?: 'dark' | 'light';
+  themePalette?: string;
+  editorStyle?: 'default' | 'sketch';
+  hasLivePeers?: boolean;
+  renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
   className?: string;
   placeholder?: string;
   labels?: EditorLabels;
@@ -92,7 +97,8 @@ export interface MarkdownEditorProps {
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
   const {
-    value, onChange, mode = 'live', readOnly = false, colorScheme, className, placeholder,
+    value, onChange, mode = 'live', readOnly = false, colorScheme, themePalette, editorStyle,
+    hasLivePeers, renderFloatingPanel, className, placeholder,
     labels = DEFAULT_EDITOR_LABELS, wikiSuggestions = [], isWikiLinkResolved, onWikiLinkClick,
     onTagClick, onUploadImage, editorRef: hostEditorRef, onFlush, onDragOverExternal,
     onDropExternal, onDragLeaveExternal, annotations, onRequestTagSelection, onAnnotationClick,
@@ -195,8 +201,17 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     });
   }, []);
   const commitBlock = useCallback(
-    (index: number, nextRaw: string, undoKind: 'typing' | 'boundary' = 'boundary') => {
-      if (!readOnly) session.applyTransaction(txCommitBlock(doc, index, nextRaw, session.getSnapshot().activeSel, undoKind));
+    (
+      index: number,
+      nextRaw: string,
+      undoKind: 'typing' | 'boundary' = 'boundary',
+      coalesceKey?: string,
+    ) => {
+      if (!readOnly) {
+        session.applyTransaction(
+          txCommitBlock(doc, index, nextRaw, session.getSnapshot().activeSel, undoKind, undefined, undefined, coalesceKey),
+        );
+      }
     },
     [doc, readOnly, session],
   );
@@ -268,7 +283,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   });
 
   const rowCallbacks = useMemo<EditorRowCallbacks>(() => ({
-    commitBlock: (i, raw, k) => latestCallbacksRef.current.commitBlock(i, raw, k),
+    commitBlock: (i, raw, k, ck) => latestCallbacksRef.current.commitBlock(i, raw, k, ck),
     deleteBlock: (i, r) => latestCallbacksRef.current.deleteBlock(i, r),
     enterBlock: (i, ev) => latestCallbacksRef.current.enterBlock(i, ev),
     focusGapAfter: (i) => latestCallbacksRef.current.focusGapAfter(i),
@@ -331,7 +346,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         onBlur={(ev) => {
           const rel = ev.relatedTarget as HTMLElement | null;
           if (!ev.currentTarget.contains(rel)) {
-            if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette], [data-md-code-lang-menu]')) session.flush();
+            if (rel && !rel.closest('[data-qe-format-bar], [data-md-selection-toolbar], [data-md-mark-palette], [data-md-code-lang-menu], [data-db-ui], [data-db-inspector]')) session.flush();
             onFlush?.();
           }
         }}
@@ -381,7 +396,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               onWikiQuery={setWikiQuery} onUploadImage={onUploadImage} onInsertImageFiles={dnd.handleInsertImageFiles}
             />
           ) : undefined;
-          return [...blanks, <EditorBlockRow key={meta.renderKey} block={block} index={index} readOnly={readOnly} revealHighlightSyntax={revealHighlightSyntax} colorScheme={colorScheme} isSoftNext={cursor.kind === 'gap' && cursor.join === '\n' && cursor.insertAt === index + 1 && block.kind === 'paragraph'} canFold={canFold} isFolded={isFolded} isFlash={flashBlockIndices.has(index)} headingMenuOpen={headingMenu?.index === index} wbKey={meta.wbKey} whiteboardViewMode={meta.wbKey ? whiteboardModeMap?.[meta.wbKey] : undefined} smartLazyImages={smartLazyImages} imageDims={imageDims} imageDimsSig={imageDimsSig} allImageWidths={allImageWidths} allImageWidthsKey={allImageWidthsKey} exportMetaDefaults={exportMetaDefaults} annotationSig={meta.annotationSig} standaloneImageMeta={meta.standaloneImageMeta} imageRowMetas={meta.imageRowMetas} hasWikiLinkClick={Boolean(onWikiLinkClick)} isWikiLinkResolved={isWikiLinkResolved} hasOpenGallery={Boolean(onOpenGallery)} hasRequestTag={Boolean(onRequestTagSelection)} hasAnnotationClick={Boolean(onAnnotationClick)} hasUploadImage={Boolean(onUploadImage)} isActive={isRowActive} activeContent={activeContent} labels={labels} callbacks={rowCallbacks} />];
+          return [...blanks, <EditorBlockRow key={meta.renderKey} block={block} index={index} readOnly={readOnly} revealHighlightSyntax={revealHighlightSyntax} colorScheme={colorScheme} themePalette={themePalette} editorStyle={editorStyle} hasLivePeers={hasLivePeers} renderFloatingPanel={renderFloatingPanel} isSoftNext={cursor.kind === 'gap' && cursor.join === '\n' && cursor.insertAt === index + 1 && block.kind === 'paragraph'} canFold={canFold} isFolded={isFolded} isFlash={flashBlockIndices.has(index)} headingMenuOpen={headingMenu?.index === index} wbKey={meta.wbKey} whiteboardViewMode={meta.wbKey ? whiteboardModeMap?.[meta.wbKey] : undefined} smartLazyImages={smartLazyImages} imageDims={imageDims} imageDimsSig={imageDimsSig} allImageWidths={allImageWidths} allImageWidthsKey={allImageWidthsKey} exportMetaDefaults={exportMetaDefaults} annotationSig={meta.annotationSig} standaloneImageMeta={meta.standaloneImageMeta} imageRowMetas={meta.imageRowMetas} hasWikiLinkClick={Boolean(onWikiLinkClick)} isWikiLinkResolved={isWikiLinkResolved} hasOpenGallery={Boolean(onOpenGallery)} hasRequestTag={Boolean(onRequestTagSelection)} hasAnnotationClick={Boolean(onAnnotationClick)} hasUploadImage={Boolean(onUploadImage)} isActive={isRowActive} activeContent={activeContent} labels={labels} callbacks={rowCallbacks} />];
         })}
         {doc.blocks.length > 0 && renderBlankSlots(doc.blocks.length, countExtraBlankLines(doc.tail), 'tail-sp')}
         {!readOnly && <div className="qe-bottom-hit-zone" data-md-bottom-hit-zone="" aria-hidden="true" onClick={focus.focusBottomCanvas} />}

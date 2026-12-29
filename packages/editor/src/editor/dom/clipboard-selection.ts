@@ -53,7 +53,7 @@ function resolveEndpointOrFallback(
 }
 
 const EMBEDDED_NON_MARKDOWN_SELECTOR =
-  'input, textarea, select, [data-pdf-reader], [data-wb-root], [data-wb-editor-overlay], [data-wb-fullscreen-overlay]';
+  'input, textarea, select, [data-pdf-reader], [data-wb-root], [data-wb-editor-overlay], [data-wb-fullscreen-overlay], [data-db-ui], [data-db-inspector]';
 
 function nodeElement(node: Node | EventTarget | null): Element | null {
   if (!node || typeof (node as Node).nodeType !== 'number') return null;

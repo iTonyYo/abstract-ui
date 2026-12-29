@@ -55,6 +55,15 @@ export interface EditorAnnotation {
   updatedAt: string;
 }
 
+export interface DbFloatingPanelParams {
+  id: string;
+  title: string;
+  anchor: HTMLElement | null;
+  width?: number;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
 export interface AnnotationDraft {
   kind: AnnotationTargetKind;
   excerpt: string;

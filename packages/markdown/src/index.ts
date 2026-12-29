@@ -5,6 +5,7 @@ export * from './hashtags.ts';
 export * from './guide-markdown.ts';
 export * from './markdown-title.ts';
 export * from './markdown-editor.ts';
+export * from './db-table.ts';
 export * from './bear-syntax.ts';
 export * from './markdown-blocks.ts';
 export * from './markdown-inline-live.ts';

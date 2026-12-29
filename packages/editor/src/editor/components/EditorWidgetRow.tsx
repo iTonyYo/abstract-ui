@@ -15,7 +15,7 @@ import { isVideoMediaUrl } from '../../VideoBlock.tsx';
 import { TableBlockEditor } from '../../TableBlockEditor.tsx';
 import { WhiteboardBlock, isWhiteboardCodeBlock, type WhiteboardViewMode } from '../../WhiteboardBlock.tsx';
 import type { ImageExportMetadata } from '../../whiteboard-export.ts';
-import type { EditorLabels } from '../../types.ts';
+import type { DbFloatingPanelParams, EditorLabels } from '../../types.ts';
 import {
   getCachedBearAttachmentLine,
   getCachedBearImageLine,
@@ -24,7 +24,12 @@ import {
 } from '../model/render-meta.ts';
 
 export interface EditorRowCallbacks {
-  commitBlock: (index: number, nextRaw: string, undoKind?: 'typing' | 'boundary') => void;
+  commitBlock: (
+    index: number,
+    nextRaw: string,
+    undoKind?: 'typing' | 'boundary',
+    coalesceKey?: string,
+  ) => void;
   deleteBlock: (index: number, resetFocus?: boolean) => void;
   enterBlock: (index: number, ev?: React.MouseEvent<HTMLElement>) => void;
   focusGapAfter: (index: number) => void;
@@ -58,6 +63,10 @@ export interface TryRenderWidgetProps {
   readOnly: boolean;
   revealHighlightSyntax: boolean;
   colorScheme?: 'dark' | 'light';
+  themePalette?: string;
+  editorStyle?: 'default' | 'sketch';
+  hasLivePeers?: boolean;
+  renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
   flashCls: string;
   flashAttr?: string;
   wbKey: string;
@@ -131,14 +140,23 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
       <div className={`qe-block-row${flashCls}`} data-kind="table" data-block-index={index} data-md-flash={flashAttr}>
         <TableBlockEditor
           raw={block.raw}
+          blockIndex={index}
           readOnly={readOnly}
           revealHighlightSyntax={revealHighlightSyntax}
+          colorScheme={p.colorScheme}
+          themePalette={p.themePalette}
+          editorStyle={p.editorStyle}
+          exportMetaDefaults={p.exportMetaDefaults}
+          hasLivePeers={p.hasLivePeers}
+          renderFloatingPanel={p.renderFloatingPanel}
           labels={labels}
           onTagClick={callbacks.onTagClick}
           onWikiLinkClick={p.hasWikiLinkClick ? callbacks.onWikiLinkClick : undefined}
           onExitBelow={() => callbacks.openLineBelow(index)}
           onExitAbove={() => callbacks.openLineAbove(index)}
-          onChange={(nextRaw) => callbacks.commitBlock(index, nextRaw)}
+          onChange={(nextRaw, meta) =>
+            callbacks.commitBlock(index, nextRaw, meta?.undoKind, meta?.coalesceKey)
+          }
         />
       </div>
     );

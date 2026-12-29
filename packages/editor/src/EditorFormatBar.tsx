@@ -1,3 +1,4 @@
+import { createDbTableTemplate } from '@qipao/markdown';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { EditorMode } from './types.ts';
 import {
@@ -31,7 +32,7 @@ export interface EditorFormatBarProps {
   onClose?: () => void;
 }
 
-type FormatMenuKind = 'heading' | 'list' | 'inline' | 'more' | null;
+type FormatMenuKind = 'heading' | 'list' | 'inline' | 'table' | 'more' | null;
 
 const TABLE_SNIPPET = '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |';
 const EDGE_MARGIN = 8;
@@ -507,6 +508,82 @@ export function EditorFormatBar({
               <path d="M3 10h18M9 4v16M15 4v16" />
             </svg>
           </button>
+
+          <div className="qe-fmt-anchor">
+            <button
+              type="button"
+              className={`qe-fmt-btn qe-fmt-btn--wide${menu === 'table' ? ' is-active' : ''}`}
+              aria-label="插入数据图表"
+              aria-haspopup="menu"
+              aria-expanded={menu === 'table'}
+              title="插入数据图表"
+              onMouseDown={keepFocus}
+              onClick={() => setMenu((cur) => (cur === 'table' ? null : 'table'))}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 19h16M7 15l4-4 3 3 5-6" />
+              </svg>
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m3 4.5 3 3 3-3" />
+              </svg>
+            </button>
+            {menu === 'table' && (
+              <div className="qe-fmt-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="qe-fmt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    onInsertSnippet(createDbTableTemplate('line'), 'block');
+                    setMenu(null);
+                  }}
+                >
+                  <span className="qe-fmt-menu-tag">折</span>
+                  <span className="qe-fmt-menu-label">折线走势图</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="qe-fmt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    onInsertSnippet(createDbTableTemplate('kpi'), 'block');
+                    setMenu(null);
+                  }}
+                >
+                  <span className="qe-fmt-menu-tag">卡</span>
+                  <span className="qe-fmt-menu-label">指标卡</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="qe-fmt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    onInsertSnippet(createDbTableTemplate('kanban'), 'block');
+                    setMenu(null);
+                  }}
+                >
+                  <span className="qe-fmt-menu-tag">板</span>
+                  <span className="qe-fmt-menu-label">状态看板</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="qe-fmt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    onInsertSnippet(TABLE_SNIPPET, 'block');
+                    setMenu(null);
+                  }}
+                >
+                  <span className="qe-fmt-menu-tag">表</span>
+                  <span className="qe-fmt-menu-label">空白表格</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           {onInsertMedia && (
             <button

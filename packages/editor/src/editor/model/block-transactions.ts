@@ -36,6 +36,7 @@ export function txCommitBlock(
   undoKind: 'typing' | 'boundary' = 'boundary',
   afterSel?: { start: number; end: number },
   beforeSel?: { start: number; end: number },
+  coalesceKey?: string,
 ): EditorTxResult {
   const nextDoc = replaceBlockRaw(doc, index, nextRaw);
   const s = afterSel?.start ?? activeSel.start;
@@ -43,7 +44,14 @@ export function txCommitBlock(
   return {
     nextValue: serializeMarkdownDocument(nextDoc),
     undoKind,
-    afterCursor: { activeIndex: afterSel ? index : null, selStart: s, selEnd: e, virtualEmptyIndex: null },
+    ...(coalesceKey ? { coalesceKey } : {}),
+    afterCursor: {
+      activeIndex: afterSel ? index : null,
+      selStart: s,
+      selEnd: e,
+      virtualEmptyIndex: null,
+      ...(coalesceKey ? { coalesceKey } : {}),
+    },
     beforeCursor: beforeSel
       ? { activeIndex: index, selStart: beforeSel.start, selEnd: beforeSel.end, virtualEmptyIndex: null }
       : undefined,

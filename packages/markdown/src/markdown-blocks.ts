@@ -300,13 +300,14 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
       continue;
     }
 
-    // 4. Pipe table block (with optional trailing `<!-- {"colWidths":[...]} -->`)
+    // 4. Pipe table block (with optional trailing `<!-- {"colWidths":[...],"db":{...}} -->`)
     if (isPipeTableStart(lines, i)) {
       const startIdx = i;
       i += 2;
       while (
         i < lines.length &&
         !isBlankLine(lines[i]!) &&
+        !isPipeTableMetaCommentLine(lines[i]!) &&
         lines[i]!.includes('|')
       ) {
         i += 1;

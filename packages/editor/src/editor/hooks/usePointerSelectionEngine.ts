@@ -98,7 +98,7 @@ export function usePointerSelectionEngine({
       clientX: number,
     ): boolean => {
       if (!target) return false;
-      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette], [data-md-code-lang-menu], [data-scroll-rail]')) {
+      if (target.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette], [data-md-code-lang-menu], [data-scroll-rail], [data-db-interactive], [data-db-ui], [data-db-inspector]')) {
         return false;
       }
       const scrollHost =
@@ -181,7 +181,7 @@ export function usePointerSelectionEngine({
       if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette]')) return;
       if (
         target?.closest(
-          '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip]',
+          '[data-table-col-resizer], [data-table-col-resizer-cell], [data-table-col-grip], [data-table-row-grip], [data-db-interactive], [data-db-ui], [data-db-inspector]',
         )
       ) {
         activeDragRef.current = null;

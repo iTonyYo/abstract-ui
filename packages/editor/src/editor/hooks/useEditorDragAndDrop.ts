@@ -267,7 +267,7 @@ export function useEditorDragAndDrop({
       const target = ev.target as HTMLElement | null;
       if (
         target?.closest(
-          '[data-md-image], [data-kind="whiteboard"], [data-table-col-grip], [data-table-row-grip], [data-table-col-resizer], [data-table-col-resizer-cell], [data-md-selection-toolbar], [data-qe-format-bar]',
+          '[data-md-image], [data-kind="whiteboard"], [data-table-col-grip], [data-table-row-grip], [data-table-col-resizer], [data-table-col-resizer-cell], [data-db-interactive], [data-db-ui], [data-db-inspector], [data-md-selection-toolbar], [data-qe-format-bar]',
         )
       ) {
         return;

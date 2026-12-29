@@ -48,6 +48,7 @@ export interface EditorTxResult {
   handled?: boolean;
   nextValue?: string;
   undoKind?: 'typing' | 'boundary';
+  coalesceKey?: string;
   beforeCursor?: Partial<DocUndoCursor>;
   afterCursor?: DocUndoCursor;
   nextCursor?: EditorCursorMode;

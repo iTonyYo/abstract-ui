@@ -16,7 +16,7 @@ import { MathBlock } from '../../MathFormula.tsx';
 import type { ImageDimMap } from '../../ImageBlock.tsx';
 import type { WhiteboardViewMode } from '../../WhiteboardBlock.tsx';
 import type { ImageExportMetadata } from '../../whiteboard-export.ts';
-import type { EditorLabels } from '../../types.ts';
+import type { DbFloatingPanelParams, EditorLabels } from '../../types.ts';
 import { getCachedInlineLiveTokens, type BlockImageMeta } from '../model/render-meta.ts';
 import { CodeBlockView, ListBlockView } from './BlockSubViews.tsx';
 import { renderSafeInlineNodes, type InlineRenderHandlers } from './InlineNodeViews.tsx';
@@ -30,6 +30,10 @@ export interface EditorBlockRowProps {
   readOnly: boolean;
   revealHighlightSyntax: boolean;
   colorScheme?: 'dark' | 'light';
+  themePalette?: string;
+  editorStyle?: 'default' | 'sketch';
+  hasLivePeers?: boolean;
+  renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
   isSoftNext: boolean;
   canFold: boolean;
   isFolded: boolean;
@@ -85,6 +89,10 @@ function arePropsEqual(prev: EditorBlockRowProps, next: EditorBlockRowProps): bo
     prev.readOnly === next.readOnly &&
     prev.revealHighlightSyntax === next.revealHighlightSyntax &&
     prev.colorScheme === next.colorScheme &&
+    prev.themePalette === next.themePalette &&
+    prev.editorStyle === next.editorStyle &&
+    prev.hasLivePeers === next.hasLivePeers &&
+    prev.renderFloatingPanel === next.renderFloatingPanel &&
     prev.isSoftNext === next.isSoftNext &&
     prev.canFold === next.canFold &&
     prev.isFolded === next.isFolded &&

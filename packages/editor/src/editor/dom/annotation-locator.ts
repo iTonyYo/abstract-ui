@@ -196,6 +196,10 @@ export function locateAnnotationTargets(
       if (absOffset < blockStart || absOffset > blockEnd) continue;
       const local = absOffset - blockStart;
       const leaves = row.querySelectorAll<HTMLElement>('[data-rs][data-re]');
+      if (leaves.length === 0 && block.kind === 'table') {
+        blockIndexSet.add(idx);
+        return null;
+      }
       for (const leaf of leaves) {
         const rs = Number(leaf.getAttribute('data-rs'));
         const re = Number(leaf.getAttribute('data-re'));
@@ -279,6 +283,15 @@ export function locateAnnotationTargets(
       const ep = locatePoint(e);
       if (sp) blockIndexSet.add(sp.blockIndex);
       if (ep) blockIndexSet.add(ep.blockIndex);
+      if (!sp && !ep) {
+        for (let i = 0; i < blocks.length; i += 1) {
+          const b = blocks[i]!;
+          if (b.kind !== 'table') continue;
+          const bs = blockOffsets[i] ?? 0;
+          const be = bs + b.raw.length;
+          if (s <= be && e >= bs) blockIndexSet.add(i);
+        }
+      }
       if (!sp || !ep) continue;
       try {
         const r = document.createRange();
