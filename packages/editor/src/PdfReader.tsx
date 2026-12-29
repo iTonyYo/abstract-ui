@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import './elements/pdf.css';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api.js';
 import type { PdfAnnotationBg, PdfTextAnnotation } from '@qipao/markdown';
 import {

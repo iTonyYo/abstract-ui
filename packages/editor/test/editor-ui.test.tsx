@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createRef } from 'react';
 import { render, fireEvent, act, cleanup } from '@testing-library/react';
 import { buildPersonalDataTrie, EDITOR_SYS_TRIE_PATHS } from '@qipao/taxonomy';
@@ -9,11 +9,16 @@ import {
   ImageBlock,
   ImageGalleryCarousel,
   MarkdownEditor,
+  preloadAllTier1Elements,
   ScrollAssist,
   ScrollRail,
   TagTreeRail,
   type MarkdownEditorHandle,
 } from '../src/index.ts';
+
+beforeAll(async () => {
+  await preloadAllTier1Elements();
+});
 
 afterEach(() => {
   cleanup();

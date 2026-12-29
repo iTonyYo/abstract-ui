@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import {
   DB_VIEW_TYPES,
@@ -8,8 +8,13 @@ import {
   setTableDbMeta,
   type DbViewType,
 } from '@qipao/markdown';
-import { MarkdownEditor, TableBlockEditor } from '../src/index.ts';
+import { MarkdownEditor, preloadAllTier1Elements } from '../src/index.ts';
+import { TableBlockEditor } from '../src/TableBlockEditor.tsx';
 import { locateAnnotationTargets } from '../src/editor/dom/annotation-locator.ts';
+
+beforeAll(async () => {
+  await preloadAllTier1Elements();
+});
 
 afterEach(() => {
   cleanup();

@@ -1,6 +1,6 @@
 /**
- * Interactive non-editable widget block renderers (Whiteboard, Table, HR, Comment,
- * Attachment, Image Row, Image) split from `EditorBlockRow.tsx` to keep every module `< 500` lines.
+ * Interactive non-editable widget block renderers (Whiteboard, Table, Tier-2 Sandbox Elements,
+ * HR, Comment, Attachment, Image Row, Image) routed through lazy three-gate `ElementBlockSlot`.
  */
 
 import {
@@ -9,11 +9,20 @@ import {
   type DocBlock,
   type LiveInlineNode,
 } from '@qipao/markdown';
+import {
+  parseElementAttachmentLine,
+  parseElementFencedBlock,
+  type ElementViewMode,
+} from '@qipao/element-sdk';
 import { ImageBlock, type ImageDimMap } from '../../ImageBlock.tsx';
 import { AttachmentBlock } from '../../AttachmentBlock.tsx';
-import { isVideoMediaUrl } from '../../VideoBlock.tsx';
-import { TableBlockEditor } from '../../TableBlockEditor.tsx';
-import { WhiteboardBlock, isWhiteboardCodeBlock, type WhiteboardViewMode } from '../../WhiteboardBlock.tsx';
+import { isVideoMediaUrl, isWhiteboardCodeBlock } from '../../elements/element-media-utils.ts';
+import { ElementBlockSlot } from '../../elements/ElementBlockSlot.tsx';
+import { Tier2SandboxWidget } from '../../elements/Tier2SandboxWidget.tsx';
+import {
+  Tier1TableEditor,
+  Tier1Whiteboard,
+} from '../../elements/tier1-loaders.tsx';
 import type { ImageExportMetadata } from '../../whiteboard-export.ts';
 import type { DbFloatingPanelParams, EditorLabels } from '../../types.ts';
 import {
@@ -54,7 +63,7 @@ export interface EditorRowCallbacks {
   onUploadImage?: (
     file: File,
   ) => Promise<{ url: string; alt?: string; fileName?: string; mimeType?: string } | null>;
-  onWhiteboardModeChange: (wbKey: string, mode: WhiteboardViewMode) => void;
+  onWhiteboardModeChange: (wbKey: string, mode: ElementViewMode) => void;
 }
 
 export interface TryRenderWidgetProps {
@@ -70,7 +79,7 @@ export interface TryRenderWidgetProps {
   flashCls: string;
   flashAttr?: string;
   wbKey: string;
-  whiteboardViewMode?: WhiteboardViewMode;
+  whiteboardViewMode?: ElementViewMode;
   smartLazyImages: boolean;
   imageDims?: ImageDimMap;
   allImageWidths: number[];
@@ -119,45 +128,104 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
   if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) {
     return (
       <div className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
-        <WhiteboardBlock
-          raw={block.raw}
+        <ElementBlockSlot
+          elementId="qipao.whiteboard"
+          minHeight={240}
           readOnly={readOnly}
-          colorScheme={p.colorScheme}
-          storageKey={p.wbKey}
-          initialViewMode={p.whiteboardViewMode}
-          onViewModeChange={(mode) => callbacks.onWhiteboardModeChange(p.wbKey, mode)}
-          exportMetaDefaults={p.exportMetaDefaults}
-          onUploadImage={p.hasUploadImage ? callbacks.onUploadImage : undefined}
-          onChange={(nextRaw) => callbacks.commitBlock(index, nextRaw, 'boundary')}
           onDelete={() => callbacks.deleteBlock(index)}
-        />
+        >
+          <Tier1Whiteboard
+            raw={block.raw}
+            readOnly={readOnly}
+            colorScheme={p.colorScheme}
+            storageKey={p.wbKey}
+            initialViewMode={p.whiteboardViewMode}
+            onViewModeChange={(mode) => callbacks.onWhiteboardModeChange(p.wbKey, mode)}
+            exportMetaDefaults={p.exportMetaDefaults}
+            onUploadImage={p.hasUploadImage ? callbacks.onUploadImage : undefined}
+            onChange={(nextRaw) => callbacks.commitBlock(index, nextRaw, 'boundary')}
+            onDelete={() => callbacks.deleteBlock(index)}
+          />
+        </ElementBlockSlot>
       </div>
     );
+  }
+
+  // Form A: Namespaced Tier-2 sandbox fenced elements (` ```qipao:<slug> `).
+  if (block.kind === 'code' && block.raw.includes('qipao:')) {
+    const parsedEl = parseElementFencedBlock(block.raw);
+    if (parsedEl && parsedEl.elementId !== 'qipao.whiteboard') {
+      return (
+        <div
+          className={`qe-block-row${flashCls}`}
+          data-kind="element"
+          data-element-kind={parsedEl.elementId}
+          data-block-index={index}
+          data-md-flash={flashAttr}
+        >
+          <Tier2SandboxWidget
+            parsed={parsedEl}
+            blockIndex={index}
+            blockKey={p.wbKey || `el:${index}:${parsedEl.elementId}`}
+            readOnly={readOnly}
+            colorScheme={p.colorScheme}
+            themePalette={p.themePalette}
+            editorStyle={p.editorStyle}
+            tagCount={p.standaloneImageMeta?.tagCount ?? 0}
+            onTag={
+              !readOnly && (p.hasRequestTag || p.hasAnnotationClick)
+                ? (el) =>
+                    callbacks.onImageOpenOrTag(
+                      index,
+                      parsedEl.payload.assets?.main,
+                      parsedEl.payload.title ?? parsedEl.elementId,
+                      block.raw,
+                      0,
+                      block.raw.length,
+                      el,
+                    )
+                : undefined
+            }
+            onChange={(nextRaw, undoKind, coalesceKey) =>
+              callbacks.commitBlock(index, nextRaw, undoKind, coalesceKey)
+            }
+            onDelete={!readOnly ? () => callbacks.deleteBlock(index) : undefined}
+          />
+        </div>
+      );
+    }
   }
 
   if (block.kind === 'table') {
     return (
       <div className={`qe-block-row${flashCls}`} data-kind="table" data-block-index={index} data-md-flash={flashAttr}>
-        <TableBlockEditor
-          raw={block.raw}
-          blockIndex={index}
+        <ElementBlockSlot
+          elementId="qipao.table"
+          minHeight={96}
           readOnly={readOnly}
-          revealHighlightSyntax={revealHighlightSyntax}
-          colorScheme={p.colorScheme}
-          themePalette={p.themePalette}
-          editorStyle={p.editorStyle}
-          exportMetaDefaults={p.exportMetaDefaults}
-          hasLivePeers={p.hasLivePeers}
-          renderFloatingPanel={p.renderFloatingPanel}
-          labels={labels}
-          onTagClick={callbacks.onTagClick}
-          onWikiLinkClick={p.hasWikiLinkClick ? callbacks.onWikiLinkClick : undefined}
-          onExitBelow={() => callbacks.openLineBelow(index)}
-          onExitAbove={() => callbacks.openLineAbove(index)}
-          onChange={(nextRaw, meta) =>
-            callbacks.commitBlock(index, nextRaw, meta?.undoKind, meta?.coalesceKey)
-          }
-        />
+          onDelete={() => callbacks.deleteBlock(index)}
+        >
+          <Tier1TableEditor
+            raw={block.raw}
+            blockIndex={index}
+            readOnly={readOnly}
+            revealHighlightSyntax={revealHighlightSyntax}
+            colorScheme={p.colorScheme}
+            themePalette={p.themePalette}
+            editorStyle={p.editorStyle}
+            exportMetaDefaults={p.exportMetaDefaults}
+            hasLivePeers={p.hasLivePeers}
+            renderFloatingPanel={p.renderFloatingPanel}
+            labels={labels}
+            onTagClick={callbacks.onTagClick}
+            onWikiLinkClick={p.hasWikiLinkClick ? callbacks.onWikiLinkClick : undefined}
+            onExitBelow={() => callbacks.openLineBelow(index)}
+            onExitAbove={() => callbacks.openLineAbove(index)}
+            onChange={(nextRaw, meta) =>
+              callbacks.commitBlock(index, nextRaw, meta?.undoKind, meta?.coalesceKey)
+            }
+          />
+        </ElementBlockSlot>
       </div>
     );
   }
@@ -184,6 +252,51 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
   }
 
   if (block.kind === 'paragraph') {
+    // Form B: Bear attachment enhanced with `"element": "<vendor>.<name>"`.
+    if (block.raw.includes('"element"')) {
+      const parsedAttEl = parseElementAttachmentLine(block.raw);
+      if (parsedAttEl && isSafeLiveUrl(parsedAttEl.href)) {
+        return (
+          <div
+            className={`qe-block-row${flashCls}`}
+            data-kind="element"
+            data-element-kind={parsedAttEl.elementId}
+            data-block-index={index}
+            data-md-flash={flashAttr}
+          >
+            <Tier2SandboxWidget
+              parsed={parsedAttEl}
+              blockIndex={index}
+              blockKey={p.wbKey || `att-el:${index}:${parsedAttEl.href}`}
+              readOnly={readOnly}
+              colorScheme={p.colorScheme}
+              themePalette={p.themePalette}
+              editorStyle={p.editorStyle}
+              tagCount={p.standaloneImageMeta?.tagCount ?? 0}
+              onTag={
+                !readOnly && (p.hasRequestTag || p.hasAnnotationClick)
+                  ? (el) =>
+                      callbacks.onImageOpenOrTag(
+                        index,
+                        parsedAttEl.href,
+                        parsedAttEl.name,
+                        block.raw,
+                        0,
+                        block.raw.length,
+                        el,
+                      )
+                  : undefined
+              }
+              onChange={(nextRaw, undoKind, coalesceKey) =>
+                callbacks.commitBlock(index, nextRaw, undoKind, coalesceKey)
+              }
+              onDelete={!readOnly ? () => callbacks.deleteBlock(index) : undefined}
+            />
+          </div>
+        );
+      }
+    }
+
     const parsedAttachment = getCachedBearAttachmentLine(block.raw);
     if (parsedAttachment && isSafeLiveUrl(parsedAttachment.href)) {
       return (

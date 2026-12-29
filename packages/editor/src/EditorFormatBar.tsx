@@ -27,6 +27,8 @@ export interface EditorFormatBarProps {
   onInsertSnippet: (snippet: string, kind?: 'block' | 'inline') => void;
   onInsertMedia?: () => void;
   onInsertWhiteboard?: () => void;
+  onInsertModel3d?: () => void;
+  enabledElements?: ReadonlySet<string>;
   onToggleSourceMode?: () => void;
   onTriggerAiPolish?: (opener: HTMLElement) => void;
   onClose?: () => void;
@@ -97,6 +99,8 @@ export function EditorFormatBar({
   onInsertSnippet,
   onInsertMedia,
   onInsertWhiteboard,
+  onInsertModel3d,
+  enabledElements,
   onToggleSourceMode,
   onTriggerAiPolish,
   onClose,
@@ -602,7 +606,7 @@ export function EditorFormatBar({
             </button>
           )}
 
-          {onInsertWhiteboard && (
+          {onInsertWhiteboard && (!enabledElements || enabledElements.has('qipao.whiteboard')) && (
             <button
               type="button"
               className="qe-fmt-btn"
@@ -616,6 +620,23 @@ export function EditorFormatBar({
                 <path d="M12 19l7-7 3 3-7 7-3-3z" />
                 <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
                 <path d="M2 2l7.586 7.586" />
+              </svg>
+            </button>
+          )}
+
+          {onInsertModel3d && enabledElements?.has('qipao.model3d') && (
+            <button
+              type="button"
+              className="qe-fmt-btn"
+              data-fmt-action="model3d"
+              aria-label="插入 3D 模型"
+              title="插入 3D / CAD / 点云模型"
+              onMouseDown={keepFocus}
+              onClick={onInsertModel3d}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+                <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
               </svg>
             </button>
           )}

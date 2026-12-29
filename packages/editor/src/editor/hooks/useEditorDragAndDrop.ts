@@ -12,8 +12,12 @@ import {
   isSafeLiveUrl,
   parseBearAttachmentLine,
 } from '@qipao/markdown';
-import { isVideoMediaUrl } from '../../VideoBlock.tsx';
-import { isWhiteboardCodeBlock } from '../../WhiteboardBlock.tsx';
+import {
+  ElementRegistry,
+  OFFICIAL_ELEMENT_MANIFESTS,
+  serializeElementAttachmentLine,
+} from '@qipao/element-sdk';
+import { isVideoMediaUrl, isWhiteboardCodeBlock } from '../../elements/element-media-utils.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { txBuildImageInsert } from '../model/block-transactions.ts';
 import { getBlockContentStart } from '../model/format-commands.ts';
@@ -46,6 +50,7 @@ export interface UseEditorDragAndDropOptions {
   session: EditorSession;
   colorScheme?: 'dark' | 'light';
   revealHighlightSyntax: boolean;
+  enabledElements?: ReadonlySet<string>;
   onUploadImage?: (
     file: File,
   ) => Promise<{ url: string; alt?: string; fileName?: string; mimeType?: string } | null>;
@@ -59,6 +64,7 @@ export function useEditorDragAndDrop({
   session,
   colorScheme,
   revealHighlightSyntax,
+  enabledElements,
   onUploadImage,
   onDragOverExternal,
   onDragLeaveExternal,
@@ -185,8 +191,30 @@ export function useEditorDragAndDrop({
                   .slice(0, 80);
                 imageLines.push(`![${safeAlt}](${uploaded.url})`);
               } else {
-                const isPdf = mime === 'application/pdf' || /\.pdf(?:[?#]|$)/i.test(uploaded.url);
-                imageLines.push(buildBearAttachmentLine(displayFileName, uploaded.url, isPdf ? { preview: true } : undefined));
+                const registry = new ElementRegistry({
+                  manifests: OFFICIAL_ELEMENT_MANIFESTS,
+                  enabledIds: enabledElements,
+                });
+                const matchedEl = registry.matchFile(displayFileName, mime);
+                if (matchedEl?.runtimeTier === 'sandbox') {
+                  const ext = (displayFileName.split('.').pop() ?? '').toLowerCase();
+                  const defaultUp = ext === 'glb' || ext === 'gltf' ? 'y' : 'z';
+                  imageLines.push(
+                    serializeElementAttachmentLine({
+                      name: displayFileName,
+                      href: uploaded.url,
+                      elementId: matchedEl.id,
+                      payload: {
+                        v: 1,
+                        h: 460,
+                        state: { up: defaultUp, mode: 'shaded' },
+                      },
+                    }),
+                  );
+                } else {
+                  const isPdf = mime === 'application/pdf' || /\.pdf(?:[?#]|$)/i.test(uploaded.url);
+                  imageLines.push(buildBearAttachmentLine(displayFileName, uploaded.url, isPdf ? { preview: true } : undefined));
+                }
               }
             }
           } catch {
@@ -204,7 +232,7 @@ export function useEditorDragAndDrop({
       const sourceSel = { start: ta?.selectionStart ?? curValue.length, end: ta?.selectionEnd ?? curValue.length };
       applyTransaction(txBuildImageInsert(curValue, mode, imageLines, sourceSel, placement));
     },
-    [applyTransaction, getLatestValue, mode, onUploadImage, readOnly, sourceTextareaRef],
+    [applyTransaction, enabledElements, getLatestValue, mode, onUploadImage, readOnly, sourceTextareaRef],
   );
 
   const computeTextDropHint = useCallback(

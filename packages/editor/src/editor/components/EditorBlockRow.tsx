@@ -12,9 +12,10 @@ import {
   type HeadingLevel,
 } from '@qipao/markdown';
 import { HeadingLevelBadge } from '../../HeadingLevelBadge.tsx';
-import { MathBlock } from '../../MathFormula.tsx';
+import { ElementBlockSlot } from '../../elements/ElementBlockSlot.tsx';
+import { Tier1MathBlock } from '../../elements/tier1-loaders.tsx';
 import type { ImageDimMap } from '../../ImageBlock.tsx';
-import type { WhiteboardViewMode } from '../../WhiteboardBlock.tsx';
+import type { ElementViewMode } from '@qipao/element-sdk';
 import type { ImageExportMetadata } from '../../whiteboard-export.ts';
 import type { DbFloatingPanelParams, EditorLabels } from '../../types.ts';
 import { getCachedInlineLiveTokens, type BlockImageMeta } from '../model/render-meta.ts';
@@ -40,7 +41,7 @@ export interface EditorBlockRowProps {
   isFlash: boolean;
   headingMenuOpen: boolean;
   wbKey: string;
-  whiteboardViewMode?: WhiteboardViewMode;
+  whiteboardViewMode?: ElementViewMode;
   smartLazyImages: boolean;
   imageDims?: ImageDimMap;
   imageDimsSig: string;
@@ -167,13 +168,20 @@ export const EditorBlockRow = memo(function EditorBlockRow(props: EditorBlockRow
   if (block.kind === 'math') {
     return (
       <div className="qe-block-row" data-kind="math" data-block-index={index}>
-        <MathBlock
-          raw={block.raw}
-          copyLabel={labels.copyCode}
-          copiedLabel={labels.copiedCode}
-          onClick={(ev) => callbacks.enterBlock(index, ev)}
+        <ElementBlockSlot
+          elementId="qipao.math"
+          minHeight={64}
+          readOnly={readOnly}
           onDelete={!readOnly ? () => callbacks.deleteBlock(index, true) : undefined}
-        />
+        >
+          <Tier1MathBlock
+            raw={block.raw}
+            copyLabel={labels.copyCode}
+            copiedLabel={labels.copiedCode}
+            onClick={(ev) => callbacks.enterBlock(index, ev)}
+            onDelete={!readOnly ? () => callbacks.deleteBlock(index, true) : undefined}
+          />
+        </ElementBlockSlot>
       </div>
     );
   }

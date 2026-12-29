@@ -21,7 +21,9 @@ import {
   type ImageMediaMeta,
 } from './image-prefetch.ts';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
-import { isVideoMediaUrl, VideoBlock } from './VideoBlock.tsx';
+import { isVideoMediaUrl } from './elements/element-media-utils.ts';
+import { ElementBlockSlot } from './elements/ElementBlockSlot.tsx';
+import { Tier1VideoBlock } from './elements/tier1-loaders.tsx';
 
 export type ImageDimTuple = readonly [number, number];
 export type ImageDimEntry = ImageDimTuple | { w: number; h: number };
@@ -233,17 +235,24 @@ export function ImageBlock({
 
   if (isVideoMediaUrl(src) || isVideoMediaUrl(parsed.alt)) {
     return (
-      <VideoBlock
-        raw={raw}
+      <ElementBlockSlot
+        elementId="qipao.video"
+        minHeight={120}
         readOnly={readOnly}
-        snapWidths={snapWidths}
-        labels={labels}
-        onChange={onChange}
         onDelete={onDelete}
-        onTag={onTag}
-        tagCount={tagCount}
-        onTagBadgeClick={onTagBadgeClick}
-      />
+      >
+        <Tier1VideoBlock
+          raw={raw}
+          readOnly={readOnly}
+          snapWidths={snapWidths}
+          labels={labels}
+          onChange={onChange}
+          onDelete={onDelete}
+          onTag={onTag}
+          tagCount={tagCount}
+          onTagBadgeClick={onTagBadgeClick}
+        />
+      </ElementBlockSlot>
     );
   }
 

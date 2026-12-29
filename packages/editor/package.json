@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@qipao/collab": "workspace:*",
+    "@qipao/element-sdk": "workspace:*",
     "@qipao/markdown": "workspace:*",
     "@qipao/taxonomy": "workspace:*",
     "uplot": "1.6.32"

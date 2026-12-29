@@ -18,7 +18,7 @@ import {
   buildProgressiveImageUrls,
   type ImageMediaMetaMap,
 } from './image-prefetch.ts';
-import { isVideoMediaUrl } from './VideoBlock.tsx';
+import { isVideoMediaUrl } from './elements/element-media-utils.ts';
 
 export interface GalleryImageItem {
   /** Unique key within the current note (handles repeated URLs). */

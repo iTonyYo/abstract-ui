@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createRef } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../src/MarkdownEditor.tsx';
+import { preloadAllTier1Elements } from '../src/elements/tier1-loaders.tsx';
+
+beforeAll(async () => {
+  await preloadAllTier1Elements();
+});
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();

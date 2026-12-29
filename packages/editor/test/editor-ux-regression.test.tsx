@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@testing-library/react';
-import { MarkdownEditor, type MarkdownChangeMeta, type MarkdownEditorHandle } from '../src/index.ts';
+import { MarkdownEditor, preloadAllTier1Elements, type MarkdownChangeMeta, type MarkdownEditorHandle } from '../src/index.ts';
+
+beforeAll(async () => {
+  await preloadAllTier1Elements();
+});
 import { findDomPosition } from '../src/editor/dom/selection-controller.ts';
 import { ensureCaretVisibleInViewport } from '../src/editor/dom/caret-viewport.ts';
 import { resolveBlockEnterAction } from '../src/editor/model/block-behaviors.ts';

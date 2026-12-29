@@ -10,7 +10,9 @@ import { HeadingLevelMenu } from './HeadingLevelBadge.tsx';
 import { seedImageMetaCache, type ImageDimMap } from './ImageBlock.tsx';
 import { SMART_LAZY_IMAGE_THRESHOLD, type ImageMediaMetaMap } from './image-prefetch.ts';
 import { extractImagesFromBlocks } from './ImageGalleryCarousel.tsx';
-import { isWhiteboardCodeBlock, type WhiteboardViewMode } from './WhiteboardBlock.tsx';
+import type { ElementHostController, ElementViewMode } from '@qipao/element-sdk';
+import { ElementHostContext } from './elements/element-host-context.tsx';
+import { isWhiteboardCodeBlock } from './elements/element-media-utils.ts';
 import type { ImageExportMetadata } from './whiteboard-export.ts';
 import {
   DEFAULT_EDITOR_LABELS,
@@ -62,6 +64,7 @@ export interface MarkdownEditorProps {
   themePalette?: string;
   editorStyle?: 'default' | 'sketch';
   hasLivePeers?: boolean;
+  elementHost?: ElementHostController;
   renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
   className?: string;
   placeholder?: string;
@@ -86,8 +89,8 @@ export interface MarkdownEditorProps {
   measureWidth?: number | 'full' | null;
   exportMetaDefaults?: ImageExportMetadata;
   whiteboardDocId?: string;
-  whiteboardModeMap?: Readonly<Record<string, WhiteboardViewMode>>;
-  onWhiteboardModeChange?: (wbKey: string, mode: WhiteboardViewMode) => void;
+  whiteboardModeMap?: Readonly<Record<string, ElementViewMode>>;
+  onWhiteboardModeChange?: (wbKey: string, mode: ElementViewMode) => void;
   onOpenGallery?: (info: { src: string; alt: string; blockIndex: number; galleryIndex: number }) => void;
   imageDims?: ImageDimMap;
   imageMediaMeta?: ImageMediaMetaMap;
@@ -98,7 +101,7 @@ export interface MarkdownEditorProps {
 export function MarkdownEditor(props: MarkdownEditorProps) {
   const {
     value, onChange, mode = 'live', readOnly = false, colorScheme, themePalette, editorStyle,
-    hasLivePeers, renderFloatingPanel, className, placeholder,
+    hasLivePeers, elementHost, renderFloatingPanel, className, placeholder,
     labels = DEFAULT_EDITOR_LABELS, wikiSuggestions = [], isWikiLinkResolved, onWikiLinkClick,
     onTagClick, onUploadImage, editorRef: hostEditorRef, onFlush, onDragOverExternal,
     onDropExternal, onDragLeaveExternal, annotations, onRequestTagSelection, onAnnotationClick,
@@ -131,7 +134,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
 
   const { isPointerDraggingRef } = usePointerSelectionEngine({ editorRef, session, revealHighlightSyntax });
   const dnd = useEditorDragAndDrop({
-    editorRef, session, colorScheme, revealHighlightSyntax, onUploadImage,
+    editorRef, session, colorScheme, revealHighlightSyntax,
+    enabledElements: elementHost?.enabledElements,
+    onUploadImage,
     onDragOverExternal, onDragLeaveExternal, dismissSelectionToolbarRef,
   });
   const focus = useEditorFocus({ editorRef, session, revealHighlightSyntax });
@@ -336,7 +341,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   };
 
   return (
-    <AssetUrlResolverContext.Provider value={resolverCtxValue}>
+    <ElementHostContext.Provider value={elementHost ?? null}>
+      <AssetUrlResolverContext.Provider value={resolverCtxValue}>
       <div
         ref={editorRef}
         className={`qe-root qe-editor${dnd.dragOverImage ? ' is-drag-image' : ''}${dnd.isTextDragging ? ' is-text-dragging' : ''}${className ? ` ${className}` : ''}`}
@@ -415,6 +421,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           />
         )}
       </div>
-    </AssetUrlResolverContext.Provider>
+      </AssetUrlResolverContext.Provider>
+    </ElementHostContext.Provider>
   );
 }

@@ -3,11 +3,12 @@
  * Split from legacy `block-views.tsx`.
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isSafeLiveUrl, type LiveInlineNode } from '@qipao/markdown';
 import { useResolvedAssetUrl } from '../../asset-url-resolver.ts';
 import { scrollToHeadingSlug } from '../../ActiveLiveBlock.tsx';
-import { MathFormula } from '../../MathFormula.tsx';
+import { isElementEnabledInHost, useElementHost } from '../../elements/element-host-context.tsx';
+import { Tier1MathFormula } from '../../elements/tier1-loaders.tsx';
 import { rememberImageMeta, resolveCachedImageMeta, type ImageDimMap } from '../../ImageBlock.tsx';
 import {
   buildSizedSvgPlaceholder,
@@ -17,6 +18,22 @@ import {
 } from '../../image-prefetch.ts';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function InlineMathNode({ tex, rawStart, rawEnd }: { tex: string; rawStart: number; rawEnd: number }) {
+  const host = useElementHost();
+  if (!isElementEnabledInHost(host, 'qipao.math')) {
+    return (
+      <span className="qe-math-inline is-disabled" data-rs={rawStart} data-re={rawEnd}>
+        ${tex}$
+      </span>
+    );
+  }
+  return (
+    <Suspense fallback={<span className="qe-math-inline" data-rs={rawStart} data-re={rawEnd}>${tex}$</span>}>
+      <Tier1MathFormula tex={tex} displayMode={false} rawStart={rawStart} rawEnd={rawEnd} />
+    </Suspense>
+  );
+}
 
 export interface InlineRenderHandlers {
   onWikiLinkClick?: (
@@ -180,10 +197,9 @@ export function renderSafeInlineNodes(
         );
       case 'math':
         return (
-          <MathFormula
+          <InlineMathNode
             key={key}
             tex={raw.slice(node.innerStart, node.innerEnd)}
-            displayMode={false}
             rawStart={baseOffset + node.start}
             rawEnd={baseOffset + node.end}
           />

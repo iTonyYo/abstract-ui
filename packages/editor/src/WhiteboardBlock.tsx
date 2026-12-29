@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import './elements/whiteboard.css';
 import { useAssetUrlResolver } from './asset-url-resolver.ts';
 import { isSafeLiveUrl } from '@qipao/markdown';
 import {

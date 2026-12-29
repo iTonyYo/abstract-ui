@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
+import './elements/math.css';
 import { parseMathBlockContent } from '@qipao/markdown';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;

@@ -1,0 +1,83 @@
+/* LaTeX math (inline `$...$` and display `$$...$$` rendered via KaTeX) */
+.qe-math-inline {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 0 2px;
+  color: var(--qe-ink);
+}
+.qe-math-inline.is-empty {
+  color: var(--qe-ink-muted);
+  font-family: var(--qe-font-mono);
+  font-size: 0.9em;
+}
+.qe-math-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--qe-border);
+  background: color-mix(in srgb, var(--qe-surface-hover) 55%, transparent);
+  cursor: text;
+  overflow-x: auto;
+}
+.qe-math-block.is-active {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--qe-accent) 42%, var(--qe-border));
+  background: color-mix(in srgb, var(--qe-surface-hover) 72%, transparent);
+}
+.qe-math-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--qe-border);
+  font-size: 11.5px;
+  color: var(--qe-ink-muted);
+  font-family: var(--qe-font-mono);
+}
+.qe-math-block.is-active .qe-active[data-block-cls="math"] {
+  padding: 12px 14px;
+  font-family: var(--qe-font-mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.qe-math-block-render {
+  display: flex;
+  justify-content: center;
+  min-height: 1.8em;
+  color: var(--qe-ink);
+  overflow-x: auto;
+}
+.qe-math-block-render.is-empty {
+  color: var(--qe-ink-muted);
+  font-size: 13px;
+  align-items: center;
+}
+.qe-math-block-preview {
+  padding: 10px 14px 12px;
+  border-top: 1px dashed var(--qe-border);
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+.qe-math-actions {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.qe-math-block:hover .qe-math-actions,
+.qe-math-block:focus-within .qe-math-actions {
+  opacity: 1;
+}

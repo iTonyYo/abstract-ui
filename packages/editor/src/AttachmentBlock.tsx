@@ -9,11 +9,13 @@ import {
   type PdfTextAnnotation,
 } from '@qipao/markdown';
 import { useAssetUrlResolver, useResolvedAssetUrl } from './asset-url-resolver.ts';
-import { isVideoMediaUrl, VideoBlock } from './VideoBlock.tsx';
-import { PdfReader, type PdfReaderViewMode } from './PdfReader.tsx';
+import { isVideoMediaUrl } from './elements/element-media-utils.ts';
+import { ElementBlockSlot } from './elements/ElementBlockSlot.tsx';
+import { Tier1PdfReader, Tier1VideoBlock } from './elements/tier1-loaders.tsx';
+import type { ElementViewMode } from '@qipao/element-sdk';
 import type { EditorLabels } from './types.ts';
 
-export type PdfViewMode = PdfReaderViewMode;
+export type PdfViewMode = ElementViewMode;
 
 export interface AttachmentBlockProps {
   name: string;
@@ -136,17 +138,26 @@ export function AttachmentBlock({
   if (isVideoMediaUrl(safeHref) || isVideoMediaUrl(name)) {
     const videoRaw = `![${name.replace(/[[\]\r\n]/g, '')}](${safeHref})`;
     return (
-      <VideoBlock
-        raw={videoRaw}
+      <ElementBlockSlot
+        elementId="qipao.video"
+        minHeight={120}
         readOnly={readOnly}
-        snapWidths={snapWidths}
-        labels={labels}
-        onChange={onChange}
+        downloadHref={withDownloadParam(safeHref)}
+        downloadName={name}
         onDelete={onDelete}
-        onTag={onTag}
-        tagCount={tagCount}
-        onTagBadgeClick={onTagBadgeClick}
-      />
+      >
+        <Tier1VideoBlock
+          raw={videoRaw}
+          readOnly={readOnly}
+          snapWidths={snapWidths}
+          labels={labels}
+          onChange={onChange}
+          onDelete={onDelete}
+          onTag={onTag}
+          tagCount={tagCount}
+          onTagBadgeClick={onTagBadgeClick}
+        />
+      </ElementBlockSlot>
     );
   }
 
@@ -202,21 +213,30 @@ export function AttachmentBlock({
     effectiveHref && !/\.qpe(?:[?#]|$)/i.test(effectiveHref),
   );
   const pdfReaderSurface = canRenderPdfReader && effectiveHref ? (
-    <PdfReader
-      src={effectiveHref}
-      displayName={displayName}
-      annotations={pdfNotes}
+    <ElementBlockSlot
+      elementId="qipao.pdf"
+      title={displayName}
+      minHeight={360}
       readOnly={readOnly}
-      viewMode={viewMode}
-      onChangeViewMode={applyPdfMode}
-      onCollapse={() => {
-        setViewMode('note');
-        setPreviewOpen(false);
-      }}
-      onDownloadOriginal={triggerOriginalDownload}
+      onDownload={triggerOriginalDownload}
       onDelete={!readOnly && onDelete ? onDelete : undefined}
-      onAnnotationsChange={handlePdfNotesChange}
-    />
+    >
+      <Tier1PdfReader
+        src={effectiveHref}
+        displayName={displayName}
+        annotations={pdfNotes}
+        readOnly={readOnly}
+        viewMode={viewMode}
+        onChangeViewMode={applyPdfMode}
+        onCollapse={() => {
+          setViewMode('note');
+          setPreviewOpen(false);
+        }}
+        onDownloadOriginal={triggerOriginalDownload}
+        onDelete={!readOnly && onDelete ? onDelete : undefined}
+        onAnnotationsChange={handlePdfNotesChange}
+      />
+    </ElementBlockSlot>
   ) : (
     <div className="qe-attachment-pdf-frame">
       <div className="qe-attachment-pdf-empty">
