@@ -52,6 +52,10 @@ export default defineConfig({
         rootDir,
         'packages/range-slider/src/index.ts',
       ),
+      '@qipao/setting-card': resolve(
+        rootDir,
+        'packages/setting-card/src/index.ts',
+      ),
       '@qipao/modal-dialog': resolve(
         rootDir,
         'packages/modal-dialog/src/index.ts',
