@@ -180,6 +180,35 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
             labels={labels}
             onChange={(nextRaw) => callbacks.commitBlock(index, nextRaw)}
             onDelete={!readOnly ? () => callbacks.deleteBlock(index) : undefined}
+            tagCount={p.standaloneImageMeta?.tagCount ?? 0}
+            onTag={
+              !readOnly && p.hasRequestTag
+                ? (el) =>
+                    callbacks.onImageOpenOrTag(
+                      index,
+                      parsedAttachment.href,
+                      parsedAttachment.name,
+                      block.raw,
+                      0,
+                      block.raw.length,
+                      el,
+                    )
+                : undefined
+            }
+            onTagBadgeClick={
+              p.hasAnnotationClick || p.hasRequestTag
+                ? (el) =>
+                    callbacks.onImageOpenOrTag(
+                      index,
+                      parsedAttachment.href,
+                      parsedAttachment.name,
+                      block.raw,
+                      0,
+                      block.raw.length,
+                      el,
+                    )
+                : undefined
+            }
           />
         </div>
       );

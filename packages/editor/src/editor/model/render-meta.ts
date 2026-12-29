@@ -195,6 +195,25 @@ export function buildBlockRenderMeta(
         annotationSig: sig,
       };
     }
+    if (block.kind === 'paragraph') {
+      const att = getCachedBearAttachmentLine(block.raw);
+      if (att?.href) {
+        const matched = lookupAnnotationsForImage(annIndex, att.href, block.raw);
+        const { tagCount, sig } = summarizeMatchedAnnotations(matched);
+        return {
+          renderKey: stableBlockIds[index] ?? `b-${index}`,
+          wbKey,
+          standaloneImageMeta: {
+            occ: 0,
+            tagCount,
+            mediaMeta: undefined,
+            mediaMetaSig: '',
+            galleryIndex: 0,
+          },
+          annotationSig: sig,
+        };
+      }
+    }
     if (block.kind === 'paragraph' && block.raw.includes('![')) {
       const toks = getCachedInlineLiveTokens(block.raw);
       let imgRefCount = 0;
