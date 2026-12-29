@@ -40,6 +40,10 @@ export default defineConfig({
         rootDir,
         'packages/glass-icon-button/src/index.ts',
       ),
+      '@qipao/modal-dialog': resolve(
+        rootDir,
+        'packages/modal-dialog/src/index.ts',
+      ),
       '@qipao/file-dropzone': resolve(
         rootDir,
         'packages/file-dropzone/src/index.ts',
