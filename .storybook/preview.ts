@@ -3,6 +3,7 @@ import { definePreview } from '@storybook/react-vite';
 import addonDocs from '@storybook/addon-docs';
 import { create } from 'storybook/theming/create';
 
+import './tailwind.css';
 import '../src/index.css';
 import './docs.css';
 
@@ -20,20 +21,83 @@ const docsTheme = create({
   fontCode: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
 });
 
+type PreviewThemeKey =
+  'default-dark' | 'default-light' | 'sketch-dark' | 'sketch-light';
+
+const THEME_META: Record<
+  PreviewThemeKey,
+  {
+    auiTheme: string;
+    auiStyle: 'default' | 'sketch';
+    scheme: 'dark' | 'light';
+    bg: string;
+  }
+> = {
+  'default-dark': {
+    auiTheme: 'default',
+    auiStyle: 'default',
+    scheme: 'dark',
+    bg: '#1c1c1e',
+  },
+  'default-light': {
+    auiTheme: 'default',
+    auiStyle: 'default',
+    scheme: 'light',
+    bg: '#f5f5f7',
+  },
+  'sketch-dark': {
+    auiTheme: 'sketch-dark',
+    auiStyle: 'sketch',
+    scheme: 'dark',
+    bg: '#0b0c0e',
+  },
+  'sketch-light': {
+    auiTheme: 'sketch-light',
+    auiStyle: 'sketch',
+    scheme: 'light',
+    bg: '#fafaf8',
+  },
+};
+
 export default definePreview({
   addons: [addonDocs()],
+  globalTypes: {
+    theme: {
+      description: 'Global Abstract UI visual theme',
+      toolbar: {
+        title: 'Theme',
+        icon: 'paintbrush',
+        items: [
+          { value: 'default-dark', title: 'Default Dark' },
+          { value: 'default-light', title: 'Default Light' },
+          { value: 'sketch-dark', title: 'Sketch Dark' },
+          { value: 'sketch-light', title: 'Sketch Light' },
+        ],
+        dynamicTitle: true,
+      },
+    },
+  },
   decorators: [
     (Story, context) => {
+      const selected = context.globals.theme as PreviewThemeKey | undefined;
       const bg = context.globals.backgrounds as { value?: string } | undefined;
-      const isLight = bg?.value === 'light';
+      const fallbackKey: PreviewThemeKey =
+        bg?.value === 'light' ? 'default-light' : 'default-dark';
+      const themeKey =
+        selected && selected in THEME_META ? selected : fallbackKey;
+      const meta = THEME_META[themeKey];
 
       useEffect(() => {
-        const scheme = isLight ? 'light' : 'dark';
-        const fg = isLight ? '#1D1D1F' : '#F5F5F7';
-        document.documentElement.style.colorScheme = scheme;
-        document.body.style.colorScheme = scheme;
-        document.body.style.color = fg;
-      }, [isLight]);
+        const root = document.documentElement;
+        root.dataset.auiTheme = meta.auiTheme;
+        root.dataset.auiStyle = meta.auiStyle;
+        root.dataset.auiScheme = meta.scheme;
+        root.dataset.theme = meta.scheme;
+        root.style.colorScheme = meta.scheme;
+        document.body.style.colorScheme = meta.scheme;
+        document.body.style.color = 'var(--aui-text-primary)';
+        document.body.style.background = meta.bg;
+      }, [meta]);
 
       return Story();
     },
@@ -41,11 +105,7 @@ export default definePreview({
   parameters: {
     layout: 'centered',
     backgrounds: {
-      options: {
-        // Apple HIG Dark / Light System Surface
-        dark: { name: 'Dark', value: '#1C1C1E' },
-        light: { name: 'Light', value: '#F5F5F7' },
-      },
+      disable: true,
     },
     controls: {
       expanded: true,
@@ -60,6 +120,6 @@ export default definePreview({
     },
   },
   initialGlobals: {
-    backgrounds: { value: 'dark', grid: true },
+    theme: 'default-dark',
   },
 });

@@ -1,11 +1,12 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
 const rootDir = import.meta.dirname;
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [tailwindcss(), react()],
   resolve: {
     alias: {
       kits: resolve(rootDir, 'src/kits'),
@@ -31,8 +32,14 @@ export default defineConfig({
         rootDir,
         'packages/class-merge/src/index.ts',
       ),
-      '@qipao/markdown/tag-paths': resolve(rootDir, 'packages/markdown/src/tag-paths.ts'),
-      '@qipao/markdown/bear-syntax': resolve(rootDir, 'packages/markdown/src/bear-syntax.ts'),
+      '@qipao/markdown/tag-paths': resolve(
+        rootDir,
+        'packages/markdown/src/tag-paths.ts',
+      ),
+      '@qipao/markdown/bear-syntax': resolve(
+        rootDir,
+        'packages/markdown/src/bear-syntax.ts',
+      ),
       '@qipao/markdown': resolve(rootDir, 'packages/markdown/src/index.ts'),
       '@qipao/collab/node': resolve(rootDir, 'packages/collab/src/node.ts'),
       '@qipao/collab': resolve(rootDir, 'packages/collab/src/index.ts'),
@@ -43,8 +50,14 @@ export default defineConfig({
         'packages/element-sdk/src/index.ts',
       ),
       '@qipao/editor': resolve(rootDir, 'packages/editor/src/index.ts'),
-      '@qipao/piece-window/piece-window.css': resolve(rootDir, 'packages/piece-window/src/piece-window.css'),
-      '@qipao/piece-window': resolve(rootDir, 'packages/piece-window/src/index.ts'),
+      '@qipao/piece-window/piece-window.css': resolve(
+        rootDir,
+        'packages/piece-window/src/piece-window.css',
+      ),
+      '@qipao/piece-window': resolve(
+        rootDir,
+        'packages/piece-window/src/index.ts',
+      ),
     },
   },
 });

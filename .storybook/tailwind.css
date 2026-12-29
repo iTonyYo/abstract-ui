@@ -1,0 +1,5 @@
+@layer theme, base, components, utilities;
+@import 'tailwindcss';
+@import '../packages/theme-tokens/src/themes.css';
+@import '../packages/theme-tokens/src/tailwind.css';
+@source '../packages/*/src';
