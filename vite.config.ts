@@ -36,6 +36,10 @@ export default defineConfig({
         rootDir,
         'packages/action-button/src/index.ts',
       ),
+      '@qipao/file-dropzone': resolve(
+        rootDir,
+        'packages/file-dropzone/src/index.ts',
+      ),
       '@qipao/markdown/tag-paths': resolve(
         rootDir,
         'packages/markdown/src/tag-paths.ts',
