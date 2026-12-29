@@ -2341,7 +2341,7 @@ export function WhiteboardBlock({
 
       ctx.restore();
     },
-    [colorScheme, evictImageLru, hovered, multiSelected, resolveAssetUrl, selected, textDraft?.id],
+    [colorScheme, evictImageLru, hovered, multiSelected, resolveAssetUrl, selected, storeResolvedBlob, textDraft?.id],
   );
 
   const schedulePaint = useCallback(
@@ -2558,7 +2558,7 @@ export function WhiteboardBlock({
       setSingleSelected({ kind: 'image', id: added[added.length - 1]!.id });
       emitData(nextScene, vx, vy, nextH);
     },
-    [emitData, onUploadImage, readOnly, resolveAssetUrl, setSingleSelected, viewMode],
+    [emitData, onUploadImage, readOnly, resolveAssetUrl, setSingleSelected, storeResolvedBlob, viewMode],
   );
 
   /** Returns world-space coordinates `(wx, wy)` by adding current camera origin `(vx, vy)`. */
