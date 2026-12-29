@@ -22,6 +22,10 @@ export default defineConfig({
       '@qipao/collab': resolve(rootDir, 'packages/collab/src/index.ts'),
       '@qipao/taxonomy/node': resolve(rootDir, 'packages/taxonomy/src/node.ts'),
       '@qipao/taxonomy': resolve(rootDir, 'packages/taxonomy/src/index.ts'),
+      '@qipao/element-sdk': resolve(
+        rootDir,
+        'packages/element-sdk/src/index.ts',
+      ),
       '@qipao/editor': resolve(rootDir, 'packages/editor/src/index.ts'),
       '@qipao/piece-window/piece-window.css': resolve(rootDir, 'packages/piece-window/src/piece-window.css'),
       '@qipao/piece-window': resolve(rootDir, 'packages/piece-window/src/index.ts'),
