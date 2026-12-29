@@ -1,7 +1,7 @@
 /**
- * Apple Keynote / Pages style dual-tab Inspector (`样式与字段` + `数据编辑器`).
- * Supports host `renderFloatingPanel` (`PieceWindow` z-order stack above PopupDocWindow)
- * as well as a built-in inline/drawer fallback when no host panel wrapper is provided.
+ * Apple Keynote / Pages style single-pane Inspector (`字段与样式`).
+ * All cell editing, sorting, column types, summaries, and filtering live directly on the
+ * inline `DbTableGrid` — zero duplicate spreadsheet drawer.
  */
 
 import { useRef, useState } from 'react';
@@ -21,7 +21,6 @@ import {
 } from '@qipao/markdown';
 import type { DbFloatingPanelParams } from '../types.ts';
 import type { DbResolvedPalette } from './db-palettes.ts';
-import { DbDataGridTab } from './DbDataGridTab.tsx';
 import { DbSeriesInspector } from './DbSeriesInspector.tsx';
 import {
   DbViewIcon,
@@ -38,16 +37,12 @@ export interface DbDataFieldEditorProps {
   view: DbTableViewConfig;
   palette: DbResolvedPalette;
   anchor: HTMLElement | null;
-  activeTab: 'style' | 'data';
-  initialFocusCell?: { row: number; col: number } | null;
   blockKeyPrefix: string;
   renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
-  onTabChange: (tab: 'style' | 'data') => void;
   onUpdateView: (
     nextView: DbTableViewConfig,
     opts?: { undoKind?: 'typing' | 'boundary'; coalesceKey?: string },
   ) => void;
-  onCommitTable: (nextRaw: string, meta?: { undoKind?: 'typing' | 'boundary'; coalesceKey?: string }) => void;
   onPreviewHeight?: (height: number | null) => void;
   onClose: () => void;
 }
@@ -58,13 +53,9 @@ export function DbDataFieldEditor({
   view,
   palette,
   anchor,
-  activeTab,
-  initialFocusCell = null,
   blockKeyPrefix,
   renderFloatingPanel,
-  onTabChange,
   onUpdateView,
-  onCommitTable,
   onPreviewHeight,
   onClose,
 }: DbDataFieldEditorProps) {
@@ -191,38 +182,8 @@ export function DbDataFieldEditor({
 
   const panelBody = (
     <div className="qe-db-inspector-shell" data-db-ui="" data-db-inspector="">
-      <div className="qe-db-inspector-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'style'}
-          className={`qe-db-inspector-tab${activeTab === 'style' ? ' is-active' : ''}`}
-          onClick={() => onTabChange('style')}
-        >
-          样式与字段
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'data'}
-          className={`qe-db-inspector-tab${activeTab === 'data' ? ' is-active' : ''}`}
-          onClick={() => onTabChange('data')}
-        >
-          数据编辑器
-        </button>
-      </div>
-
       <div className="qe-db-inspector-body">
-        {activeTab === 'data' ? (
-          <DbDataGridTab
-            table={table}
-            view={view}
-            blockKeyPrefix={blockKeyPrefix}
-            initialFocusCell={initialFocusCell}
-            onCommitTable={onCommitTable}
-            onUpdateView={(patch) => patchView(patch)}
-          />
-        ) : editingSeries ? (
+        {editingSeries ? (
           <DbSeriesInspector
             series={editingSeries}
             defaultLabel={
@@ -866,9 +827,9 @@ export function DbDataFieldEditor({
       <>
         {renderFloatingPanel({
           id,
-          title: '字段与数据',
+          title: '字段与样式',
           anchor,
-          width: 500,
+          width: 360,
           onClose,
           children: panelBody,
         })}
@@ -879,7 +840,7 @@ export function DbDataFieldEditor({
   return (
     <div className="qe-db-drawer-inline" data-db-ui="" data-db-inspector="">
       <div className="qe-db-drawer-inline-head">
-        <span>字段与数据</span>
+        <span>字段与样式</span>
         <button type="button" className="qe-db-mini-del" aria-label="关闭检查器" onClick={onClose}>
           <IconClose size={12} />
         </button>

@@ -7,12 +7,14 @@
  * - Large table windowing (`> 150` rows) + optional column summary footer row
  */
 
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   addTableColumn,
   addTableRow,
   applyRectangularPaste,
   computeSummaryLabel,
+  DB_COLUMN_TYPES,
+  insertTableColumnAt,
   isSafeLiveUrl,
   moveTableColumn,
   moveTableRow,
@@ -22,13 +24,39 @@ import {
   resolveColumnTypes,
   serializePipeTable,
   setTableColumnWidths,
+  setTableDbMeta,
   updateTableCell,
+  type DbColumnMeta,
+  type DbColumnType,
+  type DbFilterRule,
+  type DbSummaryType,
+  type DbTableViewConfig,
   type LiveInlineNode,
   type ParsedPipeTable,
 } from '@qipao/markdown';
 import { MathFormula } from '../MathFormula.tsx';
 import type { EditorLabels } from '../types.ts';
 import { DbCellInput } from './DbCellInput.tsx';
+import { IconClose, IconPlus } from './DbIcons.tsx';
+
+const COL_TYPE_LABELS: Record<DbColumnType, string> = {
+  text: '文本',
+  number: '数字',
+  date: '日期',
+  select: '单选',
+  checkbox: '勾选',
+  url: '链接',
+};
+
+const SUMMARY_LABELS: Record<DbSummaryType, string> = {
+  none: '无汇总',
+  sum: '求和',
+  avg: '均值',
+  min: '最小',
+  max: '最大',
+  count: '计数',
+  latest: '最新',
+};
 
 const MIN_COL_WIDTH = 52;
 const MAX_COL_WIDTH = 1600;
@@ -252,6 +280,7 @@ function resolveAxisDropSlot(
 export interface DbTableGridProps {
   table: ParsedPipeTable;
   raw: string;
+  view?: DbTableViewConfig;
   rowIndices?: ReadonlyArray<number>;
   readOnly: boolean;
   revealHighlightSyntax: boolean;
@@ -259,6 +288,7 @@ export interface DbTableGridProps {
   blockKeyPrefix: string;
   editingCell?: { row: number; col: number } | null;
   onEditingCellChange?: (cell: { row: number; col: number } | null) => void;
+  onUpdateView?: (patch: Partial<DbTableViewConfig>) => void;
   onChange: (nextRaw: string, meta?: { undoKind?: 'typing' | 'boundary'; coalesceKey?: string }) => void;
   onExitBelow?: () => void;
   onExitAbove?: () => void;
@@ -272,6 +302,7 @@ export interface DbTableGridProps {
 export function DbTableGrid({
   table,
   raw,
+  view,
   rowIndices,
   readOnly,
   revealHighlightSyntax,
@@ -279,6 +310,7 @@ export function DbTableGrid({
   blockKeyPrefix,
   editingCell: controlledEditingCell,
   onEditingCellChange,
+  onUpdateView,
   onChange,
   onExitBelow,
   onExitAbove,
@@ -319,6 +351,68 @@ export function DbTableGrid({
     right: false,
   });
   const [expandedAll, setExpandedAll] = useState(false);
+  const [colMenu, setColMenu] = useState<{ col: number; left: number; top: number } | null>(null);
+  const [showFilters, setShowFilters] = useState(false);
+  const colMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!colMenu) return;
+    const onDown = (ev: MouseEvent) => {
+      if (colMenuRef.current?.contains(ev.target as Node)) return;
+      if ((ev.target as HTMLElement | null)?.closest?.('[data-table-col-menu-btn]')) return;
+      setColMenu(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setColMenu(null);
+    };
+    const onScroll = () => setColMenu(null);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [colMenu]);
+
+  const updateColMeta = (colIdx: number, patch: Partial<DbColumnMeta>) => {
+    const prevDb = table.db ?? {};
+    const prevCols = prevDb.columns ?? {};
+    const existing = prevCols[String(colIdx)] ?? {
+      type: resolveColumnTypes(table)[colIdx] ?? 'text',
+      header: table.headers[colIdx],
+    };
+    const nextMeta: DbColumnMeta = { ...existing, ...patch, header: table.headers[colIdx] };
+    onChange(
+      serializePipeTable(
+        setTableDbMeta(table, {
+          ...prevDb,
+          columns: { ...prevCols, [String(colIdx)]: nextMeta },
+        }),
+      ),
+      { undoKind: 'boundary' },
+    );
+  };
+
+  const openColMenu = (ci: number, btn: HTMLButtonElement) => {
+    if (colMenu?.col === ci) {
+      setColMenu(null);
+      return;
+    }
+    const r = btn.getBoundingClientRect();
+    const menuW = 204;
+    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, r.right - menuW));
+    const top = Math.min(window.innerHeight - 320, r.bottom + 4);
+    setColMenu({ col: ci, left, top: Math.max(10, top) });
+  };
+
+  const activeFilters = view?.filters ?? [];
+  const activeSort = view?.sort ?? null;
+  const updateFilter = (idx: number, patch: Partial<DbFilterRule>) => {
+    const next = activeFilters.map((f, i) => (i === idx ? { ...f, ...patch } : f));
+    onUpdateView?.({ filters: next });
+  };
 
   const updateScrollEdges = useCallback(() => {
     const sc = scrollRef.current;
@@ -661,6 +755,92 @@ export function DbTableGrid({
       }`}
       data-md-table=""
     >
+      {onUpdateView && (showFilters || activeFilters.length > 0 || activeSort) && (
+        <div className="qe-db-table-filterbar" data-db-ui="">
+          {activeSort && (
+            <span className="qe-db-active-chip">
+              <span>
+                排序：{table.headers[activeSort.col] || `列 ${activeSort.col + 1}`}{' '}
+                {activeSort.dir === 'asc' ? '↑' : '↓'}
+              </span>
+              <button
+                type="button"
+                className="qe-db-active-chip-x"
+                aria-label="清除排序"
+                onClick={() => onUpdateView({ sort: null })}
+              >
+                <IconClose size={10} />
+              </button>
+            </span>
+          )}
+          {activeFilters.map((f, idx) => (
+            <div key={idx} className="qe-db-inline-filter-row">
+              <select
+                className="qe-db-mini-type-select"
+                aria-label={`筛选列 ${idx + 1}`}
+                value={String(f.col)}
+                onChange={(ev) => updateFilter(idx, { col: Number(ev.currentTarget.value) })}
+              >
+                {table.headers.map((h, ci) => (
+                  <option key={ci} value={String(ci)}>
+                    {h || `列 ${ci + 1}`}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="qe-db-mini-type-select"
+                aria-label={`筛选条件 ${idx + 1}`}
+                value={f.op}
+                onChange={(ev) =>
+                  updateFilter(idx, { op: ev.currentTarget.value as DbFilterRule['op'] })
+                }
+              >
+                <option value="not_empty">非空</option>
+                <option value="contains">包含</option>
+                <option value="eq">等于</option>
+                <option value="neq">不等于</option>
+                <option value="gt">大于</option>
+                <option value="lt">小于</option>
+              </select>
+              {f.op !== 'not_empty' && (
+                <input
+                  type="text"
+                  className="qe-db-mini-filter-input"
+                  data-db-local-input=""
+                  value={f.value ?? ''}
+                  placeholder="值"
+                  onChange={(ev) => updateFilter(idx, { value: ev.currentTarget.value })}
+                />
+              )}
+              <button
+                type="button"
+                className="qe-db-active-chip-x"
+                aria-label="删除筛选条件"
+                onClick={() => {
+                  const next = activeFilters.filter((_, i) => i !== idx);
+                  onUpdateView({ filters: next.length > 0 ? next : undefined });
+                }}
+              >
+                <IconClose size={10} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="qe-db-link-btn"
+            onClick={() => {
+              setShowFilters(true);
+              onUpdateView({
+                filters: [...activeFilters, { col: 0, op: 'not_empty', value: '' }],
+              });
+            }}
+          >
+            <IconPlus size={11} />
+            <span>添加筛选</span>
+          </button>
+        </div>
+      )}
+
       <div ref={scrollRef} className="qe-table-scroll" onScroll={updateScrollEdges}>
         <div className="qe-table-stage">
           <table
@@ -729,6 +909,26 @@ export function DbTableGrid({
                       </button>
                     )}
                     {renderCellBody(header, -1, ci, `表头 ${ci + 1}`)}
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        data-table-col-menu-btn={ci}
+                        className={`qe-table-col-menu-btn${activeSort?.col === ci || colMenu?.col === ci ? ' is-visible' : ''}`}
+                        aria-label={`第 ${ci + 1} 列选项`}
+                        title="排序、列类型与汇总"
+                        aria-expanded={colMenu?.col === ci}
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                        }}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          openColMenu(ci, ev.currentTarget);
+                        }}
+                      >
+                        {activeSort?.col === ci ? (activeSort.dir === 'asc' ? '↑' : '↓') : '▾'}
+                      </button>
+                    )}
                     {!readOnly && (
                       <div
                         className={`qe-table-col-resizer${ci === colCount - 1 ? ' is-last' : ''}${
@@ -975,6 +1175,171 @@ export function DbTableGrid({
               </button>
             </>
           )}
+          {onUpdateView && (
+            <>
+              <span className="qe-table-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`qe-table-reset-btn${showFilters || activeFilters.length > 0 ? ' is-active' : ''}`}
+                aria-pressed={showFilters || activeFilters.length > 0}
+                onClick={() => {
+                  if (showFilters && activeFilters.length === 0) setShowFilters(false);
+                  else {
+                    setShowFilters(true);
+                    if (activeFilters.length === 0) {
+                      onUpdateView({
+                        filters: [{ col: 0, op: 'not_empty', value: '' }],
+                      });
+                    }
+                  }
+                }}
+              >
+                筛选{activeFilters.length > 0 ? ` (${activeFilters.length})` : ''}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {colMenu !== null && !readOnly && (
+        <div
+          ref={colMenuRef}
+          className="qe-db-col-menu"
+          data-db-ui=""
+          role="menu"
+          aria-label={`第 ${colMenu.col + 1} 列菜单`}
+          style={{ left: `${colMenu.left}px`, top: `${colMenu.top}px` }}
+        >
+          <div className="qe-db-col-menu-title">
+            {table.headers[colMenu.col] || `列 ${colMenu.col + 1}`}
+          </div>
+
+          {onUpdateView && (
+            <div className="qe-db-col-menu-sec">
+              <button
+                type="button"
+                role="menuitem"
+                className={`qe-db-menu-item${activeSort?.col === colMenu.col && activeSort.dir === 'asc' ? ' is-active' : ''}`}
+                onClick={() => {
+                  onUpdateView({ sort: { col: colMenu.col, dir: 'asc' } });
+                  setColMenu(null);
+                }}
+              >
+                升序排列 ↑
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={`qe-db-menu-item${activeSort?.col === colMenu.col && activeSort.dir === 'desc' ? ' is-active' : ''}`}
+                onClick={() => {
+                  onUpdateView({ sort: { col: colMenu.col, dir: 'desc' } });
+                  setColMenu(null);
+                }}
+              >
+                降序排列 ↓
+              </button>
+              {activeSort?.col === colMenu.col && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="qe-db-menu-item"
+                  onClick={() => {
+                    onUpdateView({ sort: null });
+                    setColMenu(null);
+                  }}
+                >
+                  清除排序
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="qe-db-col-menu-sec">
+            <label className="qe-db-col-menu-field">
+              <span>列类型</span>
+              <select
+                className="qe-db-mini-type-select"
+                aria-label={`第 ${colMenu.col + 1} 列类型`}
+                value={colTypes[colMenu.col] ?? 'text'}
+                onChange={(ev) =>
+                  updateColMeta(colMenu.col, { type: ev.currentTarget.value as DbColumnType })
+                }
+              >
+                {DB_COLUMN_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {COL_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="qe-db-col-menu-field">
+              <span>汇总</span>
+              <select
+                className="qe-db-mini-type-select"
+                aria-label={`第 ${colMenu.col + 1} 列汇总`}
+                value={table.db?.columns?.[String(colMenu.col)]?.summary ?? 'none'}
+                onChange={(ev) =>
+                  updateColMeta(colMenu.col, { summary: ev.currentTarget.value as DbSummaryType })
+                }
+              >
+                {(Object.keys(SUMMARY_LABELS) as DbSummaryType[]).map((s) => (
+                  <option key={s} value={s}>
+                    {SUMMARY_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="qe-db-col-menu-sec">
+            <button
+              type="button"
+              role="menuitem"
+              className="qe-db-menu-item"
+              onClick={() => {
+                onChange(
+                  serializePipeTable(
+                    insertTableColumnAt(table, colMenu.col, `列 ${table.headers.length + 1}`),
+                  ),
+                  { undoKind: 'boundary' },
+                );
+                setColMenu(null);
+              }}
+            >
+              在左侧插入列
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="qe-db-menu-item"
+              onClick={() => {
+                onChange(
+                  serializePipeTable(
+                    insertTableColumnAt(table, colMenu.col + 1, `列 ${table.headers.length + 1}`),
+                  ),
+                  { undoKind: 'boundary' },
+                );
+                setColMenu(null);
+              }}
+            >
+              在右侧插入列
+            </button>
+            {table.headers.length > 1 && (
+              <button
+                type="button"
+                role="menuitem"
+                className="qe-db-menu-item is-danger"
+                onClick={() => {
+                  onChange(serializePipeTable(removeTableColumn(table, colMenu.col)), {
+                    undoKind: 'boundary',
+                  });
+                  setColMenu(null);
+                }}
+              >
+                删除此列
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

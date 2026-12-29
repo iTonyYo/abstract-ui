@@ -191,9 +191,17 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
     expect(parsePipeTable(latest)!.db?.views?.[0]?.series?.[0]?.axis).toBe('right');
     fireEvent.click(getByRole('button', { name: '完成' }));
 
-    // Switch to Tab 2 Data Editor and verify zero-jitter DOM contract (.qe-table-cell-edit-wrap + .qe-table-cell-sizer + cols=1)
-    fireEvent.click(getByRole('tab', { name: '数据编辑器' }));
-    const emptyCell = getByRole('textbox', { name: '数据格 3-2' });
+    // Inline database table holds sorting, column types, summaries, and zero-jitter editing directly
+    fireEvent.click(getByRole('button', { name: '关闭检查器' }));
+    fireEvent.click(getByRole('tab', { name: /原始数据/ }));
+    rerenderLatest();
+    fireEvent.click(getByRole('button', { name: '第 2 列选项' }));
+    fireEvent.click(getByRole('menuitem', { name: '降序排列 ↓' }));
+    rerenderLatest();
+    const sortedView = parsePipeTable(latest)!.db!.views!.find((v) => v.id === 'v-table');
+    expect(sortedView?.sort).toEqual({ col: 1, dir: 'desc' });
+
+    const emptyCell = getByRole('textbox', { name: '第 3 行第 2 列' });
     fireEvent.click(emptyCell);
     const wrap = container.querySelector('.qe-table-cell-edit-wrap');
     const sizer = wrap?.querySelector('.qe-table-cell-sizer');
@@ -201,7 +209,6 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
     expect(wrap).not.toBeNull();
     expect(sizer).not.toBeNull();
     expect(ta?.getAttribute('cols')).toBe('1');
-    expect(ta?.hasAttribute('data-db-local-input')).toBe(true);
 
     // Typing into reserved row 2026/12/30 updates underlying Markdown immediately
     fireEvent.change(ta!, { target: { value: '122' } });

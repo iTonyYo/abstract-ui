@@ -20,7 +20,6 @@ export interface DbViewBarProps {
   hasLivePeers: boolean;
   readOnly: boolean;
   inspectorOpen: boolean;
-  inspectorTab: 'style' | 'data';
   isFullscreen: boolean;
   onSelectView: (viewId: string) => void;
   onPinDefaultView: (viewId: string) => void;
@@ -31,7 +30,7 @@ export interface DbViewBarProps {
   onToggleWide: () => void;
   onToggleFullscreen: () => void;
   onQuickLog: () => void;
-  onOpenInspector: (tab: 'style' | 'data', anchor: HTMLElement | null) => void;
+  onToggleInspector: (anchor: HTMLElement | null) => void;
   onExportImage: () => void;
   onCopyImage: () => void;
   onExportCsv: () => void;
@@ -44,7 +43,6 @@ export function DbViewBar({
   hasLivePeers,
   readOnly,
   inspectorOpen,
-  inspectorTab,
   isFullscreen,
   onSelectView,
   onPinDefaultView,
@@ -55,7 +53,7 @@ export function DbViewBar({
   onToggleWide,
   onToggleFullscreen,
   onQuickLog,
-  onOpenInspector,
+  onToggleInspector,
   onExportImage,
   onCopyImage,
   onExportCsv,
@@ -284,16 +282,8 @@ export function DbViewBar({
             <button
               type="button"
               data-db-inspector-trigger=""
-              className={`qe-db-chip-btn${inspectorOpen && inspectorTab === 'data' ? ' is-active' : ''}`}
-              onClick={(ev) => onOpenInspector('data', ev.currentTarget)}
-            >
-              编辑数据
-            </button>
-            <button
-              type="button"
-              data-db-inspector-trigger=""
-              className={`qe-db-chip-btn${inspectorOpen && inspectorTab === 'style' ? ' is-active' : ''}`}
-              onClick={(ev) => onOpenInspector('style', ev.currentTarget)}
+              className={`qe-db-chip-btn${inspectorOpen ? ' is-active' : ''}`}
+              onClick={(ev) => onToggleInspector(ev.currentTarget)}
             >
               字段与样式
             </button>

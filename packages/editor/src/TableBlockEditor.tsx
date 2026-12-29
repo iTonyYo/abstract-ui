@@ -94,9 +94,7 @@ export function TableBlockEditor({
   const [localViewId, setLocalViewId] = useState<string | null>(null);
   const [localTempView, setLocalTempView] = useState<DbTableViewConfig | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<'style' | 'data'>('style');
   const [inspectorAnchor, setInspectorAnchor] = useState<HTMLElement | null>(null);
-  const [focusCell, setFocusCell] = useState<{ row: number; col: number } | null>(null);
   const [tableEditingCell, setTableEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState<number | null>(null);
@@ -273,6 +271,32 @@ export function TableBlockEditor({
     );
   };
 
+  const focusInlineTableForEdit = (focusTarget: { row: number; col: number }) => {
+    setTableEditingCell(focusTarget);
+    if (activeView.type === 'table' || activeView.splitTable) return;
+    const views = ensureViewsArray();
+    const tableView = views.find((v) => v.type === 'table');
+    if (tableView) {
+      handleSelectView(tableView.id);
+      return;
+    }
+    const nextViews: DbTableViewConfig[] = [
+      { id: 'default-table', type: 'table', name: '表格' },
+      ...views,
+    ];
+    commitDbMeta(
+      {
+        ...table.db,
+        views: nextViews,
+        activeViewId: hasLivePeers
+          ? (table.db?.activeViewId ?? views[0]!.id)
+          : 'default-table',
+      },
+      { undoKind: 'boundary' },
+    );
+    if (hasLivePeers) setLocalViewId('default-table');
+  };
+
   const handleQuickLog = () => {
     if (readOnly) return;
     const target = findSmartQuickLogTarget(table, activeView);
@@ -288,13 +312,7 @@ export function TableBlockEditor({
       });
       focusTarget = { row: target.insertAt, col: target.focusCol };
     }
-    if (activeView.type === 'table' || activeView.splitTable) {
-      setTableEditingCell(focusTarget);
-    } else {
-      setFocusCell(focusTarget);
-      setInspectorTab('data');
-      setInspectorOpen(true);
-    }
+    focusInlineTableForEdit(focusTarget);
   };
 
   const buildExportInput = () => {
@@ -343,14 +361,18 @@ export function TableBlockEditor({
   };
 
   const chartHeight = previewHeight ?? activeView.height ?? 280;
-  const openInspector = (tab: 'style' | 'data', anchor: HTMLElement | null) => {
-    if (inspectorOpen && inspectorTab === tab) {
-      setInspectorOpen(false);
-      return;
-    }
-    setInspectorTab(tab);
+  const toggleInspector = (anchor: HTMLElement | null) => {
     if (anchor) setInspectorAnchor(anchor);
-    setInspectorOpen(true);
+    setInspectorOpen((v) => !v);
+  };
+  const openInlineData = () => {
+    const firstEmptyRow = table.rows.findIndex((r) =>
+      r.every((c, ci) => ci === (activeView.xCol ?? 0) || !c.trim()),
+    );
+    focusInlineTableForEdit({
+      row: firstEmptyRow >= 0 ? firstEmptyRow : 0,
+      col: Math.min(1, table.headers.length - 1),
+    });
   };
 
   const renderActiveVisualization = () => {
@@ -359,6 +381,7 @@ export function TableBlockEditor({
         <DbTableGrid
           table={table}
           raw={raw}
+          view={activeView}
           rowIndices={filteredRowIndices}
           readOnly={readOnly}
           revealHighlightSyntax={revealHighlightSyntax}
@@ -366,6 +389,7 @@ export function TableBlockEditor({
           blockKeyPrefix={blockKeyPrefix}
           editingCell={tableEditingCell}
           onEditingCellChange={setTableEditingCell}
+          onUpdateView={(patch) => handleUpdateView({ ...activeView, ...patch })}
           onChange={commitTable}
           onExitBelow={onExitBelow}
           onExitAbove={onExitAbove}
@@ -385,8 +409,8 @@ export function TableBlockEditor({
           height={chartHeight}
           readOnly={readOnly}
           svgRef={pieSvgRef}
-          onOpenDataEditor={() => openInspector('data', rootRef.current)}
-          onOpenInspector={() => openInspector('style', rootRef.current)}
+          onOpenDataEditor={openInlineData}
+          onOpenInspector={() => toggleInspector(rootRef.current)}
         />
       );
     }
@@ -397,8 +421,8 @@ export function TableBlockEditor({
           compiled={compiled}
           palette={palette}
           readOnly={readOnly}
-          onOpenDataEditor={() => openInspector('data', rootRef.current)}
-          onOpenInspector={() => openInspector('style', rootRef.current)}
+          onOpenDataEditor={openInlineData}
+          onOpenInspector={() => toggleInspector(rootRef.current)}
         />
       );
     }
@@ -450,8 +474,8 @@ export function TableBlockEditor({
         height={chartHeight}
         readOnly={readOnly}
         canvasRef={chartCanvasRef}
-        onOpenDataEditor={() => openInspector('data', rootRef.current)}
-        onOpenInspector={() => openInspector('style', rootRef.current)}
+        onOpenDataEditor={openInlineData}
+        onOpenInspector={() => toggleInspector(rootRef.current)}
       />
     );
   };
@@ -467,7 +491,6 @@ export function TableBlockEditor({
         hasLivePeers={hasLivePeers}
         readOnly={readOnly}
         inspectorOpen={inspectorOpen}
-        inspectorTab={inspectorTab}
         isFullscreen={isFullscreen}
         onSelectView={handleSelectView}
         onPinDefaultView={handlePinDefaultView}
@@ -478,7 +501,7 @@ export function TableBlockEditor({
         onToggleWide={() => handleUpdateView({ ...activeView, wide: !activeView.wide })}
         onToggleFullscreen={() => setIsFullscreen((v) => !v)}
         onQuickLog={handleQuickLog}
-        onOpenInspector={openInspector}
+        onToggleInspector={toggleInspector}
         onExportImage={() => void handleExportImage()}
         onCopyImage={() => void handleCopyImage()}
         onExportCsv={handleExportCsv}
@@ -491,6 +514,7 @@ export function TableBlockEditor({
           <DbTableGrid
             table={table}
             raw={raw}
+            view={activeView}
             rowIndices={filteredRowIndices}
             readOnly={readOnly}
             revealHighlightSyntax={revealHighlightSyntax}
@@ -498,6 +522,7 @@ export function TableBlockEditor({
             blockKeyPrefix={blockKeyPrefix}
             editingCell={tableEditingCell}
             onEditingCellChange={setTableEditingCell}
+            onUpdateView={(patch) => handleUpdateView({ ...activeView, ...patch })}
             onChange={commitTable}
             onExitBelow={onExitBelow}
             onExitAbove={onExitAbove}
@@ -520,17 +545,12 @@ export function TableBlockEditor({
           view={activeView}
           palette={palette}
           anchor={inspectorAnchor}
-          activeTab={inspectorTab}
-          initialFocusCell={focusCell}
           blockKeyPrefix={blockKeyPrefix}
           renderFloatingPanel={renderFloatingPanel}
-          onTabChange={(tab) => setInspectorTab(tab)}
           onUpdateView={handleUpdateView}
-          onCommitTable={commitTable}
           onPreviewHeight={setPreviewHeight}
           onClose={() => {
             setInspectorOpen(false);
-            setFocusCell(null);
             setPreviewHeight(null);
           }}
         />
