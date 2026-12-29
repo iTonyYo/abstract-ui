@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -100,7 +101,7 @@ export function observeScrollContainerGeometry(
  * Renders subtle heading notch ticks, shows a frosted preview HUD on hover/drag,
  * and supports smooth click-to-jump plus 1:1 pointer-capture scrubbing.
  */
-export function ScrollRail({
+export const ScrollRail = memo(function ScrollRail({
   scrollContainerRef,
   markdown,
   docKey,
@@ -134,23 +135,36 @@ export function ScrollRail({
   }, [onScrubStart, onMeasureSnapshot]);
   const lastSnapKeyRef = useRef('');
 
+  // Throttle outline extraction during rapid typing to avoid 60Hz regex scans & forced reflows.
+  const [debouncedMarkdown, setDebouncedMarkdown] = useState(markdown);
+  useEffect(() => {
+    if (!showPreview) return;
+    if (markdown === debouncedMarkdown) return;
+    const t = window.setTimeout(() => setDebouncedMarkdown(markdown), 260);
+    return () => window.clearTimeout(t);
+  }, [debouncedMarkdown, markdown, showPreview]);
+
   const outlineHeadings = useMemo(() => {
-    if (!showPreview || !markdown) return [];
-    return extractNoteOutline(markdown)
+    if (!showPreview || !debouncedMarkdown) return [];
+    return extractNoteOutline(debouncedMarkdown)
       .filter((h) => h.level <= 3)
       .slice(0, MAX_TICKS);
-  }, [showPreview, markdown]);
+  }, [showPreview, debouncedMarkdown]);
+
+  const outlineHeadingsRef = useRef(outlineHeadings);
+  outlineHeadingsRef.current = outlineHeadings;
 
   const measureTicks = useCallback(() => {
     const el = scrollContainerRef.current;
-    if (!el || hidden || outlineHeadings.length === 0) {
-      setTicks([]);
+    const headings = outlineHeadingsRef.current;
+    if (!el || hidden || headings.length === 0) {
+      setTicks((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const total = Math.max(1, el.scrollHeight);
     const elRect = el.getBoundingClientRect();
     const next: RailTick[] = [];
-    for (const h of outlineHeadings) {
+    for (const h of headings) {
       const node = el.querySelector<HTMLElement>(`[data-block-index="${h.blockIndex}"]`);
       if (!node) continue;
       const top = node.getBoundingClientRect().top - elRect.top + el.scrollTop;
@@ -163,7 +177,7 @@ export function ScrollRail({
       });
     }
     setTicks(next);
-  }, [scrollContainerRef, hidden, outlineHeadings]);
+  }, [scrollContainerRef, hidden]);
 
   const measure = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -219,7 +233,13 @@ export function ScrollRail({
       if (tickTimer !== null) window.clearTimeout(tickTimer);
       detach();
     };
-  }, [scrollContainerRef, docKey, hidden, measure, measureTicks, showPreview]);
+  }, [scrollContainerRef, docKey, hidden, measure, showPreview]);
+
+  useEffect(() => {
+    if (!showPreview) return;
+    const t = window.setTimeout(measureTicks, 80);
+    return () => window.clearTimeout(t);
+  }, [measureTicks, outlineHeadings, showPreview]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOverflowing) return;
@@ -406,4 +426,4 @@ export function ScrollRail({
       )}
     </div>
   );
-}
+});
