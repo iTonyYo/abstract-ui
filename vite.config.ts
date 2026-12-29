@@ -44,6 +44,7 @@ export default defineConfig({
         rootDir,
         'packages/segmented-control/src/index.ts',
       ),
+      '@qipao/text-input': resolve(rootDir, 'packages/text-input/src/index.ts'),
       '@qipao/select-field': resolve(
         rootDir,
         'packages/select-field/src/index.ts',
