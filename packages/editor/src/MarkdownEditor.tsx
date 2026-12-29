@@ -259,7 +259,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               : /\.(?:mp3|m4a|wav|flac|aac|ogg)\b/.test(probe)
                 ? 'audio'
                 : /\.(?:pdf|zip|tar|gz|tgz|7z|rar|doc|docx|xls|xlsx|csv|tsv|ppt|pptx|txt|md|json|yaml|yml|toml|ini|conf|pem|key|crt|dng|raw|cr2|nef|arw)\b/.test(probe) ||
-                    /^\[/.test(rawSlice.trim())
+                    rawSlice.trim().startsWith('[')
                   ? 'file'
                   : 'image';
           onRequestTagSelection(
