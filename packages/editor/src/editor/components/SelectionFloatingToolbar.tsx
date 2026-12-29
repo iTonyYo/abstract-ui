@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AnnotationAnchorRect, AnnotationDraft } from '../../types.ts';
+import type { AnnotationAnchorRect, AnnotationDraft, EditorAnnotation } from '../../types.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import {
   BEAR_HIGHLIGHT_SWATCHES,
@@ -46,6 +46,8 @@ export interface SelectionFloatingToolbarProps {
   dismissRef: React.RefObject<(() => void) | null>;
   onApplyInlineFormat: (cmd: InlineFormatCommand, highlightColor?: BearHighlightColor | null) => boolean;
   onRequestTagSelection?: (draft: AnnotationDraft, anchorRect: AnnotationAnchorRect) => void;
+  annotations?: ReadonlyArray<EditorAnnotation>;
+  onAnnotationClick?: (annotation: EditorAnnotation, anchorRect: AnnotationAnchorRect) => void;
 }
 
 const FORMAT_BUTTONS = [
@@ -98,6 +100,8 @@ export function SelectionFloatingToolbar({
   dismissRef,
   onApplyInlineFormat,
   onRequestTagSelection,
+  annotations,
+  onAnnotationClick,
 }: SelectionFloatingToolbarProps) {
   const { doc, blockOffsets, mode, readOnly, getLatestValue } = session;
   const [selectionFab, setSelectionFab] = useState<SelectionFabState | null>(null);
@@ -468,31 +472,46 @@ export function SelectionFloatingToolbar({
           </svg>
         )}
       </button>
-      {!readOnly && onRequestTagSelection && selectionFab.draft && (
-        <button
-          type="button"
-          className="qe-sel-btn is-accent"
-          data-md-selection-tag-fab=""
-          data-md-sel-action="tag"
-          aria-label="给所选内容贴标签"
-          title="贴标签 (⌘⇧T)"
-          onClick={(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            const current = selectionFab;
-            if (!current.draft) return;
-            prevTextRef.current = null;
-            setOpenColorMenu(null);
-            setSelectionFab(null);
-            onRequestTagSelection(current.draft, current.rect);
-          }}
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M2.5 8.5V3a.5.5 0 0 1 .5-.5h5.5L13.5 7.5a1 1 0 0 1 0 1.4l-4.6 4.6a1 1 0 0 1-1.4 0L2.5 8.5Z" />
-            <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
-          </svg>
-        </button>
-      )}
+      {!readOnly && onRequestTagSelection && selectionFab.draft && (() => {
+        const draftExcerpt = (selectionFab.draft.excerpt || '').trim().toLowerCase();
+        const existingMatch =
+          onAnnotationClick && annotations && annotations.length > 0 && draftExcerpt
+            ? annotations.find(
+                (a) =>
+                  a.kind === 'text' &&
+                  (a.excerpt || '').trim().toLowerCase() === draftExcerpt,
+              )
+            : undefined;
+        return (
+          <button
+            type="button"
+            className="qe-sel-btn is-accent"
+            data-md-selection-tag-fab=""
+            data-md-sel-action="tag"
+            aria-label={existingMatch ? '编辑所选内容的标注标签' : '给所选内容贴标签'}
+            title={existingMatch ? '编辑标签 (⌘⇧T)' : '贴标签 (⌘⇧T)'}
+            onClick={(ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const current = selectionFab;
+              if (!current.draft) return;
+              prevTextRef.current = null;
+              setOpenColorMenu(null);
+              setSelectionFab(null);
+              if (existingMatch && onAnnotationClick) {
+                onAnnotationClick(existingMatch, current.rect);
+              } else {
+                onRequestTagSelection(current.draft, current.rect);
+              }
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 8.5V3a.5.5 0 0 1 .5-.5h5.5L13.5 7.5a1 1 0 0 1 0 1.4l-4.6 4.6a1 1 0 0 1-1.4 0L2.5 8.5Z" />
+              <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+        );
+      })()}
     </div>
   );
 }

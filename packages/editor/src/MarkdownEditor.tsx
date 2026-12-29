@@ -366,7 +366,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         })}
         {doc.blocks.length > 0 && renderBlankSlots(doc.blocks.length, countExtraBlankLines(doc.tail), 'tail-sp')}
         {!readOnly && <div className="qe-bottom-hit-zone" data-md-bottom-hit-zone="" aria-hidden="true" onClick={focus.focusBottomCanvas} />}
-        <SelectionFloatingToolbar enabled={selectionToolbarEnabled} editorRef={editorRef} session={session} isPointerDraggingRef={isPointerDraggingRef} dismissRef={dismissSelectionToolbarRef} onApplyInlineFormat={commands.applyInlineFormatToSelection} onRequestTagSelection={onRequestTagSelection} />
+        <SelectionFloatingToolbar enabled={selectionToolbarEnabled} editorRef={editorRef} session={session} isPointerDraggingRef={isPointerDraggingRef} dismissRef={dismissSelectionToolbarRef} onApplyInlineFormat={commands.applyInlineFormatToSelection} onRequestTagSelection={onRequestTagSelection} annotations={annotations} onAnnotationClick={onAnnotationClick} />
         <MarkHoverPalette editorRef={editorRef} session={session} colorScheme={colorScheme} />
         {!readOnly && headingMenu && doc.blocks[headingMenu.index] && (
           <HeadingLevelMenu
