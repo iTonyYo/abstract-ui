@@ -58,7 +58,8 @@ export class Model3dScene {
   private readonly caliperGroup = new THREE.Group();
   private readonly pinGroup = new THREE.Group();
   private readonly edgeLines: THREE.LineSegments[] = [];
-  private readonly origMaterials = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  private readonly origMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  private readonly transientMaterials = new Set<THREE.Material>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private grid: THREE.GridHelper | null = null;
@@ -194,6 +195,7 @@ export class Model3dScene {
     const rw = Math.max(1, Math.floor(w * dpr));
     const rh = Math.max(1, Math.floor(h * dpr));
     if (this.edlTarget && this.edlTarget.width === rw && this.edlTarget.height === rh) return;
+    this.edlTarget?.depthTexture?.dispose();
     this.edlTarget?.dispose();
     this.edlTarget = new THREE.WebGLRenderTarget(rw, rh, {
       minFilter: THREE.LinearFilter,
@@ -295,16 +297,89 @@ export class Model3dScene {
     this.dirty = true;
   }
 
+  private disposeMaterialWithTextures(
+    mat: THREE.Material,
+    seen: Set<THREE.Material>,
+    seenTextures: Set<THREE.Texture>,
+  ): void {
+    if (mat === this.pointMaterial || seen.has(mat)) return;
+    seen.add(mat);
+    const rec = mat as unknown as Record<string, unknown>;
+    for (const key of [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'aoMap',
+      'alphaMap',
+      'bumpMap',
+      'displacementMap',
+      'lightMap',
+      'envMap',
+      'matcap',
+      'gradientMap',
+      'clearcoatMap',
+      'clearcoatNormalMap',
+      'clearcoatRoughnessMap',
+      'sheenColorMap',
+      'sheenRoughnessMap',
+      'specularIntensityMap',
+      'specularColorMap',
+      'transmissionMap',
+      'thicknessMap',
+      'iridescenceMap',
+      'iridescenceThicknessMap',
+      'anisotropyMap',
+    ]) {
+      const tex = rec[key];
+      if (tex instanceof THREE.Texture && !seenTextures.has(tex)) {
+        seenTextures.add(tex);
+        tex.dispose();
+      }
+    }
+    mat.dispose();
+  }
+
+  private clearTransientMaterials(): void {
+    const seen = new Set<THREE.Material>();
+    const seenTextures = new Set<THREE.Texture>();
+    for (const tm of this.transientMaterials) {
+      this.disposeMaterialWithTextures(tm, seen, seenTextures);
+    }
+    this.transientMaterials.clear();
+  }
+
   private clearCurrentAsset(): void {
     this.clearEdges();
+    this.clearTransientMaterials();
+    const seenMats = new Set<THREE.Material>();
+    const seenTextures = new Set<THREE.Texture>();
     this.pivot.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+      if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.Points ||
+        obj instanceof THREE.Line ||
+        obj instanceof THREE.LineSegments ||
+        obj instanceof THREE.LineLoop
+      ) {
         obj.geometry?.dispose();
         const mat = obj.material;
-        if (Array.isArray(mat)) mat.forEach((m) => m !== this.pointMaterial && m.dispose());
-        else if (mat && mat !== this.pointMaterial) mat.dispose();
+        if (Array.isArray(mat)) {
+          mat.forEach((m) => this.disposeMaterialWithTextures(m, seenMats, seenTextures));
+        } else if (mat) {
+          this.disposeMaterialWithTextures(mat, seenMats, seenTextures);
+        }
       }
     });
+    for (const orig of this.origMaterials.values()) {
+      if (Array.isArray(orig)) {
+        orig.forEach((m) => this.disposeMaterialWithTextures(m, seenMats, seenTextures));
+      } else {
+        this.disposeMaterialWithTextures(orig, seenMats, seenTextures);
+      }
+    }
+    this.origMaterials.clear();
     this.pivot.clear();
     this.clearCaliper();
   }
@@ -380,6 +455,7 @@ export class Model3dScene {
     this.meshMode = mode;
     if (!this.asset || this.asset.kind !== 'mesh') return;
     this.clearEdges();
+    this.clearTransientMaterials();
     const planeArr = this.sectionAxis === 'none' ? [] : [this.clipPlane];
     this.pivot.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -398,13 +474,15 @@ export class Model3dScene {
           this.edgeLines.push(line);
         }
       } else if (mode === 'wireframe') {
-        obj.material = new THREE.MeshStandardMaterial({
+        const mat = new THREE.MeshStandardMaterial({
           color: 0x6aa8f8,
           wireframe: true,
           clippingPlanes: planeArr,
         });
+        this.transientMaterials.add(mat);
+        obj.material = mat;
       } else if (mode === 'xray') {
-        obj.material = new THREE.MeshStandardMaterial({
+        const mat = new THREE.MeshStandardMaterial({
           color: 0x7ab8ff,
           transparent: true,
           opacity: 0.28,
@@ -412,6 +490,8 @@ export class Model3dScene {
           side: THREE.DoubleSide,
           clippingPlanes: planeArr,
         });
+        this.transientMaterials.add(mat);
+        obj.material = mat;
       }
     });
     this.dirty = true;
@@ -430,11 +510,29 @@ export class Model3dScene {
   }
 
   setSectionPlane(axis: SectionAxis, offset: number, flip: boolean): void {
+    const prevAxis = this.sectionAxis;
     this.sectionAxis = axis;
     this.sectionOffset = Math.max(-1, Math.min(1, offset));
     this.sectionFlip = flip;
     this.updateClipPlane();
-    if (this.asset?.kind === 'mesh') this.setMeshRenderMode(this.meshMode);
+    if (this.asset?.kind === 'mesh') {
+      if ((prevAxis === 'none') !== (axis === 'none')) {
+        this.setMeshRenderMode(this.meshMode);
+      } else {
+        const planeArr = axis === 'none' ? [] : [this.clipPlane];
+        this.pivot.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+            list.forEach((m) => {
+              if (m) m.clippingPlanes = planeArr;
+            });
+          }
+        });
+        for (const ln of this.edgeLines) {
+          (ln.material as THREE.Material).clippingPlanes = planeArr;
+        }
+      }
+    }
     this.dirty = true;
   }
 
@@ -601,8 +699,27 @@ export class Model3dScene {
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     this.clearCurrentAsset();
+    if (this.grid) {
+      this.grid.geometry?.dispose();
+      const mats = Array.isArray(this.grid.material) ? this.grid.material : [this.grid.material];
+      for (const m of mats) m?.dispose();
+    }
+    for (const grp of [this.caliperGroup, this.pinGroup]) {
+      grp?.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose?.();
+        const m = mesh.material;
+        if (Array.isArray(m)) m.forEach((mm) => mm?.dispose?.());
+        else m?.dispose?.();
+      });
+    }
+    this.edlScene?.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      mesh.geometry?.dispose?.();
+    });
     this.controls.dispose();
     this.pointMaterial.dispose();
+    this.edlTarget?.depthTexture?.dispose();
     this.edlTarget?.dispose();
     this.edlMat?.dispose();
     this.renderer.dispose();

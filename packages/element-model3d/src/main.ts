@@ -4,8 +4,7 @@
  */
 
 import * as THREE from 'three';
-import type { ThemeTokenSnapshot } from '@qipao/element-sdk';
-import { SandboxBridgeClient, type BridgeInitMessage } from './bridge-client.ts';
+import { SandboxBridgeClient, type BridgeInitMessage, type ThemeTokenSnapshot } from '@qipao/element-sdk';
 import {
   asVec3Tuple,
   defaultUpAxisForExt,
@@ -30,6 +29,19 @@ import { Model3dScene } from './scene-core.ts';
 import { Model3dOverlay } from './ui-overlay.ts';
 import type { Float64Bounds } from './float64-normalize.ts';
 
+function pickContrastInk(hex: string): string {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return '#111318';
+  const raw = m[1]!;
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const toLin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+  return lum > 0.34 ? '#111318' : '#ffffff';
+}
+
 function applyThemeCssVars(theme: ThemeTokenSnapshot): void {
   const root = document.documentElement.style;
   root.setProperty('--el-bg', theme.bg);
@@ -37,6 +49,7 @@ function applyThemeCssVars(theme: ThemeTokenSnapshot): void {
   root.setProperty('--el-ink', theme.ink);
   root.setProperty('--el-muted', theme.inkMuted);
   root.setProperty('--el-accent', theme.accent);
+  root.setProperty('--el-accent-ink', pickContrastInk(theme.accent));
   root.setProperty('--el-border', theme.border);
 }
 
@@ -47,8 +60,15 @@ async function runWorkerDecode(
   signal: AbortSignal,
   onProgress: (pct: number, stage?: string) => void,
 ): Promise<Record<string, unknown>> {
+  if (signal.aborted) return Promise.reject(new Error('ABORTED'));
   const blobUrl = URL.createObjectURL(new Blob([workerScriptBytes], { type: 'text/javascript' }));
-  const worker = new Worker(blobUrl);
+  let worker: Worker;
+  try {
+    worker = new Worker(blobUrl);
+  } catch (err) {
+    URL.revokeObjectURL(blobUrl);
+    throw err;
+  }
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       signal.removeEventListener('abort', onAbort);
@@ -70,7 +90,12 @@ async function runWorkerDecode(
       }
     };
     worker.onerror = (err) => { cleanup(); reject(new Error(err.message || 'Worker 执行异常')); };
-    worker.postMessage(payload, transfers);
+    try {
+      worker.postMessage(payload, transfers);
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 }
 
@@ -79,7 +104,13 @@ async function bootstrap(): Promise<void> {
   if (!viewport) return;
 
   const bridge = new SandboxBridgeClient();
-  const init: BridgeInitMessage = await bridge.initPromise;
+  let init: BridgeInitMessage;
+  try {
+    init = await bridge.initPromise;
+  } catch {
+    bridge.dispose();
+    return;
+  }
   applyThemeCssVars(init.theme);
 
   let state: Model3dPersistedState = (init.payload.state as Model3dPersistedState) ?? {};
@@ -88,6 +119,7 @@ async function bootstrap(): Promise<void> {
   let cachedBytes: Uint8Array | null = null;
   let posterCaptured = false;
   let commitTimer = 0;
+  let posterTimer = 0;
 
   const primaryRef = init.primaryHref || init.payload.assets?.main || '';
   const primaryName = init.primaryName || init.payload.title || 'model';
@@ -100,8 +132,21 @@ async function bootstrap(): Promise<void> {
     undoKind: 'typing' | 'boundary' = 'boundary',
     coalesceKey?: string,
   ) => {
+    const prevAxis = state.sectionAxis;
+    const prevFlip = state.sectionFlip;
     state = { ...state, ...patch };
-    overlay.update({ stats, state, readOnly: init.readOnly, isLaz, isStep });
+    const isContinuousSectionSlider =
+      coalesceKey === 'm3d-sec' &&
+      state.sectionAxis === prevAxis &&
+      state.sectionFlip === prevFlip;
+    overlay.update({
+      stats,
+      state,
+      readOnly: init.readOnly,
+      isLaz,
+      isStep,
+      skipDrawerRebuild: coalesceKey === 'm3d-pt-size' || isContinuousSectionSlider,
+    });
     if (init.readOnly) return;
     window.clearTimeout(commitTimer);
     commitTimer = window.setTimeout(() => {
@@ -149,6 +194,8 @@ async function bootstrap(): Promise<void> {
       return;
     }
     activeAbort?.abort();
+    window.clearTimeout(posterTimer);
+    posterTimer = 0;
     const ac = new AbortController();
     activeAbort = ac;
     try {
@@ -164,6 +211,7 @@ async function bootstrap(): Promise<void> {
           ac.signal,
         );
         bytes = loaded.bytes;
+        if (activeAbort !== ac) return;
         cachedBytes = bytes;
       }
 
@@ -252,9 +300,33 @@ async function bootstrap(): Promise<void> {
       } else {
         overlay.setStatus('正在解析 3D 模型…', 70, true);
         asset = await loadTierAModel(bytes, ext, primaryName, scene.pointMaterial, LAZ_MAX_POINTS.balanced);
+        if (activeAbort === ac) cachedBytes = null;
       }
 
-      if (ac.signal.aborted) return;
+      if (ac.signal.aborted || activeAbort !== ac) {
+        const seenMats = new Set<THREE.Material>();
+        const seenTex = new Set<THREE.Texture>();
+        asset.root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh || obj instanceof THREE.Points || obj instanceof THREE.Line || obj instanceof THREE.LineSegments || obj instanceof THREE.LineLoop) {
+            obj.geometry?.dispose();
+            const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+            for (const m of mats) {
+              if (m === scene.pointMaterial || seenMats.has(m)) continue;
+              seenMats.add(m);
+              const rec = m as unknown as Record<string, unknown>;
+              for (const k of Object.keys(rec)) {
+                const v = rec[k];
+                if (v instanceof THREE.Texture && !seenTex.has(v)) {
+                  seenTex.add(v);
+                  v.dispose();
+                }
+              }
+              m.dispose();
+            }
+          }
+        });
+        return;
+      }
       stats = {
         kind: asset.kind,
         bounds: asset.bounds,
@@ -269,17 +341,25 @@ async function bootstrap(): Promise<void> {
       scene.setAsset(asset, state, defaultUpAxisForExt(ext));
       overlay.setStatus(null);
       overlay.update({ stats, state, readOnly: init.readOnly, isLaz, isStep });
-      window.setTimeout(() => void maybeAutoPoster(), 220);
+      window.clearTimeout(posterTimer);
+      posterTimer = window.setTimeout(() => {
+        posterTimer = 0;
+        void maybeAutoPoster();
+      }, 220);
     } catch (err) {
+      if (activeAbort !== ac) return;
       if ((err as Error)?.message === 'ABORTED') {
         overlay.setStatus('已取消加载', 0, false);
         return;
       }
       overlay.setStatus(err instanceof Error ? err.message : '模型加载失败', 0, false);
+    } finally {
+      if (activeAbort === ac) activeAbort = null;
     }
   };
 
-  const overlay = new Model3dOverlay(viewport, {
+  const uiHost = document.getElementById('app') ?? viewport;
+  const overlay = new Model3dOverlay(uiHost, {
     onOrthoView: (v) => scene.setOrthoView(v),
     onFit: () => scene.fitCameraToAsset(),
     onUpAxis: (up) => { scene.setUpAxis(up); commitStatePatch({ up }); },
@@ -362,7 +442,16 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  window.addEventListener('beforeunload', () => scene.dispose());
+  window.addEventListener('pagehide', (ev) => {
+    if (ev.persisted) return;
+    cachedBytes = null;
+    window.clearTimeout(commitTimer);
+    window.clearTimeout(posterTimer);
+    posterTimer = 0;
+    activeAbort?.abort();
+    scene.dispose();
+    bridge.dispose();
+  });
   await loadModel();
 }
 

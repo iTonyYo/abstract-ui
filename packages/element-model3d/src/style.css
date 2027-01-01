@@ -4,6 +4,7 @@
   --el-ink: #f1f3f5;
   --el-muted: #98a0ad;
   --el-accent: #6aa8f8;
+  --el-accent-ink: #111318;
   --el-border: rgba(255, 255, 255, 0.14);
 }
 
@@ -14,17 +15,22 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
-  overflow: hidden;
   background: var(--el-bg);
   color: var(--el-ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  -webkit-user-select: none;
   user-select: none;
+}
+
+#app {
+  position: relative;
 }
 
 #viewport {
   position: relative;
   width: 100%;
   height: 100%;
+  overflow: hidden;
 }
 
 #viewport canvas {
@@ -51,8 +57,8 @@ body,
 .m3d-caliper-pill {
   pointer-events: auto;
   position: absolute;
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   background: var(--el-surface);
   border: 1px solid var(--el-border);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
@@ -60,7 +66,7 @@ body,
 
 .m3d-toolbar {
   left: 50%;
-  bottom: 10px;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -68,7 +74,7 @@ body,
   gap: 6px;
   padding: 4px 6px;
   border-radius: 999px;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   overflow-x: auto;
 }
 
@@ -76,16 +82,17 @@ body,
   display: flex;
   align-items: center;
   gap: 2px;
-  padding-right: 6px;
-  border-right: 1px solid var(--el-border);
+  padding-inline-end: 6px;
+  border-inline-end: 1px solid var(--el-border);
 }
 
 .m3d-group:last-child {
-  padding-right: 0;
-  border-right: 0;
+  padding-inline-end: 0;
+  border-inline-end: 0;
 }
 
 .m3d-btn {
+  -webkit-appearance: none;
   appearance: none;
   border: 0;
   background: transparent;
@@ -106,12 +113,19 @@ body,
 .m3d-btn.is-active,
 .m3d-btn.is-primary {
   background: var(--el-accent);
-  color: #fff;
+  color: var(--el-accent-ink, #111318);
+}
+
+.m3d-btn:focus-visible,
+.m3d-list-item:focus-visible,
+.m3d-cancel-btn:focus-visible {
+  outline: 2px solid var(--el-accent);
+  outline-offset: 2px;
 }
 
 .m3d-drawer {
   left: 50%;
-  bottom: 50px;
+  bottom: calc(50px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   padding: 8px 10px;
   border-radius: 12px;
@@ -156,7 +170,7 @@ body,
 
 .m3d-list-item {
   flex: 1;
-  text-align: left;
+  text-align: start;
   border: 0;
   background: transparent;
   color: var(--el-ink);
@@ -181,8 +195,8 @@ body,
 }
 
 .m3d-stats-pill {
-  left: 10px;
-  top: 10px;
+  inset-inline-start: calc(10px + env(safe-area-inset-left, 0px));
+  top: calc(10px + env(safe-area-inset-top, 0px));
   padding: 4px 8px;
   border-radius: 999px;
   font-size: 10.5px;
@@ -191,8 +205,8 @@ body,
 }
 
 .m3d-caliper-pill {
-  right: 10px;
-  top: 10px;
+  inset-inline-end: calc(10px + env(safe-area-inset-right, 0px));
+  top: calc(10px + env(safe-area-inset-top, 0px));
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 11px;
@@ -235,6 +249,7 @@ body,
 }
 
 .m3d-cancel-btn {
+  -webkit-appearance: none;
   appearance: none;
   border: 1px solid var(--el-border);
   background: transparent;
@@ -243,4 +258,25 @@ body,
   padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .m3d-btn,
+  .m3d-cancel-btn {
+    min-height: 32px;
+    min-width: 32px;
+    padding: 7px 10px;
+  }
+  .m3d-drawer {
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m3d-btn,
+  .m3d-progress-fill,
+  .m3d-ui * {
+    transition: none !important;
+    animation: none !important;
+  }
 }

@@ -73,6 +73,8 @@ export class Model3dOverlay {
     const statusText = el('div', 'm3d-status-text');
     this.statusEl.append(statusText, progWrap, this.cancelBtn);
     this.statusEl.dataset.role = 'status';
+    this.statusEl.setAttribute('role', 'status');
+    this.statusEl.setAttribute('aria-live', 'polite');
     this.statusEl.hidden = true;
 
     this.caliperPill = el('div', 'm3d-caliper-pill');
@@ -113,6 +115,7 @@ export class Model3dOverlay {
     readOnly: boolean;
     isLaz: boolean;
     isStep: boolean;
+    skipDrawerRebuild?: boolean;
   }): void {
     this.stats = params.stats;
     this.state = params.state;
@@ -121,7 +124,9 @@ export class Model3dOverlay {
     this.isStep = params.isStep;
     this.renderStats();
     this.renderToolbar();
-    this.renderDrawer();
+    if (!params.skipDrawerRebuild) {
+      this.renderDrawer();
+    }
   }
 
   private renderStats(): void {
@@ -142,7 +147,7 @@ export class Model3dOverlay {
   }
 
   private renderToolbar(): void {
-    this.toolbar.innerHTML = '';
+    this.toolbar.replaceChildren();
     const addGroup = (...nodes: HTMLElement[]) => {
       const g = el('div', 'm3d-group');
       nodes.forEach((n) => g.appendChild(n));
@@ -164,19 +169,25 @@ export class Model3dOverlay {
       ),
     );
 
-    const toggle = (id: typeof this.openDrawer, label: string) =>
-      btn(label, this.openDrawer === id ? 'm3d-btn is-active' : 'm3d-btn', () => {
+    const toggle = (id: typeof this.openDrawer, label: string) => {
+      const b = btn(label, this.openDrawer === id ? 'm3d-btn is-active' : 'm3d-btn', () => {
         this.openDrawer = this.openDrawer === id ? 'none' : id;
         this.renderToolbar();
         this.renderDrawer();
       });
+      b.setAttribute('aria-expanded', String(this.openDrawer === id));
+      return b;
+    };
 
-    const toolBtn = (tool: typeof this.toolMode, label: string) =>
-      btn(label, this.toolMode === tool ? 'm3d-btn is-active' : 'm3d-btn', () => {
+    const toolBtn = (tool: typeof this.toolMode, label: string) => {
+      const b = btn(label, this.toolMode === tool ? 'm3d-btn is-active' : 'm3d-btn', () => {
         this.toolMode = this.toolMode === tool && tool !== 'orbit' ? 'orbit' : tool;
         this.actions.onToolMode(this.toolMode);
         this.renderToolbar();
       });
+      b.setAttribute('aria-pressed', String(this.toolMode === tool));
+      return b;
+    };
 
     addGroup(
       toggle('style', this.stats?.kind === 'pointcloud' ? '点云' : '着色'),
@@ -194,7 +205,7 @@ export class Model3dOverlay {
       return;
     }
     this.drawer.hidden = false;
-    this.drawer.innerHTML = '';
+    this.drawer.replaceChildren();
 
     if (this.openDrawer === 'style') {
       if (this.stats.kind === 'mesh') {
@@ -230,6 +241,7 @@ export class Model3dOverlay {
         }
         const sizeSlider = slider(1, 8, 0.2, this.state.pointSize ?? 2.2, (v) =>
           this.actions.onPointSize(v),
+          '点云点径',
         );
         this.drawer.appendChild(row('点径', [sizeSlider]));
         this.drawer.appendChild(row('增强', [
@@ -267,7 +279,7 @@ export class Model3dOverlay {
       )));
       if (axis !== 'none') {
         this.drawer.appendChild(row('位置', [
-          slider(-1, 1, 0.02, off, (v) => this.actions.onSection(axis, v, flip)),
+          slider(-1, 1, 0.02, off, (v) => this.actions.onSection(axis, v, flip), '剖切位置'),
           btn(flip ? '已反转' : '反转', flip ? 'm3d-btn is-active' : 'm3d-btn', () =>
             this.actions.onSection(axis, off, !flip),
           ),
@@ -302,7 +314,10 @@ export class Model3dOverlay {
         const item = el('div', 'm3d-list-row');
         item.appendChild(btn(bm.name, 'm3d-list-item', () => this.actions.onSelectBookmark(bm)));
         if (!this.readOnly) {
-          item.appendChild(btn('×', 'm3d-btn', () => this.actions.onDeleteBookmark(bm.id)));
+          const delBtn = btn('×', 'm3d-btn', () => this.actions.onDeleteBookmark(bm.id));
+          delBtn.setAttribute('aria-label', `删除视角书签 ${bm.name}`);
+          delBtn.title = '删除视角书签';
+          item.appendChild(delBtn);
         }
         list.appendChild(item);
       }
@@ -352,6 +367,7 @@ function slider(
   step: number,
   value: number,
   onInput: (val: number) => void,
+  ariaLabel: string,
 ): HTMLInputElement {
   const input = document.createElement('input');
   input.type = 'range';
@@ -360,6 +376,7 @@ function slider(
   input.step = String(step);
   input.value = String(value);
   input.className = 'm3d-slider';
+  input.setAttribute('aria-label', ariaLabel);
   input.addEventListener('input', () => onInput(Number(input.value)));
   return input;
 }

@@ -46,33 +46,108 @@ self.onmessage = async (ev: MessageEvent<StepDecodeRequest>) => {
     }
 
     self.postMessage({ type: 'progress', pct: 85, stage: '正在归一化装配体坐标系…' });
+    const MAX_MESHES = 2_000;
+    const MAX_TOTAL_VERTICES = 5_000_000;
+    const MAX_TOTAL_INDICES = 15_000_000;
+    const MAX_TOTAL_BYTES = 160 * 1024 * 1024;
+    if (res.meshes.length > MAX_MESHES) {
+      throw new Error(`CAD 网格数量过多（${res.meshes.length} > ${MAX_MESHES}），请切换草稿精度`);
+    }
+    let totalVertices = 0;
+    let totalIndices = 0;
+    let totalBytes = 0;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (const m of res.meshes) {
-      const p = m.attributes.position.array;
+      const p = m?.attributes?.position?.array;
+      const idxArr = m?.index?.array;
+      if (!p || !idxArr || p.length % 3 !== 0 || idxArr.length % 3 !== 0) {
+        throw new Error('CAD 网格几何数据异常（缺少顶点/索引或长度非 3 的倍数）');
+      }
+      const nArr = m.attributes.normal?.array;
+      if (nArr && nArr.length !== p.length) {
+        throw new Error('CAD 网格法线数量与顶点不匹配');
+      }
+      const vCount = p.length / 3;
+      totalVertices += vCount;
+      totalIndices += idxArr.length;
+      totalBytes += p.length * 4 + (nArr ? nArr.length * 4 : 0) + idxArr.length * 4;
+      if (
+        totalVertices > MAX_TOTAL_VERTICES ||
+        totalIndices > MAX_TOTAL_INDICES ||
+        totalBytes > MAX_TOTAL_BYTES
+      ) {
+        throw new Error('CAD 模型离散化后体量超出浏览器安全上限，请切换草稿精度或简化模型');
+      }
       for (let i = 0; i + 2 < p.length; i += 3) {
         const x = p[i]!, y = p[i + 1]!, z = p[i + 2]!;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+          throw new Error('CAD 网格包含非法顶点坐标（NaN/Infinity）');
+        }
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
         if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
       }
+      if (nArr) {
+        for (let i = 0; i < nArr.length; i += 1) {
+          const nv = nArr[i]!;
+          if (!Number.isFinite(nv) || Math.abs(nv) > 3.4e38) {
+            throw new Error('CAD 网格包含非法法线数据（NaN/Infinity）');
+          }
+        }
+      }
+      for (let i = 0; i < idxArr.length; i += 1) {
+        const vi = idxArr[i]!;
+        if (!Number.isInteger(vi) || vi < 0 || vi >= vCount) {
+          throw new Error('CAD 网格三角面索引越界或非法');
+        }
+      }
     }
-    const cx = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0;
-    const cy = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 0;
-    const cz = Number.isFinite(minZ) ? (minZ + maxZ) * 0.5 : 0;
+    const cx = Number.isFinite(minX) ? minX * 0.5 + maxX * 0.5 : 0;
+    const cy = Number.isFinite(minY) ? minY * 0.5 + maxY * 0.5 : 0;
+    const cz = Number.isFinite(minZ) ? minZ * 0.5 + maxZ * 0.5 : 0;
+    const sizeX = maxX - minX;
+    const sizeY = maxY - minY;
+    const sizeZ = maxZ - minZ;
+    const radius = Math.hypot(sizeX, sizeY, sizeZ) * 0.5;
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(cz) ||
+      !Number.isFinite(sizeX) ||
+      !Number.isFinite(sizeY) ||
+      !Number.isFinite(sizeZ) ||
+      !Number.isFinite(radius)
+    ) {
+      throw new Error('CAD 网格包围盒溢出浮点数上限');
+    }
+    const MAX_F32 = 3.4e38;
 
     const transfers: Transferable[] = [];
     const meshes = res.meshes.map((m, idx) => {
       const srcPos = m.attributes.position.array;
       const positions = new Float32Array(srcPos.length);
       for (let i = 0; i + 2 < srcPos.length; i += 3) {
-        positions[i] = srcPos[i]! - cx;
-        positions[i + 1] = srcPos[i + 1]! - cy;
-        positions[i + 2] = srcPos[i + 2]! - cz;
+        const px = srcPos[i]! - cx;
+        const py = srcPos[i + 1]! - cy;
+        const pz = srcPos[i + 2]! - cz;
+        if (
+          !Number.isFinite(px) ||
+          !Number.isFinite(py) ||
+          !Number.isFinite(pz) ||
+          Math.abs(px) > MAX_F32 ||
+          Math.abs(py) > MAX_F32 ||
+          Math.abs(pz) > MAX_F32
+        ) {
+          throw new Error('CAD 网格居中坐标溢出 Float32 有限范围');
+        }
+        positions[i] = px;
+        positions[i + 1] = py;
+        positions[i + 2] = pz;
       }
       transfers.push(positions.buffer);
       let normals: ArrayBuffer | null = null;
-      if (m.attributes.normal?.array) {
+      if (m.attributes.normal?.array && m.attributes.normal.array.length === srcPos.length) {
         const nArr = new Float32Array(m.attributes.normal.array);
         normals = nArr.buffer;
         transfers.push(normals);

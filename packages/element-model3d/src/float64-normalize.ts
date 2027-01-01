@@ -28,8 +28,17 @@ export function createEmptyBounds(): Float64Bounds {
   };
 }
 
+const MAX_F32 = 3.4e38;
+
 export function finalizeBounds(min: Vec3d, max: Vec3d): Float64Bounds {
-  if (!Number.isFinite(min.x) || !Number.isFinite(max.x)) {
+  if (
+    !Number.isFinite(min.x) ||
+    !Number.isFinite(min.y) ||
+    !Number.isFinite(min.z) ||
+    !Number.isFinite(max.x) ||
+    !Number.isFinite(max.y) ||
+    !Number.isFinite(max.z)
+  ) {
     return {
       min: { x: 0, y: 0, z: 0 },
       max: { x: 1, y: 1, z: 1 },
@@ -39,16 +48,22 @@ export function finalizeBounds(min: Vec3d, max: Vec3d): Float64Bounds {
     };
   }
   const center = {
-    x: (min.x + max.x) * 0.5,
-    y: (min.y + max.y) * 0.5,
-    z: (min.z + max.z) * 0.5,
+    x: min.x * 0.5 + max.x * 0.5,
+    y: min.y * 0.5 + max.y * 0.5,
+    z: min.z * 0.5 + max.z * 0.5,
   };
+  const dx = max.x - min.x;
+  const dy = max.y - min.y;
+  const dz = max.z - min.z;
   const size = {
-    x: Math.max(0, max.x - min.x),
-    y: Math.max(0, max.y - min.y),
-    z: Math.max(0, max.z - min.z),
+    x: Number.isFinite(dx) ? Math.max(0, dx) : Number.MAX_VALUE,
+    y: Number.isFinite(dy) ? Math.max(0, dy) : Number.MAX_VALUE,
+    z: Number.isFinite(dz) ? Math.max(0, dz) : Number.MAX_VALUE,
   };
-  const radius = Math.max(1e-6, Math.hypot(size.x, size.y, size.z) * 0.5);
+  const rawHalfRadius = Math.hypot(size.x * 0.5, size.y * 0.5, size.z * 0.5);
+  const radius = Number.isFinite(rawHalfRadius)
+    ? Math.max(1e-6, rawHalfRadius)
+    : Number.MAX_VALUE * 0.5;
   return { min, max, center, size, radius };
 }
 
@@ -77,18 +92,28 @@ export function shiftToLocalFloat32(
   originOffset: Vec3d,
 ): Float32Array {
   const out = new Float32Array(positions.length);
+  const clampF32 = (v: number): number => {
+    if (!Number.isFinite(v)) return 0;
+    if (v > MAX_F32) return MAX_F32;
+    if (v < -MAX_F32) return -MAX_F32;
+    return v;
+  };
   for (let i = 0; i + 2 < positions.length; i += 3) {
-    out[i] = positions[i]! - originOffset.x;
-    out[i + 1] = positions[i + 1]! - originOffset.y;
-    out[i + 2] = positions[i + 2]! - originOffset.z;
+    const dx = positions[i]! - originOffset.x;
+    const dy = positions[i + 1]! - originOffset.y;
+    const dz = positions[i + 2]! - originOffset.z;
+    out[i] = clampF32(dx);
+    out[i + 1] = clampF32(dy);
+    out[i + 2] = clampF32(dz);
   }
   return out;
 }
 
-export function distanceFloat64(a: Vec3d, b: Vec3d, originOffset: Vec3d): number {
-  const dx = a.x + originOffset.x - (b.x + originOffset.x);
-  const dy = a.y + originOffset.y - (b.y + originOffset.y);
-  const dz = a.z + originOffset.z - (b.z + originOffset.z);
+export function distanceFloat64(a: Vec3d, b: Vec3d, _originOffset: Vec3d): number {
+  void _originOffset;
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
   return Math.hypot(dx, dy, dz);
 }
 

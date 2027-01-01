@@ -24,7 +24,7 @@ export interface ParsedPointCloud {
 
 export function parseXyzOrPts(bytes: Uint8Array, isPts: boolean, maxPoints = 2_000_000): ParsedPointCloud {
   const text = new TextDecoder('utf-8').decode(bytes);
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\r|\n/);
   let startLine = 0;
   if (isPts) {
     for (let i = 0; i < Math.min(4, lines.length); i += 1) {
@@ -64,22 +64,30 @@ export function parseXyzOrPts(bytes: Uint8Array, isPts: boolean, maxPoints = 2_0
       const b = Number(parts[4]);
       const c = Number(parts[5]);
       if (isPts && parts.length >= 7) {
-        hasIntensity = true;
-        rawInt.push(Number.isFinite(a) ? a : 0.7);
+        if (Number.isFinite(a)) {
+          hasIntensity = true;
+          rawInt.push(a);
+        } else {
+          rawInt.push(Number.NaN);
+        }
         const r = Number(parts[4]);
         const g = Number(parts[5]);
         const bl = Number(parts[6]);
-        hasRgb = true;
-        maxRgbSeen = Math.max(maxRgbSeen, r, g, bl);
-        rawRgb.push(r, g, bl);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(bl)) {
+          hasRgb = true;
+          maxRgbSeen = Math.max(maxRgbSeen, r, g, bl);
+          rawRgb.push(r, g, bl);
+        } else {
+          rawRgb.push(0.72, 0.78, 0.86);
+        }
       } else if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c)) {
         hasRgb = true;
         maxRgbSeen = Math.max(maxRgbSeen, a, b, c);
         rawRgb.push(a, b, c);
-        rawInt.push(0.75);
+        rawInt.push(Number.NaN);
       } else {
         rawRgb.push(0.72, 0.78, 0.86);
-        rawInt.push(0.75);
+        rawInt.push(Number.NaN);
       }
     } else if (parts.length >= 4) {
       const iv = Number(parts[3]);
@@ -87,12 +95,12 @@ export function parseXyzOrPts(bytes: Uint8Array, isPts: boolean, maxPoints = 2_0
         hasIntensity = true;
         rawInt.push(iv);
       } else {
-        rawInt.push(0.75);
+        rawInt.push(Number.NaN);
       }
       rawRgb.push(0.72, 0.78, 0.86);
     } else {
       rawRgb.push(0.72, 0.78, 0.86);
-      rawInt.push(0.75);
+      rawInt.push(Number.NaN);
     }
   }
 
@@ -107,14 +115,26 @@ export function parseXyzOrPts(bytes: Uint8Array, isPts: boolean, maxPoints = 2_0
   let minI = Infinity;
   let maxI = -Infinity;
   for (let i = 0; i < count; i += 1) {
-    const v = rawInt[i] ?? 0.75;
+    const v = rawInt[i];
+    if (v === undefined || !Number.isFinite(v)) continue;
     if (v < minI) minI = v;
     if (v > maxI) maxI = v;
   }
   const intensities = new Float32Array(count);
-  const spanI = maxI - minI || 1;
+  const spanI = maxI - minI;
+  const halfMinI = minI * 0.5;
+  const halfSpanI = maxI * 0.5 - halfMinI;
   for (let i = 0; i < count; i += 1) {
-    intensities[i] = hasIntensity ? ((rawInt[i] ?? minI) - minI) / spanI : 0.75;
+    const v = rawInt[i];
+    if (!hasIntensity || v === undefined || !Number.isFinite(v)) {
+      intensities[i] = 0.75;
+    } else if (Number.isFinite(spanI) && spanI > 0) {
+      intensities[i] = (v - minI) / spanI;
+    } else if (Number.isFinite(halfSpanI) && halfSpanI > 0) {
+      intensities[i] = (v * 0.5 - halfMinI) / halfSpanI;
+    } else {
+      intensities[i] = 0.75;
+    }
   }
   return {
     positions,
