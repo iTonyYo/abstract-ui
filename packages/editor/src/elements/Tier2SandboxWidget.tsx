@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { isSafeLiveUrl } from '@qipao/markdown';
 import {
   collectAllowedElementAssetRefs,
   OFFICIAL_ELEMENT_MANIFESTS,
@@ -54,33 +55,65 @@ export function Tier2SandboxWidget({
   const displayTitle =
     parsed.payload.title ||
     (parsed.form === 'attachment' ? parsed.name : manifest?.name || parsed.elementId);
-  const initialMode =
-    host?.elementViewModes?.[blockKey] ?? 'note';
-  const [viewMode, setViewMode] = useState<ElementViewMode>(initialMode);
-  const [showSource, setShowSource] = useState(Boolean(parsed.corrupted));
+  const hostViewMode = host?.elementViewModes?.[blockKey] ?? 'note';
+  const [viewMode, setViewMode] = useState<ElementViewMode>(hostViewMode);
+  const [prevHostViewMode, setPrevHostViewMode] = useState<ElementViewMode>(hostViewMode);
+  if (hostViewMode !== prevHostViewMode) {
+    setPrevHostViewMode(hostViewMode);
+    setViewMode(hostViewMode);
+  }
+  const isCorrupted = Boolean(parsed.corrupted);
+  const [prevCorrupted, setPrevCorrupted] = useState(isCorrupted);
+  const [showSource, setShowSource] = useState(isCorrupted);
   const [draftSource, setDraftSource] = useState(parsed.raw);
+  if (isCorrupted !== prevCorrupted) {
+    setPrevCorrupted(isCorrupted);
+    if (isCorrupted) {
+      setShowSource(true);
+      setDraftSource(parsed.raw);
+    } else {
+      setShowSource(false);
+      setDraftSource(parsed.raw);
+    }
+  }
   const preferredHeight = parsed.payload.h ?? 420;
-  const primaryHref =
+  const rawPrimaryHref =
     parsed.form === 'attachment'
       ? parsed.href
       : parsed.payload.assets?.main;
+  const primaryHref =
+    rawPrimaryHref && isSafeLiveUrl(rawPrimaryHref) ? rawPrimaryHref : undefined;
   const primaryName =
     parsed.form === 'attachment' ? parsed.name : parsed.payload.title;
   const allowedAssetRefs = collectAllowedElementAssetRefs(parsed);
 
   const handleViewMode = (next: ElementViewMode) => {
     setViewMode(next);
-    host?.onElementViewModeChange?.(blockKey, next);
+    if (!host?.isProtected) host?.onElementViewModeChange?.(blockKey, next);
   };
 
-  const handleDownload = () => {
-    if (!primaryHref) return;
+  const handleDownload = async () => {
+    if (!primaryHref || !isSafeLiveUrl(primaryHref)) return;
+    if (host?.isAssetRefAllowed) {
+      const ok = await Promise.resolve(host.isAssetRefAllowed(primaryHref)).catch(() => false);
+      if (!ok) {
+        host.onToast?.('无权下载非当前文档的附件引用');
+        return;
+      }
+    }
     if (onDownloadAsset && primaryHref.startsWith('/api/')) {
       void onDownloadAsset(primaryHref, primaryName || 'file');
       return;
     }
     const a = document.createElement('a');
-    a.href = primaryHref.startsWith('/api/') ? `${primaryHref}${primaryHref.includes('?') ? '&' : '?'}download=1` : primaryHref;
+    if (primaryHref.startsWith('/api/')) {
+      const hashIdx = primaryHref.indexOf('#');
+      const base = hashIdx >= 0 ? primaryHref.slice(0, hashIdx) : primaryHref;
+      const frag = hashIdx >= 0 ? primaryHref.slice(hashIdx) : '';
+      a.href = `${base}${base.includes('?') ? '&' : '?'}download=1${frag}`;
+    } else {
+      a.href = primaryHref;
+    }
     a.download = primaryName || 'file';
     document.body.appendChild(a);
     a.click();
@@ -145,6 +178,7 @@ export function Tier2SandboxWidget({
         {parsed.error && <div className="qe-el-slot-desc">{parsed.error}</div>}
         <textarea
           data-db-local-input=""
+          aria-label={`${displayTitle} 源码`}
           readOnly={readOnly}
           value={draftSource}
           rows={6}
@@ -165,49 +199,40 @@ export function Tier2SandboxWidget({
     );
   }
 
-  const theme = captureThemeTokenSnapshot({ colorScheme, themePalette, editorStyle });
-  const slug = parsed.form === 'fence' ? parsed.slug : parsed.elementId.replace(/^qipao\./, '');
-  const sandboxNode = host?.renderSandboxElement?.({
-    elementId: parsed.elementId,
-    slug,
-    blockIndex,
-    blockKey,
-    primaryHref,
-    primaryName,
-    payload: parsed.payload,
-    allowedAssetRefs,
-    readOnly,
-    isGuest: Boolean(host?.isGuest),
-    viewMode,
-    theme,
-    sandboxOrigin: host?.sandboxOrigin,
-    privateConfig: host?.privateElementConfigs?.[parsed.elementId],
-    onCommitPayload: handleCommitPayload,
-    onRequestViewMode: handleViewMode,
-    onRequestDelete: !readOnly ? onDelete : undefined,
-    onRequestSubAnnotation: host?.onRequestSubAnnotation,
-    onDownloadAsset: primaryHref ? handleDownload : undefined,
-    onToast: host?.onToast,
-  });
-
-  return (
-    <ElementBlockSlot
-      elementId={parsed.elementId}
-      title={displayTitle}
-      minHeight={preferredHeight}
-      posterUrl={parsed.payload.poster ?? null}
-      downloadHref={primaryHref}
-      downloadName={primaryName}
-      deferViewport
-      readOnly={readOnly}
-      onDownload={primaryHref ? handleDownload : undefined}
-      onDelete={!readOnly ? onDelete : undefined}
-    >
+  const renderSandboxNode = () => {
+    const theme = captureThemeTokenSnapshot({ colorScheme, themePalette, editorStyle });
+    const slug = parsed.form === 'fence' ? parsed.slug : parsed.elementId.replace(/^qipao\./, '');
+    const sandboxNode = host?.renderSandboxElement?.({
+      elementId: parsed.elementId,
+      slug,
+      blockIndex,
+      blockKey,
+      primaryHref,
+      primaryName,
+      payload: parsed.payload,
+      allowedAssetRefs,
+      readOnly,
+      isGuest: Boolean(host?.isGuest),
+      isProtected: Boolean(host?.isProtected),
+      viewMode,
+      theme,
+      sandboxOrigin: host?.sandboxOrigin,
+      privateConfig: host?.privateElementConfigs?.[parsed.elementId],
+      onCommitPayload: handleCommitPayload,
+      onRequestViewMode: handleViewMode,
+      onRequestDelete: !readOnly ? onDelete : undefined,
+      onRequestSubAnnotation: host?.onRequestSubAnnotation,
+      onDownloadAsset: primaryHref ? handleDownload : undefined,
+      onToast: host?.onToast,
+    });
+    return (
       <ElementSurfaceFrame
         title={displayTitle}
         height={preferredHeight}
         viewMode={viewMode}
         onChangeViewMode={handleViewMode}
+        colorScheme={colorScheme}
+        isProtected={Boolean(host?.isProtected)}
         readOnly={readOnly}
         tagCount={tagCount}
         onTag={onTag}
@@ -236,6 +261,23 @@ export function Tier2SandboxWidget({
           </div>
         )}
       </ElementSurfaceFrame>
+    );
+  };
+
+  return (
+    <ElementBlockSlot
+      elementId={parsed.elementId}
+      title={displayTitle}
+      minHeight={preferredHeight}
+      posterUrl={parsed.payload.poster ?? null}
+      downloadHref={primaryHref}
+      downloadName={primaryName}
+      deferViewport
+      readOnly={readOnly}
+      onDownload={primaryHref ? handleDownload : undefined}
+      onDelete={!readOnly ? onDelete : undefined}
+    >
+      {renderSandboxNode}
     </ElementBlockSlot>
   );
 }

@@ -60,6 +60,7 @@ export interface DbFloatingPanelParams {
   title: string;
   anchor: HTMLElement | null;
   width?: number;
+  isFullscreen?: boolean;
   onClose: () => void;
   children: React.ReactNode;
 }

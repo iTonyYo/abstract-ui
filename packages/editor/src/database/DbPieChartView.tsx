@@ -317,8 +317,19 @@ export function DbPieChartView({
 
             {isDonut && (
               <g
+                className="qe-pie-center-btn"
+                role="button"
+                tabIndex={0}
+                aria-label={centerMode === 'sum' ? '当前显示合计，切换为均值' : '当前显示均值，切换为合计'}
                 style={{ cursor: 'pointer' }}
                 onClick={() => setCenterMode((m) => (m === 'sum' ? 'avg' : 'sum'))}
+                onKeyDown={(ev) => {
+                  if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    setCenterMode((m) => (m === 'sum' ? 'avg' : 'sum'));
+                  }
+                }}
               >
                 <text
                   x={cx}
@@ -350,7 +361,11 @@ export function DbPieChartView({
             <div
               className="qe-db-tooltip"
               style={{
-                left: `${Math.min(Math.max(8, tipPos.x + 12), Math.max(8, svgSize - 132))}px`,
+                left: `${
+                  tipPos.x + 12 + 240 > svgSize - 8
+                    ? Math.max(8, tipPos.x - 12 - 240)
+                    : Math.max(8, tipPos.x + 12)
+                }px`,
                 top: `${Math.max(8, tipPos.y - 36)}px`,
               }}
             >
@@ -367,7 +382,7 @@ export function DbPieChartView({
         </div>
 
         {view.legendPos !== 'none' && (
-          <div className="qe-db-pie-legend" role="list">
+          <div className="qe-db-pie-legend" role="group" aria-label="图例">
             {rawItems.items.map((it) => {
               const hidden = hiddenKeys.has(it.key);
               const slice = slices.find((s) => s.key === it.key);
@@ -375,6 +390,7 @@ export function DbPieChartView({
                 <button
                   key={it.key}
                   type="button"
+                  aria-pressed={!hidden}
                   className={`qe-db-legend-item${hidden ? ' is-hidden' : ''}`}
                   onClick={() => toggleKey(it.key)}
                 >

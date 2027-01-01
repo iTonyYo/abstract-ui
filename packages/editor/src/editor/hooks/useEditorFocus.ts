@@ -8,7 +8,7 @@ import {
   inspectActiveMathFenceBounds,
   parseMarkdownDocument,
 } from '@qipao/markdown';
-import { isWhiteboardCodeBlock } from '../../WhiteboardBlock.tsx';
+import { isFencedElementCodeBlock } from '../../elements/element-media-utils.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { blockCursor, gapCursor } from '../model/cursor-types.ts';
 import { txOpenLineAbove, txOpenLineBelow } from '../model/block-transactions.ts';
@@ -140,7 +140,7 @@ export function useEditorFocus({
       last.kind === 'table' ||
       last.kind === 'image' ||
       (!revealHighlightSyntax && (last.kind === 'hr' || last.kind === 'comment')) ||
-      (last.kind === 'code' && isWhiteboardCodeBlock(last.raw))
+      (last.kind === 'code' && isFencedElementCodeBlock(last.raw))
     ) {
       return;
     }
@@ -211,7 +211,7 @@ export function useEditorFocus({
         focusBottomCanvas();
         return;
       }
-      if (targetBlock.kind === 'table' || (targetBlock.kind === 'code' && isWhiteboardCodeBlock(targetBlock.raw))) return;
+      if (targetBlock.kind === 'table' || (targetBlock.kind === 'code' && isFencedElementCodeBlock(targetBlock.raw))) return;
       if (
         targetBlock.kind === 'image' ||
         hit.row.getAttribute('data-kind') === 'image-row' ||

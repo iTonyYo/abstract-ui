@@ -11,7 +11,7 @@ import {
   parseMarkdownDocument,
   serializeMarkdownDocument,
 } from '@qipao/markdown';
-import { isWhiteboardCodeBlock } from '../../WhiteboardBlock.tsx';
+import { isFencedElementCodeBlock } from '../../elements/element-media-utils.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { blockCursor, IDLE_CURSOR } from '../model/cursor-types.ts';
 import { txCommitVirtualBlock } from '../model/gap-transactions.ts';
@@ -82,7 +82,7 @@ export function useEditorCommands({
 
   const isWidgetAt = useCallback(
     (bi: number): boolean =>
-      isWidgetBlock(doc.blocks[bi], revealHighlightSyntax, isWhiteboardCodeBlock, isSafeLiveUrl, parseBearAttachmentLine),
+      isWidgetBlock(doc.blocks[bi], revealHighlightSyntax, isFencedElementCodeBlock, isSafeLiveUrl, parseBearAttachmentLine),
     [doc.blocks, revealHighlightSyntax],
   );
 

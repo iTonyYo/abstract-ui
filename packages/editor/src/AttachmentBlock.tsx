@@ -10,7 +10,13 @@ import {
 } from '@qipao/markdown';
 import { useAssetUrlResolver, useResolvedAssetUrl } from './asset-url-resolver.ts';
 import { isVideoMediaUrl } from './elements/element-media-utils.ts';
+import { useElementHost } from './elements/element-host-context.tsx';
 import { ElementBlockSlot } from './elements/ElementBlockSlot.tsx';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+  useElementSurfacePortal,
+} from './elements/useElementSurfacePortal.ts';
 import { Tier1PdfReader, Tier1VideoBlock } from './elements/tier1-loaders.tsx';
 import type { ElementViewMode } from '@qipao/element-sdk';
 import type { EditorLabels } from './types.ts';
@@ -42,9 +48,58 @@ function getFileExt(name: string, href: string): string {
   return base.slice(idx + 1).toUpperCase().slice(0, 8);
 }
 
+function parseTrailingMetaJson(raw: string): {
+  base: string;
+  meta: Record<string, unknown>;
+  trailingWs: string;
+} {
+  const trailingMatch = /[ \t\r\n]+$/.exec(raw);
+  const trailingWs = trailingMatch ? trailingMatch[0]! : '';
+  const trimmed = trailingWs ? raw.slice(0, raw.length - trailingWs.length) : raw;
+  if (!trimmed.endsWith('-->')) return { base: raw, meta: {}, trailingWs: '' };
+  const openIdx = trimmed.lastIndexOf('<!--');
+  if (openIdx < 0) return { base: raw, meta: {}, trailingWs: '' };
+  if (trimmed.indexOf('-->', openIdx + 4) !== trimmed.length - 3) {
+    return { base: raw, meta: {}, trailingWs: '' };
+  }
+  const inner = trimmed.slice(openIdx + 4, trimmed.length - 3).trim();
+  if (!inner.startsWith('{') || !inner.endsWith('}')) {
+    return { base: raw, meta: {}, trailingWs: '' };
+  }
+  try {
+    const parsed = JSON.parse(inner) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { base: trimmed.slice(0, openIdx), meta: parsed as Record<string, unknown>, trailingWs };
+    }
+  } catch {
+    // keep raw base if trailing comment isn't valid JSON
+  }
+  return { base: raw, meta: {}, trailingWs: '' };
+}
+
+function mergeVideoWidthIntoAttachmentRaw(origRaw: string, nextVideoRaw: string): string {
+  const orig = parseTrailingMetaJson(origRaw);
+  const next = parseTrailingMetaJson(nextVideoRaw);
+  const merged: Record<string, unknown> = { ...orig.meta };
+  const nextW = next.meta.width;
+  if (typeof nextW === 'number' && Number.isFinite(nextW) && nextW > 0) {
+    merged.width = Math.round(nextW);
+  } else if (typeof nextW === 'string' && /^\d+$/.test(nextW) && Number(nextW) > 0) {
+    merged.width = Number(nextW);
+  } else {
+    delete merged.width;
+  }
+  return Object.keys(merged).length > 0
+    ? `${orig.base}<!-- ${JSON.stringify(merged)} -->${orig.trailingWs}`
+    : `${orig.base}${orig.trailingWs}`;
+}
+
 function withDownloadParam(href: string): string {
   if (!href.startsWith('/api/')) return href;
-  return href.includes('?') ? `${href}&download=1` : `${href}?download=1`;
+  const hashIdx = href.indexOf('#');
+  const base = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+  const frag = hashIdx >= 0 ? href.slice(hashIdx) : '';
+  return `${base}${base.includes('?') ? '&' : '?'}download=1${frag}`;
 }
 
 function attachmentTone(ext: string): string {
@@ -86,8 +141,9 @@ export function AttachmentBlock({
   const [previewOpen, setPreviewOpen] = useState(Boolean(defaultPreview && isPdf));
   const [viewMode, setViewMode] = useState<PdfViewMode>('note');
   const [retryNonce, setRetryNonce] = useState(0);
-  const [editorRect, setEditorRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const elementHost = useElementHost();
+  const isProtected = Boolean(elementHost?.isProtected);
   const { onDownloadAsset } = useAssetUrlResolver();
   const isAudioHref = safeHref ? (isAudioMediaUrl(safeHref) || isAudioMediaUrl(name)) : false;
   const needsResolved = Boolean(safeHref && ((isPdf && (previewOpen || viewMode !== 'note')) || isAudioHref));
@@ -99,36 +155,171 @@ export function AttachmentBlock({
   );
 
   const expanded = isPdf && viewMode !== 'note';
-
+  const [pdfTextToolActive, setPdfTextToolActive] = useState(false);
+  const [pdfColorScheme, setPdfColorScheme] = useState<string>('dark');
+  const pdfOverlayRef = useRef<HTMLDivElement | null>(null);
+  const pdfFocusRestoreRafRef = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (viewMode !== 'editor') return;
-    const pane = cardRef.current?.closest<HTMLElement>('.ed-main-pane');
-    if (!pane) return;
-    const sync = () => {
-      const r = pane.getBoundingClientRect();
-      setEditorRect({ top: r.top, left: r.left, width: r.width, height: r.height });
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
-    ro?.observe(pane);
-    return () => {
-      window.removeEventListener('resize', sync);
-      ro?.disconnect();
-    };
-  }, [viewMode]);
-
-  useEffect(() => {
     if (!expanded) return;
+    const qeRoot = cardRef.current?.closest('.qe-root') ?? null;
+    const readScheme = () =>
+      qeRoot?.getAttribute('data-color-scheme') ||
+      (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light'
+        ? 'light'
+        : 'dark');
+    setPdfColorScheme(readScheme());
+    if (typeof MutationObserver === 'undefined') return;
+    const mo = new MutationObserver(() => {
+      setPdfColorScheme(readScheme());
+    });
+    if (typeof document !== 'undefined') {
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    }
+    if (qeRoot) {
+      mo.observe(qeRoot, { attributes: true, attributeFilter: ['data-color-scheme'] });
+    }
+    return () => mo.disconnect();
+  }, [expanded]);
+  const { overlayStyle, overlayScope, portalReady } = useElementSurfacePortal({
+    anchorRef: cardRef,
+    overlayRef: pdfOverlayRef,
+    viewMode: expanded ? viewMode : 'note',
+    escapeDisabled: pdfTextToolActive,
+    onExit: () => setViewMode('note'),
+  });
+  const pdfOverlayZ =
+    viewMode === 'fullscreen'
+      ? 10080
+      : typeof overlayStyle?.zIndex === 'number' && Number.isFinite(overlayStyle.zIndex)
+        ? overlayStyle.zIndex
+        : typeof overlayStyle?.zIndex === 'string'
+          ? Number.parseInt(overlayStyle.zIndex, 10) || 65
+          : 65;
+  const pdfOverlayZRef = useRef(pdfOverlayZ);
+  useLayoutEffect(() => {
+    pdfOverlayZRef.current = pdfOverlayZ;
+  }, [pdfOverlayZ]);
+  useEffect(() => {
+    if (expanded && pdfFocusRestoreRafRef.current !== null) {
+      window.cancelAnimationFrame(pdfFocusRestoreRafRef.current);
+      pdfFocusRestoreRafRef.current = null;
+    }
+  }, [expanded]);
+  useEffect(() => {
+    if (!expanded || !portalReady) return;
+    if (pdfFocusRestoreRafRef.current !== null) {
+      window.cancelAnimationFrame(pdfFocusRestoreRafRef.current);
+      pdfFocusRestoreRafRef.current = null;
+    }
+    const dialogEl = pdfOverlayRef.current;
+    if (!dialogEl) return;
+    const cardEl = cardRef.current;
+    const prevFocused =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const getFocusable = () =>
+      Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (el) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden',
+      );
+    let openFocusRaf: number | null = null;
+    if (
+      !dialogEl.contains(document.activeElement) &&
+      !document.activeElement?.closest?.('.qe-pdf-dl-menu') &&
+      !isSurfaceOverlayOccluded(dialogEl, pdfOverlayZRef.current, { ignoreTransientMenus: true })
+    ) {
+      const first = getFocusable()[0] ?? dialogEl;
+      openFocusRaf = window.requestAnimationFrame(() => {
+        openFocusRaf = null;
+        if (
+          dialogEl.isConnected &&
+          !dialogEl.contains(document.activeElement) &&
+          !document.activeElement?.closest?.('.qe-pdf-dl-menu') &&
+          !isSurfaceOverlayOccluded(dialogEl, pdfOverlayZRef.current, { ignoreTransientMenus: true })
+        ) {
+          first.focus();
+        }
+      });
+    }
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key !== 'Tab' || ev.isComposing || ev.keyCode === 229) return;
+      if (
+        document.activeElement?.closest?.('.qe-pdf-dl-menu') ||
+        isSurfaceOverlayOccluded(dialogEl, pdfOverlayZRef.current, { ignoreTransientMenus: true })
+      ) {
+        return;
+      }
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
         ev.preventDefault();
-        setViewMode('note');
+        dialogEl.focus();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (ev.shiftKey) {
+        if (!active || !dialogEl.contains(active) || active === first) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (!active || !dialogEl.contains(active) || active === last) {
+        ev.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [expanded]);
+    return () => {
+      if (openFocusRaf !== null) {
+        window.cancelAnimationFrame(openFocusRaf);
+        openFocusRaf = null;
+      }
+      window.removeEventListener('keydown', onKey);
+      if (pdfFocusRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(pdfFocusRestoreRafRef.current);
+        pdfFocusRestoreRafRef.current = null;
+      }
+      const rafId = window.requestAnimationFrame(() => {
+        if (pdfFocusRestoreRafRef.current !== rafId) return;
+        pdfFocusRestoreRafRef.current = null;
+        if (
+          prevFocused &&
+          prevFocused !== document.body &&
+          prevFocused.isConnected &&
+          prevFocused.getClientRects().length > 0
+        ) {
+          if (
+            !isSurfaceOverlayOccluded(prevFocused, getOverlayNodeTopStackZ(prevFocused), {
+              ignoreTransientMenus: true,
+              includeFloatingWindows: true,
+            })
+          ) {
+            prevFocused.focus();
+          }
+        } else {
+          const fallbackBtn = cardEl?.querySelector<HTMLElement>(
+            '[data-pdf-mode="editor"], [data-pdf-mode="fullscreen"], [data-md-attachment-preview]',
+          );
+          if (
+            fallbackBtn &&
+            fallbackBtn.isConnected &&
+            fallbackBtn.getClientRects().length > 0 &&
+            !isSurfaceOverlayOccluded(fallbackBtn, getOverlayNodeTopStackZ(fallbackBtn), {
+              ignoreTransientMenus: true,
+              includeFloatingWindows: true,
+            })
+          ) {
+            fallbackBtn.focus({ preventScroll: true });
+          }
+        }
+      });
+      pdfFocusRestoreRafRef.current = rafId;
+    };
+  }, [expanded, portalReady]);
 
   if (!safeHref) {
     return <span className="qe-syntax">{raw}</span>;
@@ -151,7 +342,7 @@ export function AttachmentBlock({
           readOnly={readOnly}
           snapWidths={snapWidths}
           labels={labels}
-          onChange={onChange}
+          onChange={(nextVideoRaw) => onChange(mergeVideoWidthIntoAttachmentRaw(raw, nextVideoRaw))}
           onDelete={onDelete}
           onTag={onTag}
           tagCount={tagCount}
@@ -222,6 +413,7 @@ export function AttachmentBlock({
       onDelete={!readOnly && onDelete ? onDelete : undefined}
     >
       <Tier1PdfReader
+        key={effectiveHref}
         src={effectiveHref}
         displayName={displayName}
         annotations={pdfNotes}
@@ -235,6 +427,7 @@ export function AttachmentBlock({
         onDownloadOriginal={triggerOriginalDownload}
         onDelete={!readOnly && onDelete ? onDelete : undefined}
         onAnnotationsChange={handlePdfNotesChange}
+        onTextToolActiveChange={setPdfTextToolActive}
       />
     </ElementBlockSlot>
   ) : (
@@ -404,7 +597,7 @@ export function AttachmentBlock({
         </div>
       </div>
 
-      {isAudio && effectiveHref && (
+      {isAudio && effectiveHref && !/\.qpe(?:[?#]|$)/i.test(effectiveHref) && (
         <audio
           className="qe-attachment-audio"
           src={effectiveHref}
@@ -421,36 +614,35 @@ export function AttachmentBlock({
   }
 
   const isFull = viewMode === 'fullscreen';
-  const activeEditorRect = viewMode === 'editor' ? editorRect : null;
-  const overlayStyle = !isFull && activeEditorRect
-    ? {
-        top: `${activeEditorRect.top}px`,
-        left: `${activeEditorRect.left}px`,
-        width: `${activeEditorRect.width}px`,
-        height: `${activeEditorRect.height}px`,
-      }
-    : undefined;
 
   return (
     <>
       {inlineCard}
-      {createPortal(
-        <div
-          className={`${isFull ? 'qe-wb-fullscreen-backdrop' : 'qe-wb-editor-backdrop'} qe-root qe-pdf-portal`}
-          data-pdf-editor-overlay={isFull ? undefined : ''}
-          data-pdf-fullscreen-overlay={isFull ? '' : undefined}
-          style={overlayStyle}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`PDF 预览：${displayName}`}
-        >
-          <div className="qe-wb-backdrop-glass" aria-hidden="true" />
-          <div className="qe-pdf-overlay-shell is-frameless">
-            {pdfReaderSurface}
-          </div>
-        </div>,
-        document.body,
-      )}
+      {portalReady &&
+        createPortal(
+          <div
+            ref={pdfOverlayRef}
+            tabIndex={-1}
+            className={`${isFull ? 'qe-wb-fullscreen-backdrop' : 'qe-wb-editor-backdrop'} qe-root qe-pdf-portal`}
+            data-color-scheme={pdfColorScheme}
+            data-overlay-scope={overlayScope}
+            data-protected={isProtected ? '1' : undefined}
+            data-boot-safe-overlay={isProtected ? undefined : '1'}
+            data-qpw-escape-guard=""
+            data-pdf-editor-overlay={isFull ? undefined : ''}
+            data-pdf-fullscreen-overlay={isFull ? '' : undefined}
+            style={isFull ? undefined : (overlayStyle ?? { visibility: 'hidden' })}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`PDF 预览：${displayName}`}
+          >
+            <div className="qe-wb-backdrop-glass" aria-hidden="true" />
+            <div className="qe-pdf-overlay-shell is-frameless">
+              {pdfReaderSurface}
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

@@ -4,6 +4,7 @@
  * caches and zero mutation during render.
  */
 
+import { parseElementBlock } from '@qipao/element-sdk';
 import {
   parseBearAttachmentLine,
   parseBearImageLine,
@@ -14,12 +15,19 @@ import {
   type ParsedImageLine,
 } from '@qipao/markdown';
 import type { ImageMediaMeta, ImageMediaMetaMap } from '../../image-prefetch.ts';
+import { isMermaidCodeBlock } from '../../elements/element-media-utils.ts';
+import { registerElementSessionCacheClearer } from '../../elements/mermaid-cache.ts';
 import type { EditorAnnotation } from '../../types.ts';
 
 const PARSE_CACHE_MAX = 2000;
 const inlineTokensCache = new Map<string, LiveInlineNode[]>();
 const bearImageCache = new Map<string, ParsedImageLine | null>();
 const bearAttachmentCache = new Map<string, ParsedAttachmentLine | null>();
+registerElementSessionCacheClearer(() => {
+  inlineTokensCache.clear();
+  bearImageCache.clear();
+  bearAttachmentCache.clear();
+});
 
 function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): V {
   if (cache.size >= PARSE_CACHE_MAX) {
@@ -118,8 +126,8 @@ function lookupAnnotationsForImage(
   src: string | undefined,
   rawSlice: string,
 ): EditorAnnotation[] {
-  if (!index || !src) return [];
-  const bySrc = index.byResourceRef.get(src);
+  if (!index) return [];
+  const bySrc = src ? index.byResourceRef.get(src) : undefined;
   const byExact = index.byExact.get(rawSlice);
   if (!bySrc && !byExact) return [];
   if (bySrc && !byExact) return bySrc;
@@ -140,9 +148,9 @@ export function matchAnnotationsForImage(
   src: string | undefined,
   rawSlice: string,
 ): EditorAnnotation[] {
-  if (!src || !annotations) return [];
+  if (!annotations) return [];
   return annotations.filter((a) =>
-    a.selectors.some((sel) => sel.resourceRef === src || sel.exact === rawSlice),
+    a.selectors.some((sel) => (Boolean(src) && sel.resourceRef === src) || sel.exact === rawSlice),
   );
 }
 
@@ -169,11 +177,55 @@ export function buildBlockRenderMeta(
   const annIndex = buildAnnotationIndex(annotations);
   const imgOccs = new Map<string, number>();
   let wbOrdinal = 0;
+  let mermaidOrdinal = 0;
+  let attElCount = 0;
+  const elOrdinals = new Map<string, number>();
+  const docPrefix = whiteboardDocId ?? 'local';
   return blocks.map((block, index) => {
-    const wbKey =
-      block.kind === 'code' && isWhiteboard(block.raw)
-        ? `${whiteboardDocId ?? 'local'}:wb:${wbOrdinal++}`
-        : '';
+    let wbKey = '';
+    let elementAnnSig = '';
+    let elementTagMeta: BlockImageMeta | undefined;
+    if (block.kind === 'code') {
+      if (isWhiteboard(block.raw)) {
+        wbKey = `${docPrefix}:wb:${wbOrdinal++}`;
+      } else if (isMermaidCodeBlock(block.raw)) {
+        wbKey = `${docPrefix}:mermaid:${mermaidOrdinal++}`;
+        const matched = annIndex
+          ? annIndex.byExact.get(block.raw) ?? []
+          : [];
+        if (matched.length > 0) {
+          const { tagCount, sig } = summarizeMatchedAnnotations(matched);
+          elementTagMeta = { occ: 0, tagCount, mediaMeta: undefined, mediaMetaSig: '', galleryIndex: 0 };
+          elementAnnSig = sig;
+        }
+      } else if (block.raw.includes('qipao:')) {
+        const slugMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*qipao:([a-z0-9][a-z0-9_.-]{0,47})([ \t]+[^\r\n]*)?(?:\r?\n|$)/.exec(block.raw);
+        if (slugMatch?.[2] && (slugMatch[1]![0] !== '`' || !(slugMatch[3] ?? '').includes('`'))) {
+          const slug = slugMatch[2];
+          const ord = elOrdinals.get(slug) ?? 0;
+          elOrdinals.set(slug, ord + 1);
+          wbKey = `${docPrefix}:el:${slug}:${ord}`;
+          if (annIndex) {
+            const parsedEl = parseElementBlock(block.raw);
+            const mainAssetRef = parsedEl?.payload.assets?.main;
+            const matched = lookupAnnotationsForImage(annIndex, mainAssetRef, block.raw);
+            if (matched.length > 0) {
+              const { tagCount, sig } = summarizeMatchedAnnotations(matched);
+              elementTagMeta = { occ: 0, tagCount, mediaMeta: undefined, mediaMetaSig: '', galleryIndex: 0 };
+              elementAnnSig = sig;
+            }
+          }
+        }
+      }
+    }
+    if (block.kind === 'code' && elementTagMeta) {
+      return {
+        renderKey: stableBlockIds[index] ?? `b-${index}`,
+        wbKey,
+        standaloneImageMeta: elementTagMeta,
+        annotationSig: elementAnnSig,
+      };
+    }
     if (block.kind === 'image') {
       const src = getCachedBearImageLine(block.raw)?.src;
       const key = src ?? block.raw;
@@ -198,11 +250,16 @@ export function buildBlockRenderMeta(
     if (block.kind === 'paragraph') {
       const att = getCachedBearAttachmentLine(block.raw);
       if (att?.href) {
+        const isAttEl = block.raw.includes('"element"');
+        const attOrd = isAttEl ? (attElCount += 1) : -1;
+        const attWbKey = isAttEl
+          ? `${docPrefix}:att-el:${attOrd}`
+          : wbKey;
         const matched = lookupAnnotationsForImage(annIndex, att.href, block.raw);
         const { tagCount, sig } = summarizeMatchedAnnotations(matched);
         return {
           renderKey: stableBlockIds[index] ?? `b-${index}`,
-          wbKey,
+          wbKey: attWbKey,
           standaloneImageMeta: {
             occ: 0,
             tagCount,

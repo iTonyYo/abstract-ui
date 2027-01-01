@@ -3,7 +3,7 @@
  * Split from legacy `block-views.tsx`.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   inspectActiveCodeFenceBounds,
@@ -13,6 +13,10 @@ import {
 } from '@qipao/markdown';
 import type { EditorLabels } from '../../types.ts';
 import { getCachedInlineLiveTokens } from '../model/render-meta.ts';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from '../../elements/useElementSurfacePortal.ts';
 import { renderSafeInlineNodes, type InlineRenderHandlers } from './InlineNodeViews.tsx';
 
 export function updateFencedCodeLanguage(raw: string, nextLang: string): string {
@@ -43,6 +47,7 @@ const CODE_LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'html', label: 'html' },
   { value: 'css', label: 'css' },
   { value: 'markdown', label: 'markdown' },
+  { value: 'mermaid', label: 'mermaid' },
   { value: 'swift', label: 'swift' },
   { value: 'c', label: 'c' },
   { value: 'cpp', label: 'cpp' },
@@ -64,10 +69,13 @@ export function CodeLanguageSelect({
   colorScheme?: 'light' | 'dark';
   onChange: (nextLang: string) => void;
 }) {
+  const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [activeIdx, setActiveIdx] = useState(0);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const normalized = value.trim();
 
   const options = useMemo(() => {
@@ -77,6 +85,31 @@ export function CodeLanguageSelect({
     return [{ value: normalized, label: normalized }, ...CODE_LANGUAGE_OPTIONS];
   }, [normalized]);
 
+  const computePos = useCallback(() => {
+    const btn = btnRef.current;
+    if (!btn) return null;
+    const r = btn.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vTop = vv ? vv.offsetTop : 0;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const menuW = 160;
+    const menuH = 280;
+    const top =
+      r.bottom + 4 + menuH > vTop + vh && r.top - vTop > menuH + 8
+        ? Math.max(vTop + 8, r.top - menuH - 4)
+        : Math.max(vTop + 8, Math.min(vTop + vh - menuH - 8, r.bottom + 4));
+    const left = Math.max(vLeft + 8, Math.min(vLeft + vw - menuW - 8, r.left));
+    return { top, left };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[activeIdx]?.focus({ preventScroll: true });
+    optionRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (ev: PointerEvent) => {
@@ -85,24 +118,75 @@ export function CodeLanguageSelect({
       setOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.keyCode === 229) return;
+      if (
+        isSurfaceOverlayOccluded(
+          menuRef.current,
+          (menuRef.current ? getOverlayNodeTopStackZ(menuRef.current) : 0) || 10110,
+          { ignoreTransientMenus: true },
+        )
+      ) {
+        return;
+      }
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
         setOpen(false);
+        btnRef.current?.focus();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        setOpen(false);
+        btnRef.current?.focus();
+        return;
+      }
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIdx((idx) => (idx + 1) % options.length);
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIdx((idx) => (idx - 1 + options.length) % options.length);
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIdx(0);
+      } else if (ev.key === 'End') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIdx(Math.max(0, options.length - 1));
+      } else if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const chosen = options[activeIdx];
+        setOpen(false);
+        btnRef.current?.focus();
+        if (chosen) onChange(chosen.value);
       }
     };
-    const onScrollOrResize = () => setOpen(false);
+    const onScroll = (ev: Event) => {
+      if (ev.target instanceof Node && menuRef.current?.contains(ev.target)) return;
+      setOpen(false);
+    };
+    const onResize = () => {
+      const next = computePos();
+      if (next) setPos(next);
+      else setOpen(false);
+    };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('scroll', onScrollOrResize, true);
-    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('scroll', onScrollOrResize, true);
-      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
     };
-  }, [open]);
+  }, [open, activeIdx, options, onChange, computePos]);
 
   const toggleMenu = (ev: React.MouseEvent<HTMLButtonElement>) => {
     ev.stopPropagation();
@@ -110,15 +194,11 @@ export function CodeLanguageSelect({
       setOpen(false);
       return;
     }
-    const r = ev.currentTarget.getBoundingClientRect();
-    const menuW = 160;
-    const menuH = 280;
-    const top =
-      r.bottom + 4 + menuH > window.innerHeight && r.top > menuH + 8
-        ? Math.max(8, r.top - menuH - 4)
-        : r.bottom + 4;
-    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.left));
-    setPos({ top, left });
+    const nextPos = computePos();
+    if (!nextPos) return;
+    const curIdx = options.findIndex((o) => o.value === (normalized || ''));
+    setActiveIdx(curIdx >= 0 ? curIdx : 0);
+    setPos(nextPos);
     setOpen(true);
   };
 
@@ -129,7 +209,8 @@ export function CodeLanguageSelect({
         type="button"
         className="qe-code-lang-btn"
         aria-haspopup="listbox"
-        aria-expanded={open}
+        aria-expanded={Boolean(open && pos)}
+        aria-controls={open && pos ? listboxId : undefined}
         aria-label="代码语言"
         data-md-code-lang-btn=""
         onMouseDown={(ev) => {
@@ -145,10 +226,12 @@ export function CodeLanguageSelect({
       </button>
       {open && pos && typeof document !== 'undefined' && createPortal(
         <div
+          id={listboxId}
           ref={menuRef}
           className="qe-root qe-code-lang-menu"
           data-color-scheme={colorScheme}
           data-md-code-lang-menu=""
+          data-qpw-escape-guard=""
           role="listbox"
           aria-label="选择代码语言"
           style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
@@ -157,19 +240,26 @@ export function CodeLanguageSelect({
             ev.stopPropagation();
           }}
         >
-          {options.map((opt) => {
+          {options.map((opt, idx) => {
             const active = (normalized || '') === opt.value;
             return (
               <button
                 key={opt.value || '__text__'}
+                id={`${listboxId}-opt-${idx}`}
+                ref={(el) => {
+                  optionRefs.current[idx] = el;
+                }}
                 type="button"
                 role="option"
+                tabIndex={idx === activeIdx ? 0 : -1}
                 aria-selected={active}
                 data-md-code-lang-option={opt.value || 'text'}
-                className={`qe-code-lang-option${active ? ' is-active' : ''}`}
+                className={`qe-code-lang-option${active ? ' is-active' : ''}${idx === activeIdx ? ' is-focused' : ''}`}
+                onMouseEnter={() => setActiveIdx(idx)}
                 onClick={(ev) => {
                   ev.stopPropagation();
                   setOpen(false);
+                  btnRef.current?.focus();
                   onChange(opt.value);
                 }}
               >

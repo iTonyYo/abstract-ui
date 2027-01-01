@@ -10,6 +10,7 @@ import {
 } from '@qipao/markdown';
 import { MarkdownEditor, preloadAllTier1Elements } from '../src/index.ts';
 import { TableBlockEditor } from '../src/TableBlockEditor.tsx';
+import { measureVisualTextUnits } from '../src/database/DbTableGrid.tsx';
 import { locateAnnotationTargets } from '../src/editor/dom/annotation-locator.ts';
 
 beforeAll(async () => {
@@ -110,7 +111,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
       />,
     );
     expect(container.querySelector('[data-db-view="kpi"]')).not.toBeNull();
-    fireEvent.click(getByRole('tab', { name: /原始数据/ }));
+    fireEvent.click(getByRole('button', { name: '原始数据' }));
     expect(container.querySelector('[data-db-view="table"]')).not.toBeNull();
     expect(calls).toBe(0);
   });
@@ -126,7 +127,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
         }}
       />,
     );
-    fireEvent.click(getByRole('tab', { name: /原始数据/ }));
+    fireEvent.click(getByRole('button', { name: '原始数据' }));
     expect(container.querySelector('[data-db-view="table"]')).not.toBeNull();
     // Remote default view MUST remain v-kpi
     expect(parsePipeTable(latest)!.db?.activeViewId).toBe('v-kpi');
@@ -193,7 +194,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
 
     // Inline database table holds sorting, column types, summaries, and zero-jitter editing directly
     fireEvent.click(getByRole('button', { name: '关闭检查器' }));
-    fireEvent.click(getByRole('tab', { name: /原始数据/ }));
+    fireEvent.click(getByRole('button', { name: '原始数据' }));
     rerenderLatest();
     fireEvent.click(getByRole('button', { name: '第 2 列选项' }));
     fireEvent.click(getByRole('menuitem', { name: '降序排列 ↓' }));
@@ -205,7 +206,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
     expect(container.querySelector('.qe-table-controls')).toBeNull();
     const grip0 = container.querySelector<HTMLElement>('[data-table-row-grip="0"]')!;
     fireEvent.pointerDown(grip0, { button: 0, clientY: 50, pointerId: 9 });
-    fireEvent.pointerUp(window, { clientY: 50 });
+    fireEvent.pointerUp(window, { clientY: 50, pointerId: 9 });
     fireEvent.click(getByRole('menuitem', { name: '在下方插入行' }));
     rerenderLatest();
     expect(parsePipeTable(latest)!.rows.length).toBe(4);
@@ -251,7 +252,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
       );
 
     // Switch to table view and edit one cell twice rapidly
-    fireEvent.click(getByRole('tab', { name: /原始数据/ }));
+    fireEvent.click(getByRole('button', { name: '原始数据' }));
     rerenderDoc();
     fireEvent.click(getByRole('textbox', { name: '第 1 行第 2 列' }));
     const ta = container.querySelector<HTMLTextAreaElement>('textarea.qe-table-textarea')!;
@@ -271,7 +272,7 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
 
     // Inside [data-db-local-input], Cmd+Z must NOT trigger document-level undo
     const afterUndoSnapshot = latest;
-    fireEvent.click(getByRole('tab', { name: /指标卡/ }));
+    fireEvent.click(getByRole('button', { name: '指标卡' }));
     rerenderDoc();
     fireEvent.click(getByRole('button', { name: '字段与样式' }));
     const titleInput = container.querySelector<HTMLInputElement>('input[data-db-local-input]')!;
@@ -317,5 +318,22 @@ describe('DatabaseTableBlock 12-view rendering & Keynote inspector', () => {
       },
     ]);
     expect(located.blockIndices).toEqual([1]);
+  });
+
+  test('R45: measureVisualTextUnits runs strictly linearly on unclosed bracket/comment floods and measures markdown accurately', () => {
+    expect(measureVisualTextUnits('中文[链接](https://example.com/long)')).toBeCloseTo(7.4, 2);
+    expect(measureVisualTextUnits('[[id:abc|Target|别名]]')).toBeCloseTo(3.7, 2);
+    expect(measureVisualTextUnits('[[a|b|c]]')).toBeCloseTo(3, 2);
+    expect(measureVisualTextUnits('[[id:x|a|b|c]]')).toBeCloseTo(3, 2);
+    expect(measureVisualTextUnits('[[a|]]')).toBeCloseTo(6, 2);
+    expect(measureVisualTextUnits('<!-- hidden -->**ok**')).toBeCloseTo(2, 2);
+    expect(measureVisualTextUnits('==🟢  hi')).toBeCloseTo(2, 2);
+    const t0 = performance.now();
+    measureVisualTextUnits('[['.repeat(10_000));
+    measureVisualTextUnits('<!--'.repeat(10_000));
+    measureVisualTextUnits('['.repeat(40_000) + ']');
+    measureVisualTextUnits('[[x|]'.repeat(10_000) + ']]');
+    measureVisualTextUnits('!['.repeat(10_000));
+    expect(performance.now() - t0).toBeLessThan(25);
   });
 });

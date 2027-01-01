@@ -1037,7 +1037,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     });
     sel.getRangeAt = origGetRangeAt;
 
-    const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]');
+    const toolbar = document.querySelector<HTMLElement>('[data-md-selection-toolbar]');
     expect(toolbar).not.toBeNull();
     expect(toolbar?.textContent?.trim()).toBe(''); // icon-only: zero visible text labels
     for (const action of ['bold', 'italic', 'underline', 'strike', 'highlight', 'copy', 'tag']) {
@@ -1476,7 +1476,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
       });
 
-      const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]')!;
+      const toolbar = document.querySelector<HTMLElement>('[data-md-selection-toolbar]')!;
       expect(toolbar).not.toBeNull();
       // Anchors above the topmost line rect (120 - 10 = 110px), not the bounding box center.
       expect(toolbar.style.top).toBe('110px');
@@ -1486,7 +1486,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
       // Pointerdown on the toolbar button must NOT unmount toolbar before click fires.
       fireEvent.pointerDown(boldBtn);
-      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+      expect(document.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
       fireEvent.click(boldBtn);
       sync();
       await act(async () => {
@@ -1496,15 +1496,15 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
       expect(latest).toBe('## **标题**\n\n**第一段文字**\n\n**第二段文字**');
       expect(sel.isCollapsed).toBe(false);
-      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+      expect(document.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
       expect(
-        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+        document.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
       ).toBe('true');
       // Bold `**` must never falsely trigger italic `*`.
       expect(italicBtn.getAttribute('aria-pressed')).toBe('false');
 
       // Clicking bold a second time unwraps all selected blocks cleanly.
-      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-action="bold"]')!);
       sync();
       await act(async () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
@@ -1512,7 +1512,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       });
       expect(latest).toBe('## 标题\n\n第一段文字\n\n第二段文字');
       expect(
-        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+        document.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
       ).toBe('false');
     } finally {
       if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
@@ -1561,7 +1561,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
       // ActiveLiveBlock must have yielded to flat rendered DOM and toolbar must stay hidden mid-drag.
       expect(container.querySelector('[data-md-block-active-input]')).toBeNull();
-      expect(container.querySelector('[data-md-selection-toolbar]')).toBeNull();
+      expect(document.querySelector('[data-md-selection-toolbar]')).toBeNull();
       const sel = window.getSelection()!;
       expect(sel.isCollapsed).toBe(false);
       expect(sel.toString()).toContain('第一段简介内容');
@@ -1573,7 +1573,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
       });
-      const toolbar = container.querySelector<HTMLElement>('[data-md-selection-toolbar]');
+      const toolbar = document.querySelector<HTMLElement>('[data-md-selection-toolbar]');
       expect(toolbar).not.toBeNull();
       expect(toolbar?.querySelector('[data-md-selection-tag-fab]')).not.toBeNull();
     } finally {
@@ -1631,7 +1631,7 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
       });
 
-      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-action="bold"]')!);
       sync();
       await act(async () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
@@ -1642,11 +1642,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
         '**气泡文床是一个简洁、私密、支持多端实时协同的 Markdown 知识空间。**\n\n**这份欢迎笔记本身就可以直接编辑和体验。**',
       );
       expect(
-        container.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
+        document.querySelector('[data-md-sel-action="bold"]')?.getAttribute('aria-pressed'),
       ).toBe('true');
 
       // Second click cleanly unbolds both paragraphs back to plain text.
-      fireEvent.click(container.querySelector('[data-md-sel-action="bold"]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-action="bold"]')!);
       sync();
       await act(async () => {
         await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
@@ -1975,6 +1975,12 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     expect(parsed.shapes).toHaveLength(2);
     expect(parsed.images).toHaveLength(1);
     expect(parsed.images?.[0]?.src).toBe('/api/uploads/files/pic.png');
+
+    // Round 7: 4-backtick closer accepted by CommonMark / isWhiteboardCodeBlock must not wipe strokes
+    const fourBacktickClose = '```whiteboard\n{"v":1,"h":400,"strokes":[{"c":"ink","w":2,"t":"pen","p":[0,0,10,10]}]}\n````';
+    const parsed4 = parseWhiteboardBlock(fourBacktickClose);
+    expect(parsed4.h).toBe(400);
+    expect(parsed4.strokes).toHaveLength(1);
 
     // Drawing a sketchy arrow via pointer drag commits a new arrow shape
     fireEvent.click(container.querySelector('[data-wb-tool="arrow"]')!);
@@ -2681,13 +2687,24 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       return { code, out };
     };
 
-    // Synthetic PNG: IHDR + iCCP (must keep) + bloated tEXt (must strip) + IDAT + IEND
+    // Synthetic PNG: IHDR + iCCP (must keep) + bloated tEXt (must strip) + IDAT + IEND (valid IEEE CRC-32)
+    const crc32 = (bytes: Uint8Array) => {
+      let crc = 0xffffffff;
+      for (const b of bytes) {
+        crc ^= b;
+        for (let k = 0; k < 8; k += 1) {
+          crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
     const mkChunk = (type: string, data: Uint8Array) => {
       const buf = new Uint8Array(12 + data.length);
       const dv = new DataView(buf.buffer);
       dv.setUint32(0, data.length, false);
       for (let i = 0; i < 4; i += 1) buf[4 + i] = type.charCodeAt(i);
       buf.set(data, 8);
+      dv.setUint32(8 + data.length, crc32(buf.subarray(4, 8 + data.length)), false);
       return buf;
     };
     const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -2718,12 +2735,14 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     comSeg[1] = 0xfe;
     new DataView(comSeg.buffer).setUint16(2, comPayload.length + 2, false);
     comSeg.set(comPayload, 4);
+    const sof0 = new Uint8Array([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00]);
     const sos = new Uint8Array([0xff, 0xda, 0x00, 0x04, 0xaa, 0xbb, 0xff, 0xd9]);
-    const jpg = new Uint8Array(2 + iccSeg.length + comSeg.length + sos.length);
+    const jpg = new Uint8Array(2 + iccSeg.length + comSeg.length + sof0.length + sos.length);
     jpg.set([0xff, 0xd8], 0);
     jpg.set(iccSeg, 2);
     jpg.set(comSeg, 2 + iccSeg.length);
-    jpg.set(sos, 2 + iccSeg.length + comSeg.length);
+    jpg.set(sof0, 2 + iccSeg.length + comSeg.length);
+    jpg.set(sos, 2 + iccSeg.length + comSeg.length + sof0.length);
     const jpgRes = runOpt(jpg);
     expect(jpgRes.code).toBe(1);
     expect(jpgRes.out!.byteLength).toBe(jpg.byteLength - comSeg.length);
@@ -2872,8 +2891,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       document.dispatchEvent(new Event('selectionchange'));
       await flush();
 
-      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
-      const palette = container.querySelector('[data-md-sel-highlight-palette]')!;
+      fireEvent.click(document.querySelector('[data-md-sel-action="highlight"]')!);
+      const palette = document.querySelector('[data-md-sel-highlight-palette]')!;
       expect(palette).not.toBeNull();
       expect(palette.querySelectorAll('[data-md-sel-highlight-color]').length).toBe(9);
       expect(palette.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
@@ -2884,8 +2903,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       expect(latest).toBe('==🟣Day18== 行程安排');
       expect(container.querySelector('mark[data-highlight-color="purple"]')?.textContent).toBe('Day18');
 
-      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
-      const palette2 = container.querySelector('[data-md-sel-highlight-palette]')!;
+      fireEvent.click(document.querySelector('[data-md-sel-action="highlight"]')!);
+      const palette2 = document.querySelector('[data-md-sel-highlight-palette]')!;
       expect(palette2.querySelector('[data-md-sel-highlight-color="purple"]')?.getAttribute('aria-checked')).toBe('true');
       fireEvent.click(palette2.querySelector('[data-md-sel-highlight-color="green"]')!);
       sync();
@@ -2893,8 +2912,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       expect(latest).toBe('==🟢Day18== 行程安排');
       expect(container.querySelector('mark[data-highlight-color="green"]')?.textContent).toBe('Day18');
 
-      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
-      fireEvent.click(container.querySelector('[data-md-sel-highlight-clear]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-action="highlight"]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-highlight-clear]')!);
       sync();
       await flush();
       expect(latest).toBe('Day18 行程安排');
@@ -3569,8 +3588,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     const col2Resizer = container.querySelector<HTMLElement>('[data-table-col-resizer="2"]')!;
     expect(col2Resizer).not.toBeNull();
     fireEvent.pointerDown(col2Resizer, { button: 0, clientX: 424, pointerId: 1 });
-    fireEvent.pointerMove(window, { clientX: 604 });
-    fireEvent.pointerUp(window, { clientX: 604 });
+    fireEvent.pointerMove(window, { clientX: 604, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 604, pointerId: 1 });
 
     expect(latest).toContain('<!-- {"colWidths":[64,100,440,72]} -->');
     rerender(
@@ -3606,8 +3625,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     });
     const col2Grip = container.querySelector<HTMLElement>('[data-table-col-grip="2"]')!;
     fireEvent.pointerDown(col2Grip, { button: 0, clientX: 300, pointerId: 2 });
-    fireEvent.pointerMove(window, { clientX: 80 });
-    fireEvent.pointerUp(window, { clientX: 80 });
+    fireEvent.pointerMove(window, { clientX: 80, pointerId: 2 });
+    fireEvent.pointerUp(window, { clientX: 80, pointerId: 2 });
 
     expect(latest).toContain('| 序号 | 考核 | 类别 | 评分 |');
     expect(latest).toContain('<!-- {"colWidths":[64,440,100,72]} -->');
@@ -3639,8 +3658,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     });
     const row1Grip = container.querySelector<HTMLElement>('[data-table-row-grip="1"]')!;
     fireEvent.pointerDown(row1Grip, { button: 0, clientY: 100, pointerId: 3 });
-    fireEvent.pointerMove(window, { clientY: 44 });
-    fireEvent.pointerUp(window, { clientY: 44 });
+    fireEvent.pointerMove(window, { clientY: 44, pointerId: 3 });
+    fireEvent.pointerUp(window, { clientY: 44, pointerId: 3 });
 
     const bodyLines = latest.split('\n').filter((l) => l.startsWith('| '));
     expect(bodyLines[2]).toContain('| 5 |');
@@ -4340,28 +4359,28 @@ describe('@qipao/editor controlled Bear 2 components', () => {
     sync();
     expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
 
-    // Inline dropdown 5-color Bear highlight + clear
+    // Inline dropdown 5-color Bear highlight + clear (menu is portaled to `document.body`)
     expect(selectTextIn(rows()[1]!, '三亚')).toBe(true);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-highlight-color="purple"]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-highlight-color="purple"]')!);
     sync();
     expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> ==🟣三亚==\n\n三亚 -> 拉萨');
     expect(selectTextIn(rows()[1]!, '三亚')).toBe(true);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-highlight-clear]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-highlight-clear]')!);
     sync();
     expect(latest).toBe('深圳 -> 三亚\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
 
     // 2. Rendered selection + code / inlineMath / h2 / wikilink operate IN PLACE (never appended at EOF)
     expect(selectTextIn(rows()[0]!, '三亚')).toBe(true);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(Array.from(bar.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('行内代码'))!);
+    fireEvent.click(Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-qe-fmt-menu] [role="menuitem"]')).find((b) => b.textContent?.includes('行内代码'))!);
     sync();
     expect(latest).toBe('深圳 -> `三亚`\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
 
     expect(selectTextIn(container.querySelector<HTMLElement>('[data-active-block-index="0"], [data-block-index="0"]')!, '深圳')).toBe(true);
     fireEvent.click(bar.querySelector('button[aria-label="标题与引用"]')!);
-    fireEvent.click(Array.from(bar.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('二级标题'))!);
+    fireEvent.click(Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-qe-fmt-menu] [role="menuitem"]')).find((b) => b.textContent?.includes('二级标题'))!);
     sync();
     expect(latest).toBe('## 深圳 -> `三亚`\n\n赣州 -> 三亚\n\n三亚 -> 拉萨');
 
@@ -4411,10 +4430,10 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       fireEvent.pointerUp(window);
       await new Promise((r) => window.requestAnimationFrame(() => r(undefined)));
       sync();
-      const tipBefore = container.querySelector('[data-md-selection-toolbar]');
+      const tipBefore = document.querySelector('[data-md-selection-toolbar]');
       expect(tipBefore).not.toBeNull();
       fireEvent.pointerDown(bar.querySelector('button[aria-label="加粗"]')!);
-      expect(container.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
+      expect(document.querySelector('[data-md-selection-toolbar]')).not.toBeNull();
     } finally {
       if (origGetRectDesc) Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', origGetRectDesc);
       else Reflect.deleteProperty(window.Range.prototype, 'getBoundingClientRect');
@@ -5660,8 +5679,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       selectFirstWord();
       await flush();
 
-      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
-      const fgMenu = container.querySelector('[data-md-sel-text-color-palette]')!;
+      fireEvent.click(document.querySelector('[data-md-sel-action="textColor"]')!);
+      const fgMenu = document.querySelector('[data-md-sel-text-color-palette]')!;
       expect(fgMenu.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
       expect(fgMenu.querySelector('[data-md-sel-text-color-clear]')?.getAttribute('aria-checked')).toBe('true');
 
@@ -5674,8 +5693,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       // Compose highlight background on the colored span
       selectFirstWord();
       await flush();
-      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
-      const bgMenu = container.querySelector('[data-md-sel-highlight-palette]')!;
+      fireEvent.click(document.querySelector('[data-md-sel-action="highlight"]')!);
+      const bgMenu = document.querySelector('[data-md-sel-highlight-palette]')!;
       expect(bgMenu.querySelectorAll('[role="menuitemradio"]').length).toBe(10);
       fireEvent.click(bgMenu.querySelector('[data-md-sel-highlight-color="pink"]')!);
       sync();
@@ -5694,8 +5713,8 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       // Clear text color via Default text item while keeping pink background
       selectFirstWord();
       await flush();
-      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
-      fireEvent.click(container.querySelector('[data-md-sel-text-color-clear]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-action="textColor"]')!);
+      fireEvent.click(document.querySelector('[data-md-sel-text-color-clear]')!);
       sync();
       expect(latest).toBe('=={pink}色彩测试== 段落');
 
@@ -5717,11 +5736,11 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       selectFirstWord();
       await flush();
       fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-      expect(bar.querySelectorAll('[data-fmt-text-color]').length).toBe(9);
-      expect(bar.querySelector('[data-fmt-text-color-clear]')).not.toBeNull();
-      expect(bar.querySelectorAll('[data-fmt-highlight-color]').length).toBe(9);
-      expect(bar.querySelector('[data-fmt-highlight-clear]')).not.toBeNull();
-      fireEvent.click(bar.querySelector('[data-fmt-text-color="gray"]')!);
+      expect(document.body.querySelectorAll('[data-qe-fmt-menu] [data-fmt-text-color]').length).toBe(9);
+      expect(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-text-color-clear]')).not.toBeNull();
+      expect(document.body.querySelectorAll('[data-qe-fmt-menu] [data-fmt-highlight-color]').length).toBe(9);
+      expect(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-highlight-clear]')).not.toBeNull();
+      fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-text-color="gray"]')!);
       sync('light');
       expect(latest).toBe('=={brown}[色彩测试]{color=gray}== 段落');
       expect(container.querySelector('mark[data-highlight-color="brown"] [data-text-color="gray"]')?.textContent).toBe('色彩测试');
@@ -5746,17 +5765,17 @@ describe('@qipao/editor controlled Bear 2 components', () => {
       window.getSelection()?.addRange(mixedRange);
       document.dispatchEvent(new Event('selectionchange'));
       await flush();
-      fireEvent.click(container.querySelector('[data-md-sel-action="textColor"]')!);
-      const mixedMenu = container.querySelector<HTMLElement>('[data-md-sel-text-color-palette]')!;
+      fireEvent.click(document.querySelector('[data-md-sel-action="textColor"]')!);
+      const mixedMenu = document.querySelector<HTMLElement>('[data-md-sel-text-color-palette]')!;
       expect(mixedMenu.querySelector('[data-md-sel-text-color-clear]')?.getAttribute('aria-checked')).toBe('false');
       expect(mixedMenu.style.maxHeight).toMatch(/^\d+px$/);
       fireEvent.keyDown(window, { key: 'Escape' });
-      expect(container.querySelector('[data-md-sel-text-color-palette]')).toBeNull();
+      expect(document.querySelector('[data-md-sel-text-color-palette]')).toBeNull();
       // Clicking another toolbar button also dismisses the open color menu
-      fireEvent.click(container.querySelector('[data-md-sel-action="highlight"]')!);
-      expect(container.querySelector('[data-md-sel-highlight-palette]')).not.toBeNull();
-      fireEvent.click(container.querySelector('[data-md-sel-action="copy"]')!);
-      expect(container.querySelector('[data-md-sel-highlight-palette]')).toBeNull();
+      fireEvent.click(document.querySelector('[data-md-sel-action="highlight"]')!);
+      expect(document.querySelector('[data-md-sel-highlight-palette]')).not.toBeNull();
+      fireEvent.click(document.querySelector('[data-md-sel-action="copy"]')!);
+      expect(document.querySelector('[data-md-sel-highlight-palette]')).toBeNull();
     } finally {
       window.getSelection()?.removeAllRanges();
       if (origGetClientRectsDesc) Object.defineProperty(rangeProto, 'getClientRects', origGetClientRectsDesc);
@@ -5801,32 +5820,44 @@ describe('@qipao/editor controlled Bear 2 components', () => {
 
     ta().setSelectionRange(0, latest.length);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-highlight-color="pink"]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-highlight-color="pink"]')!);
     sync();
     expect(latest).toBe('=={pink}测试==');
 
     ta().setSelectionRange(0, latest.length);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-highlight-clear]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-highlight-clear]')!);
     sync();
     expect(latest).toBe('测试');
 
     ta().setSelectionRange(0, latest.length);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-text-color="blue"]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-text-color="blue"]')!);
     sync();
     expect(latest).toBe('[测试]{color=blue}');
 
     ta().setSelectionRange(0, latest.length);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-text-color="purple"]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-text-color="purple"]')!);
     sync();
     expect(latest).toBe('[测试]{color=purple}');
 
     ta().setSelectionRange(0, latest.length);
     fireEvent.click(bar.querySelector('button[aria-label="标记与行内样式"]')!);
-    fireEvent.click(bar.querySelector('[data-fmt-text-color-clear]')!);
+    fireEvent.click(document.body.querySelector('[data-qe-fmt-menu] [data-fmt-text-color-clear]')!);
     sync();
     expect(latest).toBe('测试');
+  });
+
+  test('R72: db-table CommonMark backtick info-string and standalone separator guards', async () => {
+    const { detectMarkdownDbFeatures } = await import('@qipao/markdown');
+    expect(
+      detectMarkdownDbFeatures(
+        '```md`foo\n| d | v |\n| --- | --- |\n| 1 | 2 |\n<!-- {"db":{"name":"Sales","views":[{"id":"v1","type":"line","title":"Revenue"}]}} -->',
+      ),
+    ).toEqual({ hasTable: true, hasChart: true, hasKanban: false });
+    expect(detectMarkdownDbFeatures('---|---').hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('hello\n\n--- | ---\n\nworld').hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('| A |\n| --- |\n| 1 |').hasTable).toBe(true);
   });
 });

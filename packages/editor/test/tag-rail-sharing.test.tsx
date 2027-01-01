@@ -8,6 +8,7 @@ import {
   encodeSharedOwnerTriePath,
 } from '@qipao/taxonomy';
 import { TagTreeRail } from '../src/TagTreeRail.tsx';
+import { computeNoteStats } from '../src/NoteInspector.tsx';
 
 afterEach(() => {
   cleanup();
@@ -129,5 +130,52 @@ describe('TagTreeRail sharing expansion, micro-badges, and role-based menus', ()
     );
     expect(container.querySelector(`[data-trie-path="${EDITOR_SYS_TRIE_PATHS.MY_SHARES}"]`)).toBeNull();
     expect(container.querySelector(`[data-trie-path="${EDITOR_SYS_TRIE_PATHS.SHARED}"]`)).toBeNull();
+  });
+
+  test('R52: context menu closes on Escape, ignores IME Escape, respects modal occlusion, and computeNoteStats stays linear', () => {
+    const trie = buildPersonalDataTrie({
+      currentUserSub: 'me',
+      docs: [{ id: 'd1', ownerId: 'me', tags: ['生活'] }],
+    });
+    const { container, queryByRole } = render(
+      <TagTreeRail
+        trie={trie}
+        mode="split"
+        selectedTriePath={EDITOR_SYS_TRIE_PATHS.ALL}
+        onSelectTriePath={() => {}}
+        onRenameTag={() => {}}
+      />,
+    );
+    const row = container.querySelector<HTMLElement>('[data-trie-path="__tag__/生活"]');
+    expect(row).not.toBeNull();
+    fireEvent.contextMenu(row!);
+    expect(queryByRole('menu')).not.toBeNull();
+
+    // IME Escape (keyCode 229) must NOT close context menu.
+    fireEvent.keyDown(document, { key: 'Escape', keyCode: 229 });
+    expect(queryByRole('menu')).not.toBeNull();
+
+    // Occluded by a visible modal must NOT close context menu.
+    const modal = document.createElement('div');
+    modal.setAttribute('data-qpw-modal', 'true');
+    modal.getClientRects = () =>
+      [{ x: 0, y: 0, width: 100, height: 100, top: 0, left: 0, right: 100, bottom: 100, toJSON() {} }] as unknown as DOMRectList;
+    document.body.appendChild(modal);
+    try {
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(queryByRole('menu')).not.toBeNull();
+    } finally {
+      modal.remove();
+    }
+
+    // Unoccluded Escape closes the context menu (no self-occlusion).
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(queryByRole('menu')).toBeNull();
+
+    // computeNoteStats multiline whitespace regex stays linear.
+    const t0 = performance.now();
+    const stats = computeNoteStats(`${'\n'.repeat(40_000)}a`);
+    expect(stats.words).toBe(1);
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });

@@ -3,6 +3,7 @@
  * and empty-document row. Extracted so `MarkdownEditor.tsx` stays a pure declarative shell `< 400` lines.
  */
 
+import { createPortal } from 'react-dom';
 import type { HeadingLevel } from '@qipao/markdown';
 import { ActiveLiveBlock } from '../../ActiveLiveBlock.tsx';
 import { HeadingLevelBadge } from '../../HeadingLevelBadge.tsx';
@@ -16,10 +17,12 @@ export function EditorDropOverlays({
   dropTarget,
   textDropHint,
   uploadingCount,
+  colorScheme,
 }: {
   dropTarget: { insertAt: number; top: number } | null;
   textDropHint: TextDropHint | null;
   uploadingCount: number;
+  colorScheme?: 'dark' | 'light';
 }) {
   return (
     <>
@@ -60,11 +63,15 @@ export function EditorDropOverlays({
           <span className="qe-text-drop-badge">{textDropHint.isCopy ? '+ 复制' : '移动'}</span>
         </div>
       )}
-      {uploadingCount > 0 && (
-        <div className="qe-upload-banner" role="status">
-          正在上传媒体…
-        </div>
-      )}
+      {uploadingCount > 0 &&
+        (() => {
+          const banner = (
+            <div className="qe-root qe-upload-banner" data-color-scheme={colorScheme} role="status">
+              <span className="qe-upload-banner-text">正在上传媒体…</span>
+            </div>
+          );
+          return typeof document !== 'undefined' ? createPortal(banner, document.body) : banner;
+        })()}
     </>
   );
 }
@@ -107,11 +114,8 @@ export function HeadingGutter({
             width="10"
             height="10"
             aria-hidden="true"
-            style={{
-              display: 'block',
-              transform: isFolded ? 'rotate(-90deg)' : undefined,
-              transition: 'transform 120ms ease',
-            }}
+            data-folded={isFolded ? 'true' : undefined}
+            className="qe-fold-caret"
           >
             <path d="M2.6 4.2 6 8.1l3.4-3.9Z" fill="currentColor" />
           </svg>

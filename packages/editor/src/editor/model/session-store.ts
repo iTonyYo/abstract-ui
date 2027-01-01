@@ -15,12 +15,14 @@ import {
   createBlockIdTable,
   DOC_UNDO_COALESCE_MS,
   DOC_UNDO_MAX,
+  mergeThreeWayText,
   type DocUndoCursor,
   type DocUndoFrame,
   type MarkdownChangeMeta,
 } from './doc-blocks.ts';
 import {
   alignActiveBlockIndex,
+  alignFenceDraft,
   blockCursor,
   gapCursor,
   IDLE_CURSOR,
@@ -33,23 +35,38 @@ import {
   type FenceDraftState,
 } from './cursor-types.ts';
 import type { RestoreSelSpec } from './inline-ast-commands.ts';
+import { registerElementSessionCacheClearer } from '../../elements/mermaid-cache.ts';
 import type { EditorMode } from '../../types.ts';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const DOC_CACHE_MAX = 8;
+const DOC_CACHE_MAX_CHARS = 4 * 1024 * 1024;
 const parsedDocCache = new Map<string, ParsedDoc>();
+let parsedDocCacheChars = 0;
+registerElementSessionCacheClearer(() => {
+  parsedDocCache.clear();
+  parsedDocCacheChars = 0;
+});
 
 function parseDocCached(markdown: string): ParsedDoc {
   const key = markdown ?? '';
   const hit = parsedDocCache.get(key);
   if (hit !== undefined) return hit;
   const parsed = parseMarkdownDocument(key);
-  if (parsedDocCache.size >= DOC_CACHE_MAX) {
+  while (
+    parsedDocCache.size > 0 &&
+    (parsedDocCache.size >= DOC_CACHE_MAX || parsedDocCacheChars + key.length > DOC_CACHE_MAX_CHARS)
+  ) {
     const oldest = parsedDocCache.keys().next().value;
-    if (oldest !== undefined) parsedDocCache.delete(oldest);
+    if (oldest === undefined) break;
+    parsedDocCache.delete(oldest);
+    parsedDocCacheChars = Math.max(0, parsedDocCacheChars - oldest.length);
   }
-  parsedDocCache.set(key, parsed);
+  if (key.length <= DOC_CACHE_MAX_CHARS) {
+    parsedDocCache.set(key, parsed);
+    parsedDocCacheChars += key.length;
+  }
   return parsed;
 }
 
@@ -58,6 +75,7 @@ export interface SessionRuntimeSnapshot {
   cursor: EditorCursorMode;
   activeSel: ActiveSelection;
   pendingSoftNlIndex: number | null;
+  pendingSoftNlRaw: string | null;
   fenceDraft: FenceDraftState | null;
 }
 
@@ -134,6 +152,7 @@ export function useEditorSession({
   const [cursor, setCursor] = useState<EditorCursorMode>(IDLE_CURSOR);
   const [activeSel, setActiveSel] = useState<ActiveSelection>({ start: 0, end: 0 });
   const [pendingSoftNlIndex, setPendingSoftNlIndex] = useState<number | null>(null);
+  const [pendingSoftNlRaw, setPendingSoftNlRaw] = useState<string | null>(null);
   const [fenceDraft, setFenceDraft] = useState<FenceDraftState | null>(null);
   const [syncRev, setSyncRev] = useState(0);
   const [prevReadOnly, setPrevReadOnly] = useState(readOnly);
@@ -143,14 +162,34 @@ export function useEditorSession({
       setCursor(IDLE_CURSOR);
       setActiveSel({ start: 0, end: 0 });
       setPendingSoftNlIndex(null);
+      setPendingSoftNlRaw(null);
       setFenceDraft(null);
     }
   }
   const effectiveCursor = readOnly ? IDLE_CURSOR : cursor;
-  const effectivePendingSoftNl = readOnly ? null : pendingSoftNlIndex;
-  const effectiveFenceDraft = readOnly ? null : fenceDraft;
+  const alignedFenceDraft = useMemo(
+    () => (readOnly ? null : alignFenceDraft(doc.blocks, fenceDraft)),
+    [doc.blocks, fenceDraft, readOnly],
+  );
+  const effectivePendingSoftNl = useMemo(() => {
+    if (readOnly || pendingSoftNlIndex === null) return null;
+    if (pendingSoftNlRaw !== null && doc.blocks[pendingSoftNlIndex]?.raw !== pendingSoftNlRaw) {
+      return alignActiveBlockIndex(doc.blocks, blockCursor(pendingSoftNlIndex, pendingSoftNlRaw));
+    }
+    return pendingSoftNlIndex;
+  }, [doc.blocks, pendingSoftNlIndex, pendingSoftNlRaw, readOnly]);
+  const effectiveFenceDraft = alignedFenceDraft;
 
   const pendingRestoreSelRef = useRef<RestoreSelSpec | null>(null);
+  const sourceRestoreRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (sourceRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(sourceRestoreRafRef.current);
+        sourceRestoreRafRef.current = null;
+      }
+    };
+  }, []);
   const undoStackRef = useRef<{ stack: DocUndoFrame[]; cursor: number }>({
     stack: [
       { value, activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null, ts: 0, kind: 'boundary' },
@@ -163,6 +202,7 @@ export function useEditorSession({
     cursor: IDLE_CURSOR,
     activeSel: { start: 0, end: 0 },
     pendingSoftNlIndex: null,
+    pendingSoftNlRaw: null,
     fenceDraft: null,
   });
 
@@ -175,8 +215,9 @@ export function useEditorSession({
     runtimeRef.current.cursor = effectiveCursor;
     runtimeRef.current.activeSel = activeSel;
     runtimeRef.current.pendingSoftNlIndex = effectivePendingSoftNl;
+    runtimeRef.current.pendingSoftNlRaw = effectivePendingSoftNl === null ? null : pendingSoftNlRaw;
     runtimeRef.current.fenceDraft = effectiveFenceDraft;
-  }, [effectiveCursor, activeSel, effectivePendingSoftNl, effectiveFenceDraft]);
+  }, [effectiveCursor, activeSel, effectivePendingSoftNl, pendingSoftNlRaw, effectiveFenceDraft]);
 
   const activeIndex = useMemo(
     () => alignActiveBlockIndex(doc.blocks, effectiveCursor),
@@ -206,6 +247,7 @@ export function useEditorSession({
             virtualEmptyIndex: beforeCursor?.virtualEmptyIndex ?? null,
             ts: now,
             kind: 'boundary',
+            remoteAnchor: true,
           });
           hist.cursor = hist.stack.length - 1;
         } else if (beforeCursor && cur.activeIndex === null && beforeCursor.activeIndex !== undefined) {
@@ -242,6 +284,20 @@ export function useEditorSession({
           if (hist.stack.length > DOC_UNDO_MAX) hist.stack = hist.stack.slice(hist.stack.length - DOC_UNDO_MAX);
           hist.cursor = hist.stack.length - 1;
         }
+        const DOC_UNDO_MAX_CHARS = 16 * 1024 * 1024;
+        let totalChars = 0;
+        for (let i = 0; i < hist.stack.length; i += 1) totalChars += hist.stack[i]!.value.length;
+        if (totalChars > DOC_UNDO_MAX_CHARS && hist.stack.length > 1) {
+          let cutIdx = 0;
+          while (cutIdx < hist.stack.length - 1 && totalChars > DOC_UNDO_MAX_CHARS) {
+            totalChars -= hist.stack[cutIdx]!.value.length;
+            cutIdx += 1;
+          }
+          if (cutIdx > 0) {
+            hist.stack = hist.stack.slice(cutIdx);
+            hist.cursor = Math.max(0, Math.min(hist.stack.length - 1, hist.cursor - cutIdx));
+          }
+        }
       }
       runtimeRef.current.value = nextValue;
       const nextDoc = parseDocCached(nextValue);
@@ -264,8 +320,14 @@ export function useEditorSession({
         setFenceDraft(tx.nextFenceDraft);
       }
       if (tx.nextPendingSoftNl !== undefined) {
+        const nextRaw =
+          tx.nextPendingSoftNl === null
+            ? null
+            : parseDocCached(tx.nextValue ?? runtimeRef.current.value).blocks[tx.nextPendingSoftNl]?.raw ?? null;
         runtimeRef.current.pendingSoftNlIndex = tx.nextPendingSoftNl;
+        runtimeRef.current.pendingSoftNlRaw = nextRaw;
         setPendingSoftNlIndex(tx.nextPendingSoftNl);
+        setPendingSoftNlRaw(nextRaw);
       }
       if (tx.pendingRestoreSel !== undefined) pendingRestoreSelRef.current = tx.pendingRestoreSel;
       if (tx.nextSel !== undefined) {
@@ -300,7 +362,11 @@ export function useEditorSession({
     (opts?: { fence?: boolean; softNl?: boolean; virtualBlank?: boolean; afterCursor?: DocUndoCursor }) => {
       // Clear pending trailing soft newline before sealing a virtual fence shifts `blocks.length`.
       if (opts?.softNl ?? true) {
-        const res = txClearPendingSoftNl(runtimeRef.current.value, runtimeRef.current.pendingSoftNlIndex);
+        const res = txClearPendingSoftNl(
+          runtimeRef.current.value,
+          runtimeRef.current.pendingSoftNlIndex,
+          runtimeRef.current.pendingSoftNlRaw,
+        );
         if (res) applyTransaction(res);
       }
       let sealedVirtualAt: number | null = null;
@@ -333,7 +399,7 @@ export function useEditorSession({
     ) => {
       const rt = runtimeRef.current;
       if (rt.pendingSoftNlIndex !== null && (nextMode.kind !== 'block' || rt.pendingSoftNlIndex !== nextMode.index)) {
-        const res = txClearPendingSoftNl(rt.value, rt.pendingSoftNlIndex);
+        const res = txClearPendingSoftNl(rt.value, rt.pendingSoftNlIndex, rt.pendingSoftNlRaw);
         if (res) applyTransaction(res);
       }
       const staySameBlock =
@@ -373,27 +439,37 @@ export function useEditorSession({
   );
 
   const restoreHistoryFrame = useCallback(
-    (frame: DocUndoFrame) => {
+    (frame: DocUndoFrame, fromFrame?: DocUndoFrame) => {
       const prevValue = runtimeRef.current.value;
-      runtimeRef.current.value = frame.value;
-      const splice = computeUtf16Splice(prevValue, frame.value);
-      onChange(frame.value, splice ? { splice, reason: 'undo' } : { reason: 'undo' });
+      const nextValue =
+        fromFrame && prevValue !== fromFrame.value
+          ? mergeThreeWayText(fromFrame.value, prevValue, frame.value)
+          : frame.value;
+      runtimeRef.current.value = nextValue;
+      const splice = computeUtf16Splice(prevValue, nextValue);
+      onChange(nextValue, splice ? { splice, reason: 'undo' } : { reason: 'undo' });
       runtimeRef.current.fenceDraft = null;
       runtimeRef.current.pendingSoftNlIndex = null;
+      runtimeRef.current.pendingSoftNlRaw = null;
       setFenceDraft(null);
       setPendingSoftNlIndex(null);
+      setPendingSoftNlRaw(null);
       if (mode === 'source') {
-        window.requestAnimationFrame(() => {
+        if (sourceRestoreRafRef.current !== null) {
+          window.cancelAnimationFrame(sourceRestoreRafRef.current);
+        }
+        sourceRestoreRafRef.current = window.requestAnimationFrame(() => {
+          sourceRestoreRafRef.current = null;
           const ta = sourceTextareaRef.current;
           if (!ta) return;
           ta.focus({ preventScroll: true });
-          const s = Math.max(0, Math.min(frame.selStart, frame.value.length));
-          const e = Math.max(s, Math.min(frame.selEnd, frame.value.length));
+          const s = Math.max(0, Math.min(frame.selStart, nextValue.length));
+          const e = Math.max(s, Math.min(frame.selEnd, nextValue.length));
           ta.setSelectionRange(s, e);
         });
         return;
       }
-      const nextDoc = parseDocCached(frame.value);
+      const nextDoc = parseDocCached(nextValue);
       setIdState((prev) => {
         if (prev.blocks === nextDoc.blocks) return prev;
         const table = { nextId: prev.nextId, prevBlocks: prev.blocks, prevIds: prev.ids };
@@ -434,8 +510,16 @@ export function useEditorSession({
     if (readOnly) return false;
     const hist = undoStackRef.current;
     if (hist.cursor <= 0) return false;
-    hist.cursor -= 1;
-    restoreHistoryFrame(hist.stack[hist.cursor]!);
+    let fromIdx = hist.cursor;
+    while (fromIdx >= 0 && hist.stack[fromIdx]?.remoteAnchor) {
+      fromIdx -= 1;
+    }
+    if (fromIdx < 1) return false;
+    const targetIdx = fromIdx - 1;
+    const fromFrame = hist.stack[fromIdx]!;
+    const targetFrame = hist.stack[targetIdx]!;
+    hist.cursor = targetIdx;
+    restoreHistoryFrame(targetFrame, fromFrame);
     return true;
   }, [readOnly, restoreHistoryFrame]);
 
@@ -443,8 +527,16 @@ export function useEditorSession({
     if (readOnly) return false;
     const hist = undoStackRef.current;
     if (hist.cursor >= hist.stack.length - 1) return false;
-    hist.cursor += 1;
-    restoreHistoryFrame(hist.stack[hist.cursor]!);
+    let targetIdx = hist.cursor + 1;
+    while (targetIdx < hist.stack.length && hist.stack[targetIdx]?.remoteAnchor) {
+      targetIdx += 1;
+    }
+    if (targetIdx >= hist.stack.length) return false;
+    const fromIdx = targetIdx - 1;
+    const fromFrame = hist.stack[fromIdx]!;
+    const targetFrame = hist.stack[targetIdx]!;
+    hist.cursor = targetIdx;
+    restoreHistoryFrame(targetFrame, fromFrame);
     return true;
   }, [readOnly, restoreHistoryFrame]);
 

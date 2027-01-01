@@ -10,6 +10,10 @@ import {
   type TaxonomyTrieNode,
 } from '@qipao/taxonomy';
 import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from './elements/useElementSurfacePortal.ts';
+import {
   DEFAULT_TAG_RAIL_LABELS,
   type TagNodeShareState,
   type TagTreeRailLabels,
@@ -265,8 +269,25 @@ export const TagTreeRail = memo(function TagTreeRail({
       setCtxMenu(null);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.keyCode === 229) return;
+      if (
+        ctxMenuRef.current &&
+        isSurfaceOverlayOccluded(
+          ctxMenuRef.current,
+          getOverlayNodeTopStackZ(ctxMenuRef.current) || 10095,
+          { ignoreTransientMenus: true },
+        )
+      ) {
+        return;
+      }
       if (ev.key === 'Escape') {
         ev.stopPropagation();
+        const prevRow = ctxMenu.rowEl;
+        setCtxMenu(null);
+        prevRow?.querySelector<HTMLButtonElement>('.qe-tree-main')?.focus();
+        return;
+      }
+      if (ev.key === 'Tab') {
         const prevRow = ctxMenu.rowEl;
         setCtxMenu(null);
         prevRow?.querySelector<HTMLButtonElement>('.qe-tree-main')?.focus();
@@ -373,8 +394,12 @@ export const TagTreeRail = memo(function TagTreeRail({
   }, []);
 
   const handleTreeKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) {
+      return;
+    }
     const isRtl =
-      typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+      typeof window !== 'undefined' &&
+      window.getComputedStyle(ev.currentTarget).direction === 'rtl';
     const expandKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
     const collapseKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
     const mainButtons = Array.from(
@@ -479,7 +504,7 @@ export const TagTreeRail = memo(function TagTreeRail({
     };
 
     return (
-      <div key={node.path}>
+      <div key={node.path} role="none">
         <div
           className="qe-tree-row"
           role="treeitem"
@@ -513,6 +538,7 @@ export const TagTreeRail = memo(function TagTreeRail({
           <button
             type="button"
             className="qe-tree-main"
+            tabIndex={isSelected ? 0 : -1}
             title={userTagPath ?? titleLabel}
             onClick={() => {
               // Clicking an outer collapsed node immediately opens its immediate child layer (1 level only).
@@ -523,12 +549,20 @@ export const TagTreeRail = memo(function TagTreeRail({
               if (isDrawer) onCloseDrawer?.();
             }}
             onKeyDown={(ev) => {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
               if ((ev.shiftKey && ev.key === 'F10') || ev.key === 'ContextMenu') {
                 const rowEl = ev.currentTarget.closest<HTMLElement>('.qe-tree-row');
                 if (!rowEl || !menuDesc) return;
                 ev.preventDefault();
                 const rect = rowEl.getBoundingClientRect();
-                openContextMenuAt(rect.left + 24, rect.bottom + 4, rowEl);
+                const isRtl =
+                  typeof window !== 'undefined' &&
+                  window.getComputedStyle(rowEl).direction === 'rtl';
+                const estW = 200;
+                const rawX = isRtl ? rect.right - estW : rect.left + 24;
+                const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                const clampedX = Math.max(8, Math.min(rawX, vw - 8));
+                openContextMenuAt(clampedX, rect.bottom + 4, rowEl);
               }
             }}
           >
@@ -598,20 +632,35 @@ export const TagTreeRail = memo(function TagTreeRail({
           </span>
         </div>
 
-      <div className="qe-tree-scroll" role="tree" aria-label={labels.treeAria} onKeyDown={handleTreeKeyDown}>
-        {mode !== 'unified' && <div className="qe-tree-section">{labels.systemSection}</div>}
-        {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
-        {mode !== 'unified' && (
-          <>
-            <div className="qe-tree-sep" aria-hidden="true" />
-            <div className="qe-tree-section">{labels.tagsSection}</div>
-          </>
-        )}
-        {userTagChildren.map((node) => renderNode(node, 0))}
+      <div className="qe-tree-scroll">
+        <div role="tree" aria-label={labels.treeAria} onKeyDown={handleTreeKeyDown}>
+          {mode !== 'unified' ? (
+            <>
+              <div className="qe-tree-section" aria-hidden="true">
+                {labels.systemSection}
+              </div>
+              <div role="group" aria-label={labels.systemSection}>
+                {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
+              </div>
+              <div className="qe-tree-sep" aria-hidden="true" />
+              <div className="qe-tree-section" aria-hidden="true">
+                {labels.tagsSection}
+              </div>
+              <div role="group" aria-label={labels.tagsSection}>
+                {userTagChildren.map((node) => renderNode(node, 0))}
+              </div>
+            </>
+          ) : (
+            <>
+              {visibleSysItems.map((item) => renderNode(item.node, 0, item.label, true))}
+              {userTagChildren.map((node) => renderNode(node, 0))}
+            </>
+          )}
+        </div>
         {(mode === 'unified'
           ? visibleSysItems.length === 0 && userTagChildren.length === 0
           : userTagChildren.length === 0) && (
-          <div className="qe-tree-empty">
+          <div className="qe-tree-empty" role="status">
             {loading ? (
               <span>{labels.loading}</span>
             ) : (
@@ -656,8 +705,10 @@ export const TagTreeRail = memo(function TagTreeRail({
                   role="menuitem"
                   className="qe-tree-ctx-item"
                   onClick={() => {
+                    const row = ctxMenu.rowEl;
                     expandSubtree(ctxMenu.node);
                     setCtxMenu(null);
+                    row?.querySelector<HTMLElement>('.qe-tree-main')?.focus({ preventScroll: true });
                   }}
                 >
                   <span>展开全部子级</span>
@@ -667,8 +718,10 @@ export const TagTreeRail = memo(function TagTreeRail({
                   role="menuitem"
                   className="qe-tree-ctx-item"
                   onClick={() => {
+                    const row = ctxMenu.rowEl;
                     collapseSubtree(ctxMenu.node);
                     setCtxMenu(null);
+                    row?.querySelector<HTMLElement>('.qe-tree-main')?.focus({ preventScroll: true });
                   }}
                 >
                   <span>折叠全部子级</span>
@@ -678,7 +731,7 @@ export const TagTreeRail = memo(function TagTreeRail({
                   : ctxMenu.namespace === 'my-shares-mount'
                     ? Boolean(onShareSettings || (ctxMenu.isExactMountRoot && onStopShare))
                     : Boolean(ctxMenu.isExactMountRoot && onLeaveShare)) && (
-                  <div className="qe-tree-ctx-sep" />
+                  <div className="qe-tree-ctx-sep" role="separator" />
                 )}
               </>
             )}
@@ -701,7 +754,9 @@ export const TagTreeRail = memo(function TagTreeRail({
                       <ShareUsersSvg size={12} />
                       <span>{labels.shareTag}</span>
                     </button>
-                    {(onRenameTag || onDeleteTag) && <div className="qe-tree-ctx-sep" />}
+                    {(onRenameTag || onDeleteTag) && (
+                      <div className="qe-tree-ctx-sep" role="separator" />
+                    )}
                   </>
                 )}
                 {onRenameTag && (
@@ -727,7 +782,9 @@ export const TagTreeRail = memo(function TagTreeRail({
                     className="qe-tree-ctx-item is-danger"
                     onClick={() => {
                       const target = ctxMenu.userTagPath!;
+                      const row = ctxMenu.rowEl;
                       setCtxMenu(null);
+                      row?.querySelector<HTMLElement>('.qe-tree-main')?.focus({ preventScroll: true });
                       onDeleteTag(target);
                     }}
                   >
@@ -763,7 +820,9 @@ export const TagTreeRail = memo(function TagTreeRail({
                     className="qe-tree-ctx-item is-danger"
                     onClick={() => {
                       const target = ctxMenu.node.path;
+                      const row = ctxMenu.rowEl;
                       setCtxMenu(null);
+                      row?.querySelector<HTMLElement>('.qe-tree-main')?.focus({ preventScroll: true });
                       onStopShare(target);
                     }}
                   >
@@ -781,7 +840,9 @@ export const TagTreeRail = memo(function TagTreeRail({
                 className="qe-tree-ctx-item is-danger"
                 onClick={() => {
                   const target = ctxMenu.node.path;
+                  const row = ctxMenu.rowEl;
                   setCtxMenu(null);
+                  row?.querySelector<HTMLElement>('.qe-tree-main')?.focus({ preventScroll: true });
                   onLeaveShare(target);
                 }}
               >

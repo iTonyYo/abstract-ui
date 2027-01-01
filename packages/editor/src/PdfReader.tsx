@@ -4,6 +4,10 @@ import './elements/pdf.css';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api.js';
 import type { PdfAnnotationBg, PdfTextAnnotation } from '@qipao/markdown';
 import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from './elements/useElementSurfacePortal.ts';
+import {
   buildAnnotatedPdfFileName,
   exportAnnotatedPdfBlob,
   PDF_ANNOTATION_BG_STYLES,
@@ -23,6 +27,7 @@ export interface PdfReaderProps {
   onDownloadOriginal: () => void;
   onDelete?: () => void;
   onAnnotationsChange: (next: PdfTextAnnotation[]) => void;
+  onTextToolActiveChange?: (active: boolean) => void;
 }
 
 const PDF_WORKER_SRC = '/pdf/pdf.worker.min.mjs';
@@ -122,6 +127,8 @@ function PdfPageItem({
     rectH: number;
     moved: boolean;
   } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -143,9 +150,18 @@ function PdfPageItem({
   }, [scrollRoot]);
 
   useEffect(() => {
-    if (!inView || targetWidth < 40) return;
+    if (!inView || targetWidth < 40) {
+      const c = canvasRef.current;
+      if (c && (c.width !== 0 || c.height !== 0)) {
+        c.width = 0;
+        c.height = 0;
+      }
+      textLayerRef.current?.replaceChildren();
+      return;
+    }
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let textLayerTask: { cancel?: () => void } | null = null;
     void (async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
@@ -166,11 +182,11 @@ function PdfPageItem({
         const cssScale = targetWidth / Math.max(1, baseVp.width);
         const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
         const maxSideScale = MAX_CANVAS_SIDE / Math.max(1, baseVp.width * cssScale, baseVp.height * cssScale);
-        const dpr = Math.max(0.5, Math.min(rawDpr, maxSideScale));
+        const dpr = Math.min(rawDpr, maxSideScale);
         const vp = page.getViewport({ scale: cssScale * dpr, rotation: baseRot });
 
-        canvas.width = Math.max(1, Math.floor(vp.width));
-        canvas.height = Math.max(1, Math.floor(vp.height));
+        canvas.width = Math.max(1, Math.min(MAX_CANVAS_SIDE, Math.floor(vp.width)));
+        canvas.height = Math.max(1, Math.min(MAX_CANVAS_SIDE, Math.floor(vp.height)));
         canvas.style.width = `${Math.round(targetWidth)}px`;
         canvas.style.height = `${Math.round(targetWidth * nextAspect)}px`;
         setRenderError(null);
@@ -192,6 +208,7 @@ function PdfPageItem({
                 container: layerEl,
                 viewport: cssVp,
               });
+              textLayerTask = tl;
               await tl.render();
             }
           }
@@ -209,8 +226,23 @@ function PdfPageItem({
       } catch {
         // ignore
       }
+      try {
+        textLayerTask?.cancel?.();
+      } catch {
+        // ignore
+      }
     };
   }, [defaultAspect, inView, onMeasureAspect, pageNumber, pdfDoc, rotation, targetWidth]);
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    return () => {
+      if (c) {
+        c.width = 0;
+        c.height = 0;
+      }
+    };
+  }, []);
 
   const pageHeight = Math.max(120, Math.round(targetWidth * aspect));
   const stickerScale = targetWidth / STICKER_BASE_WIDTH_PX;
@@ -247,7 +279,7 @@ function PdfPageItem({
       <div
         ref={textLayerRef}
         className={`qe-pdf-text-layer${toolMode === 'text' ? ' is-disabled' : ''}`}
-        aria-hidden="true"
+        aria-hidden={toolMode === 'text' ? true : undefined}
       />
       {showAnnotations &&
         annotations.map((ann) => {
@@ -261,6 +293,9 @@ function PdfPageItem({
               key={ann.id}
               className={`qe-pdf-sticker${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}${bgKind === 'none' ? ' is-clear-bg' : ''}`}
               data-pdf-sticker={ann.id}
+              role={isEditing ? undefined : 'button'}
+              tabIndex={isEditing ? -1 : 0}
+              aria-label={ann.text ? `标注：${ann.text}` : '点击输入标注'}
               style={{
                 left: `${ann.x * 100}%`,
                 top: `${ann.y * 100}%`,
@@ -277,11 +312,30 @@ function PdfPageItem({
                 ev.stopPropagation();
                 if (!readOnly) onSelectAnnotation(ann.id, true);
               }}
+              onKeyDown={(ev) => {
+                if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229 || isEditing) return;
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (!readOnly) onSelectAnnotation(ann.id, true);
+                } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && !readOnly) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  onDeleteAnnotation(ann.id);
+                }
+              }}
               onPointerDown={(ev) => {
                 if (readOnly || isEditing || ev.button !== 0) return;
                 ev.stopPropagation();
                 const pageRect = wrapRef.current?.getBoundingClientRect();
                 if (!pageRect || pageRect.width <= 0 || pageRect.height <= 0) return;
+                const pointerId = ev.pointerId;
+                const targetEl = ev.currentTarget;
+                try {
+                  targetEl.setPointerCapture(pointerId);
+                } catch {
+                  // ignore synthetic events
+                }
                 onSelectAnnotation(ann.id, false);
                 dragRef.current = {
                   id: ann.id,
@@ -294,6 +348,7 @@ function PdfPageItem({
                   moved: false,
                 };
                 const onMove = (me: PointerEvent) => {
+                  if (me.pointerId !== pointerId) return;
                   const d = dragRef.current;
                   if (!d) return;
                   const dx = me.clientX - d.startX;
@@ -305,20 +360,43 @@ function PdfPageItem({
                     y: Math.max(0, Math.min(0.96, d.origY + dy / d.rectH)),
                   });
                 };
-                const onUp = () => {
+                const cleanup = () => {
                   dragRef.current = null;
                   window.removeEventListener('pointermove', onMove);
                   window.removeEventListener('pointerup', onUp);
-                  window.removeEventListener('pointercancel', onUp);
+                  window.removeEventListener('pointercancel', onCancel);
+                  try {
+                    if (targetEl.hasPointerCapture?.(pointerId)) {
+                      targetEl.releasePointerCapture(pointerId);
+                    }
+                  } catch {
+                    // ignore synthetic events
+                  }
+                  if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
                 };
+                const onUp = (ue: PointerEvent) => {
+                  if (ue.pointerId !== pointerId) return;
+                  cleanup();
+                };
+                const onCancel = (ce: PointerEvent) => {
+                  if (ce.pointerId !== pointerId) return;
+                  const d = dragRef.current;
+                  cleanup();
+                  if (d?.moved) {
+                    onUpdateAnnotation(d.id, { x: d.origX, y: d.origY });
+                  }
+                };
+                dragCleanupRef.current?.();
+                dragCleanupRef.current = cleanup;
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
+                window.addEventListener('pointercancel', onCancel);
               }}
             >
               {isEditing ? (
                 <textarea
                   className="qe-pdf-sticker-input"
+                  data-qpw-inline-edit="true"
                   autoFocus
                   rows={Math.max(1, ann.text.split('\n').length)}
                   value={ann.text}
@@ -328,14 +406,26 @@ function PdfPageItem({
                   onClick={(ev) => ev.stopPropagation()}
                   onKeyDown={(ev) => {
                     ev.stopPropagation();
-                    if (ev.key === 'Escape') {
+                    if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
+                      ev.preventDefault();
                       if (!ann.text.trim()) onDeleteAnnotation(ann.id);
                       onSelectAnnotation(null);
                     }
                   }}
-                  onChange={(ev) => onUpdateAnnotation(ann.id, { text: ev.target.value.slice(0, 1000) })}
-                  onBlur={() => {
-                    if (!ann.text.trim()) onDeleteAnnotation(ann.id);
+                  onChange={(ev) => {
+                    ev.currentTarget.style.height = 'auto';
+                    ev.currentTarget.style.height = `${ev.currentTarget.scrollHeight}px`;
+                    onUpdateAnnotation(ann.id, { text: ev.target.value.slice(0, 1000) });
+                  }}
+                  onBlur={(ev) => {
+                    const rel = ev.relatedTarget as HTMLElement | null;
+                    if (rel?.closest('.qe-pdf-ann-bar')) return;
+                    if (!ann.text.trim()) {
+                      onDeleteAnnotation(ann.id);
+                      onSelectAnnotation(null);
+                    } else {
+                      onSelectAnnotation(ann.id, false);
+                    }
                   }}
                 />
               ) : (
@@ -366,6 +456,7 @@ export function PdfReader({
   onDownloadOriginal,
   onDelete,
   onAnnotationsChange,
+  onTextToolActiveChange,
 }: PdfReaderProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollRootEl, setScrollRootEl] = useState<HTMLDivElement | null>(null);
@@ -383,6 +474,7 @@ export function PdfReader({
   const loading = loadedSrc !== src && loadError === null;
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
+  const cancellingPageInputRef = useRef(false);
   const pageInput = pageInputDraft ?? String(currentPage);
   const [zoom, setZoom] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
@@ -394,9 +486,43 @@ export function PdfReader({
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  useEffect(() => {
+    onTextToolActiveChange?.(toolMode === 'text');
+    return () => onTextToolActiveChange?.(false);
+  }, [onTextToolActiveChange, toolMode]);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
-  const [downloadMenuPos, setDownloadMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [exporting, setExporting] = useState(false);
+  const [downloadMenuPos, setDownloadMenuPos] = useState<{ top: number; left: number; scheme?: string } | null>(null);
+  const [exportingSrc, setExportingSrc] = useState<string | null>(null);
+  const exporting = exportingSrc === src;
+  const [exportErrorState, setExportErrorState] = useState<{ src: string; message: string } | null>(null);
+  const exportError = exportErrorState?.src === src ? exportErrorState.message : null;
+  const [prevSrc, setPrevSrc] = useState(src);
+  if (prevSrc !== src) {
+    setPrevSrc(src);
+    setExportingSrc(null);
+    setExportErrorState(null);
+    setDownloadMenuOpen(false);
+    setSelectedId(null);
+    setEditingId(null);
+    setToolMode('browse');
+    setCurrentPage(1);
+    setPageInputDraft(null);
+  }
+  const mountedRef = useRef(true);
+  const exportGenRef = useRef(0);
+  const restoreDownloadFocusRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      exportGenRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    exportGenRef.current += 1;
+    restoreDownloadFocusRef.current = false;
+    cancellingPageInputRef.current = false;
+  }, [src]);
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
   const downloadMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const downloadBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -413,18 +539,36 @@ export function PdfReader({
   useEffect(() => {
     if (toolMode !== 'text' && !editingId) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape' && toolMode === 'text') {
+        const targetEl = ev.target instanceof Element ? ev.target : null;
+        if (targetEl?.closest('[data-qpw-inline-edit="true"]')) return;
+        const ownOverlay =
+          scrollRef.current?.closest<HTMLElement>(
+            '[data-pdf-fullscreen-overlay], [data-pdf-editor-overlay], .qpw-window',
+          ) ?? null;
+        const myZ = ownOverlay
+          ? getOverlayNodeTopStackZ(ownOverlay)
+          : viewMode === 'fullscreen'
+            ? 10080
+            : viewMode === 'editor'
+              ? 65
+              : 0;
+        if (isSurfaceOverlayOccluded(ownOverlay, myZ, { includeFloatingWindows: true })) return;
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
         setToolMode('browse');
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [editingId, toolMode]);
+  }, [editingId, toolMode, viewMode]);
 
   useEffect(() => {
     if (!downloadMenuOpen) return;
+    const menuEl = downloadMenuPortalRef.current;
+    menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus();
     const onDown = (ev: MouseEvent) => {
       const target = ev.target as Node;
       if (downloadMenuRef.current?.contains(target) || downloadMenuPortalRef.current?.contains(target)) {
@@ -432,8 +576,29 @@ export function PdfReader({
       }
       setDownloadMenuOpen(false);
     };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        if (isSurfaceOverlayOccluded(downloadMenuPortalRef.current, 10120, { ignoreTransientMenus: true })) {
+          return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        setDownloadMenuOpen(false);
+        downloadBtnRef.current?.focus();
+      }
+    };
+    const onScrollOrResize = () => setDownloadMenuOpen(false);
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
   }, [downloadMenuOpen]);
 
   // Measure available scroll viewport width for fit-width mode (so huge scanned books open crisp & readable).
@@ -457,13 +622,14 @@ export function PdfReader({
   // Load PDF document via self-hosted pdfjs-dist worker (zero CDN, zero native plugin).
   useEffect(() => {
     let cancelled = false;
+    const ctrl = new AbortController();
     let activeTask: { destroy: () => Promise<void> } | null = null;
 
     void (async () => {
       try {
         const [pdfjs, res] = await Promise.all([
           import('pdfjs-dist'),
-          fetch(src),
+          fetch(src, { signal: ctrl.signal }),
         ]);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const pdfBytes = new Uint8Array(await res.arrayBuffer());
@@ -505,6 +671,7 @@ export function PdfReader({
 
     return () => {
       cancelled = true;
+      ctrl.abort();
       void activeTask?.destroy().catch(() => {});
     };
   }, [src]);
@@ -572,25 +739,46 @@ export function PdfReader({
     [numPages],
   );
 
-  const handleScroll = useCallback(() => {
-    const scroller = scrollRef.current;
-    if (!scroller || numPages <= 1) return;
-    const midY = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
-    const pages = scroller.querySelectorAll<HTMLElement>('[data-pdf-page]');
-    let best = currentPage;
-    let bestDist = Infinity;
-    for (const el of pages) {
-      const r = el.getBoundingClientRect();
-      const dist = midY >= r.top && midY <= r.bottom ? 0 : Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
-      if (dist < bestDist) {
-        bestDist = dist;
-        const p = Number(el.getAttribute('data-pdf-page'));
-        if (Number.isInteger(p) && p >= 1) best = p;
-      }
-      if (dist === 0) break;
-    }
-    if (best !== currentPage) setCurrentPage(best);
+  const scrollRafRef = useRef<number | null>(null);
+  const currentPageRef = useRef(currentPage);
+  const numPagesRef = useRef(numPages);
+  useEffect(() => {
+    currentPageRef.current = currentPage;
+    numPagesRef.current = numPages;
   }, [currentPage, numPages]);
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const scroller = scrollRef.current;
+      const total = numPagesRef.current;
+      if (!scroller || total <= 1) return;
+      const midY = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
+      const pages = scroller.querySelectorAll<HTMLElement>('[data-pdf-page]');
+      let best = currentPageRef.current;
+      let bestDist = Infinity;
+      for (const el of pages) {
+        const r = el.getBoundingClientRect();
+        const dist = midY >= r.top && midY <= r.bottom ? 0 : Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          const p = Number(el.getAttribute('data-pdf-page'));
+          if (Number.isInteger(p) && p >= 1) best = p;
+        }
+        if (dist === 0) break;
+      }
+      if (best !== currentPageRef.current) setCurrentPage(best);
+    });
+  }, []);
 
   const handleAddAnnotation = useCallback(
     (pageNumber: number, xNorm: number, yNorm: number) => {
@@ -605,7 +793,9 @@ export function PdfReader({
         color: '#dc2626',
         bg: 'paper',
       };
-      onAnnotationsChange([...annotationsRef.current, created]);
+      const next = [...annotationsRef.current, created];
+      annotationsRef.current = next;
+      onAnnotationsChange(next);
       setShowAnnotations(true);
       setSelectedId(created.id);
       setEditingId(created.id);
@@ -617,9 +807,9 @@ export function PdfReader({
   const handleUpdateAnnotation = useCallback(
     (id: string, patch: Partial<PdfTextAnnotation>) => {
       if (readOnly) return;
-      onAnnotationsChange(
-        annotationsRef.current.map((a) => (a.id === id ? { ...a, ...patch } : a)),
-      );
+      const next = annotationsRef.current.map((a) => (a.id === id ? { ...a, ...patch } : a));
+      annotationsRef.current = next;
+      onAnnotationsChange(next);
     },
     [onAnnotationsChange, readOnly],
   );
@@ -627,45 +817,124 @@ export function PdfReader({
   const handleDeleteAnnotation = useCallback(
     (id: string) => {
       if (readOnly) return;
-      onAnnotationsChange(annotationsRef.current.filter((a) => a.id !== id));
+      const next = annotationsRef.current.filter((a) => a.id !== id);
+      annotationsRef.current = next;
+      onAnnotationsChange(next);
       setSelectedId((cur) => (cur === id ? null : cur));
       setEditingId((cur) => (cur === id ? null : cur));
     },
     [onAnnotationsChange, readOnly],
   );
 
+  const prevExportingRef = useRef(false);
+  useEffect(() => {
+    if (prevExportingRef.current && !exporting && restoreDownloadFocusRef.current) {
+      restoreDownloadFocusRef.current = false;
+      const active = document.activeElement;
+      const rootEl = scrollRef.current?.closest('.qe-pdf-reader') ?? null;
+      if (!active || active === document.body || (rootEl && rootEl.contains(active))) {
+        downloadBtnRef.current?.focus({ preventScroll: true });
+      }
+    }
+    prevExportingRef.current = exporting;
+  }, [exporting]);
+
   const handleExportAnnotated = useCallback(async () => {
     setDownloadMenuOpen(false);
+    setExportErrorState(null);
     if (annotations.length === 0) {
       onDownloadOriginal();
       return;
     }
-    setExporting(true);
+    const myGen = ++exportGenRef.current;
+    setExportingSrc(src);
     try {
       const blob = await exportAnnotatedPdfBlob(src, annotations);
+      if (!mountedRef.current || exportGenRef.current !== myGen) return;
       triggerPdfBlobDownload(blob, buildAnnotatedPdfFileName(displayName));
+    } catch {
+      if (!mountedRef.current || exportGenRef.current !== myGen) return;
+      setExportErrorState({ src, message: '导出已标注 PDF 失败，请重试' });
     } finally {
-      setExporting(false);
+      if (mountedRef.current && exportGenRef.current === myGen) {
+        setExportingSrc(null);
+      }
     }
   }, [annotations, displayName, onDownloadOriginal, src]);
 
+  const printCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => printCleanupRef.current?.(), []);
+
   const handlePrint = useCallback(() => {
     if (typeof document === 'undefined') return;
+    printCleanupRef.current?.();
+    const ac = new AbortController();
     const frame = document.createElement('iframe');
     frame.style.position = 'fixed';
     frame.style.width = '0';
     frame.style.height = '0';
     frame.style.border = '0';
-    frame.src = src;
-    document.body.appendChild(frame);
+    let timer = 0;
+    let printBlobUrl: string | null = null;
+    let disposed = false;
+    const cleanup = () => {
+      disposed = true;
+      ac.abort();
+      if (timer) window.clearTimeout(timer);
+      timer = 0;
+      frame.onload = null;
+      frame.onerror = null;
+      frame.remove();
+      if (printBlobUrl) {
+        URL.revokeObjectURL(printBlobUrl);
+        printBlobUrl = null;
+      }
+      if (printCleanupRef.current === cleanup) printCleanupRef.current = null;
+    };
+    printCleanupRef.current = cleanup;
+    frame.onerror = cleanup;
     frame.onload = () => {
       try {
-        frame.contentWindow?.focus();
-        frame.contentWindow?.print();
+        const cw = frame.contentWindow;
+        if (cw) {
+          cw.onafterprint = cleanup;
+          cw.focus();
+          cw.print();
+        }
       } finally {
-        window.setTimeout(() => frame.remove(), 120000);
+        if (!disposed) {
+          timer = window.setTimeout(cleanup, 60000);
+        }
       }
     };
+    void (async () => {
+      try {
+        const res = await fetch(src, { signal: ac.signal });
+        if (!res.ok) {
+          cleanup();
+          return;
+        }
+        const buf = await res.arrayBuffer();
+        if (disposed) return;
+        const bytes = new Uint8Array(buf);
+        const isPdfMagic =
+          bytes.length >= 5 &&
+          bytes[0] === 0x25 &&
+          bytes[1] === 0x50 &&
+          bytes[2] === 0x44 &&
+          bytes[3] === 0x46 &&
+          bytes[4] === 0x2d;
+        if (!isPdfMagic) {
+          cleanup();
+          return;
+        }
+        printBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        frame.src = printBlobUrl;
+        document.body.appendChild(frame);
+      } catch {
+        if (!disposed) cleanup();
+      }
+    })();
   }, [src]);
 
   const pageNumbers = useMemo(
@@ -715,7 +984,7 @@ export function PdfReader({
           onMouseDown={(ev) => ev.preventDefault()}
           onClick={() => jumpToPage(currentPage - pageStep)}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg className="qe-pdf-nav-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="m15 18-6-6 6-6" />
           </svg>
         </button>
@@ -723,12 +992,20 @@ export function PdfReader({
           type="text"
           inputMode="numeric"
           className="qe-pdf-page-input"
+          data-qpw-inline-edit="true"
           value={pageInput}
           aria-label="当前页码"
           onChange={(ev) => setPageInputDraft(ev.target.value.replace(/[^\d]/g, ''))}
           onKeyDown={(ev) => {
             ev.stopPropagation();
-            if (ev.key === 'Enter') {
+            if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              cancellingPageInputRef.current = true;
+              setPageInputDraft(null);
+              ev.currentTarget.blur();
+            } else if (ev.key === 'Enter' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
+              cancellingPageInputRef.current = true;
               const n = Number(pageInput);
               setPageInputDraft(null);
               if (n >= 1) jumpToPage(n);
@@ -736,6 +1013,10 @@ export function PdfReader({
             }
           }}
           onBlur={() => {
+            if (cancellingPageInputRef.current) {
+              cancellingPageInputRef.current = false;
+              return;
+            }
             const n = Number(pageInput);
             setPageInputDraft(null);
             if (n >= 1) jumpToPage(n);
@@ -751,7 +1032,7 @@ export function PdfReader({
           onMouseDown={(ev) => ev.preventDefault()}
           onClick={() => jumpToPage(currentPage + pageStep)}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg className="qe-pdf-nav-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="m9 18 6-6-6-6" />
           </svg>
         </button>
@@ -774,7 +1055,8 @@ export function PdfReader({
         <button
           type="button"
           className={`qe-pdf-zoom-chip${fitWidth ? ' is-active' : ''}`}
-          aria-label={fitWidth ? '切换实际大小' : '适应窗口宽度'}
+          aria-pressed={fitWidth}
+          aria-label={`${Math.round(zoom * 100)}% — ${fitWidth ? '切换实际大小' : '适应窗口宽度'}`}
           title={fitWidth ? '当前适应宽度，点击重置 100%' : '适应宽度'}
           onMouseDown={(ev) => ev.preventDefault()}
           onClick={() => {
@@ -814,7 +1096,7 @@ export function PdfReader({
           type="button"
           className={`qe-wb-btn${layoutMode === 'double' ? ' is-active' : ''}`}
           data-pdf-layout={layoutMode}
-          aria-label={layoutMode === 'double' ? '切换单页视图' : '切换双页对开视图'}
+          aria-label="双页对开视图"
           aria-pressed={layoutMode === 'double'}
           title={layoutMode === 'double' ? '单页滚动视图' : '双页对开视图（自适应宽度，免横向滑动）'}
           onMouseDown={(ev) => ev.preventDefault()}
@@ -848,7 +1130,8 @@ export function PdfReader({
           <button
             type="button"
             className={`qe-pdf-count-btn${showAnnotations ? ' is-active' : ''}`}
-            aria-label={showAnnotations ? '隐藏标注' : '显示标注'}
+            aria-pressed={showAnnotations}
+            aria-label={`${annotations.length} 条标注，${showAnnotations ? '隐藏标注' : '显示标注'}`}
             title={showAnnotations ? '隐藏标注' : '显示标注'}
             onMouseDown={(ev) => ev.preventDefault()}
             onClick={() => setShowAnnotations((v) => !v)}
@@ -863,6 +1146,8 @@ export function PdfReader({
             type="button"
             className="qe-wb-btn"
             data-md-attachment-download=""
+            aria-haspopup={annotations.length > 0 ? 'menu' : undefined}
+            aria-expanded={annotations.length > 0 ? downloadMenuOpen : undefined}
             aria-label={annotations.length > 0 ? '下载或导出已标注 PDF' : '下载 PDF'}
             title={annotations.length > 0 ? '下载原文件或导出已标注 PDF' : '下载 PDF'}
             disabled={exporting}
@@ -870,10 +1155,27 @@ export function PdfReader({
             onClick={() => {
               if (annotations.length > 0) {
                 const rect = downloadBtnRef.current?.getBoundingClientRect();
+                const scheme =
+                  downloadBtnRef.current?.closest('.qe-root')?.getAttribute('data-color-scheme') ||
+                  (typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined) ||
+                  undefined;
                 if (rect) {
+                  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+                  const vw = vv ? vv.width : window.innerWidth;
+                  const vh = vv ? vv.height : window.innerHeight;
+                  const ox = vv ? vv.offsetLeft : 0;
+                  const oy = vv ? vv.offsetTop : 0;
+                  const menuW = 196;
+                  const menuH = 128;
+                  const openUp = rect.bottom + 6 + menuH > oy + vh - 8 && rect.top - 6 - menuH >= oy + 8;
+                  const top = openUp
+                    ? Math.max(oy + 8, Math.round(rect.top - menuH - 6))
+                    : Math.min(oy + vh - menuH - 8, Math.round(rect.bottom + 6));
+                  const left = Math.max(ox + 8, Math.min(ox + vw - menuW - 8, Math.round(rect.right - 176)));
                   setDownloadMenuPos({
-                    top: Math.round(rect.bottom + 6),
-                    left: Math.max(8, Math.min(window.innerWidth - 196, Math.round(rect.right - 176))),
+                    top,
+                    left,
+                    scheme,
                   });
                 }
                 setDownloadMenuOpen((v) => !v);
@@ -890,8 +1192,37 @@ export function PdfReader({
             <div
               ref={downloadMenuPortalRef}
               className="qe-pdf-dl-menu qe-root"
+              data-color-scheme={downloadMenuPos.scheme}
+              data-qpw-escape-guard=""
               role="menu"
+              aria-label="下载与导出选项"
               style={{ top: `${downloadMenuPos.top}px`, left: `${downloadMenuPos.left}px` }}
+              onKeyDown={(ev) => {
+                if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+                if (ev.key === 'Tab') {
+                  setDownloadMenuOpen(false);
+                  downloadBtnRef.current?.focus();
+                  return;
+                }
+                const items = Array.from(
+                  ev.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+                );
+                if (items.length === 0) return;
+                const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+                if (ev.key === 'ArrowDown') {
+                  ev.preventDefault();
+                  items[(idx + 1 + items.length) % items.length]?.focus();
+                } else if (ev.key === 'ArrowUp') {
+                  ev.preventDefault();
+                  items[idx <= 0 ? items.length - 1 : idx - 1]?.focus();
+                } else if (ev.key === 'Home') {
+                  ev.preventDefault();
+                  items[0]?.focus();
+                } else if (ev.key === 'End') {
+                  ev.preventDefault();
+                  items[items.length - 1]?.focus();
+                }
+              }}
             >
               <button
                 type="button"
@@ -900,6 +1231,7 @@ export function PdfReader({
                 onClick={() => {
                   setDownloadMenuOpen(false);
                   onDownloadOriginal();
+                  downloadBtnRef.current?.focus({ preventScroll: true });
                 }}
               >
                 下载原始 PDF
@@ -909,7 +1241,10 @@ export function PdfReader({
                 role="menuitem"
                 className="qe-pdf-dl-item is-accent"
                 data-pdf-export-annotated=""
-                onClick={() => void handleExportAnnotated()}
+                onClick={() => {
+                  restoreDownloadFocusRef.current = true;
+                  void handleExportAnnotated();
+                }}
               >
                 导出已标注 PDF（{annotations.length} 条）
               </button>
@@ -1019,13 +1354,44 @@ export function PdfReader({
         )}
       </div>
 
+      {exportError && (
+        <div className="qe-pdf-export-error" role="alert">
+          <span>{exportError}</span>
+          <button
+            type="button"
+            className="qe-pdf-export-error-close"
+            aria-label="关闭导出错误提示"
+            onClick={() => {
+              downloadBtnRef.current?.focus({ preventScroll: true });
+              setExportErrorState(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Floating bottom annotation inspector pill (font size / color / bg / delete) */}
       {!readOnly && selectedAnn && (
-        <div className="qe-pdf-ann-bar" data-pdf-ann-bar="" role="toolbar" aria-label="标注样式">
+        <div
+          className="qe-pdf-ann-bar"
+          data-pdf-ann-bar=""
+          role="toolbar"
+          aria-label="标注样式"
+          onBlur={(ev) => {
+            const rel = ev.relatedTarget as HTMLElement | null;
+            if (rel?.closest('.qe-pdf-ann-bar') || rel?.closest('.qe-pdf-sticker-input')) return;
+            if (!selectedAnn.text.trim()) {
+              handleDeleteAnnotation(selectedAnn.id);
+              setSelectedId(null);
+            }
+            setEditingId((cur) => (cur === selectedAnn.id ? null : cur));
+          }}
+        >
           <button
             type="button"
             className="qe-wb-btn"
-            aria-label="减小字号"
+            aria-label="减小字号 (A-)"
             title="减小字号"
             onMouseDown={(ev) => ev.preventDefault()}
             onClick={() => handleUpdateAnnotation(selectedAnn.id, { fontSize: clampFontSize(selectedAnn.fontSize - 3) })}
@@ -1036,7 +1402,7 @@ export function PdfReader({
           <button
             type="button"
             className="qe-wb-btn"
-            aria-label="增大字号"
+            aria-label="增大字号 (A+)"
             title="增大字号"
             onMouseDown={(ev) => ev.preventDefault()}
             onClick={() => handleUpdateAnnotation(selectedAnn.id, { fontSize: clampFontSize(selectedAnn.fontSize + 3) })}
@@ -1049,6 +1415,7 @@ export function PdfReader({
               key={c.hex}
               type="button"
               className={`qe-pdf-swatch${selectedAnn.color === c.hex ? ' is-active' : ''}`}
+              aria-pressed={selectedAnn.color === c.hex}
               aria-label={`标注颜色：${c.label}`}
               title={c.label}
               onMouseDown={(ev) => ev.preventDefault()}
@@ -1063,6 +1430,7 @@ export function PdfReader({
               key={bg}
               type="button"
               className={`qe-pdf-bg-btn${(selectedAnn.bg ?? 'paper') === bg ? ' is-active' : ''}`}
+              aria-pressed={(selectedAnn.bg ?? 'paper') === bg}
               onMouseDown={(ev) => ev.preventDefault()}
               onClick={() => handleUpdateAnnotation(selectedAnn.id, { bg })}
             >

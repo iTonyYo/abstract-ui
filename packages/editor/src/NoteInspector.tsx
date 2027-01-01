@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { splitMarkdownBlocks } from '@qipao/markdown';
+import { useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { splitMarkdownBlocks, stripMarkdownLinksAndImages } from '@qipao/markdown';
 
 export type NoteInspectorTab = 'stats' | 'outline' | 'backlinks';
 
@@ -39,18 +39,91 @@ export interface NoteInspectorProps {
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 const LATIN_WORD_RE = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
 
+function stripHtmlCommentsLinear(input: string): string {
+  if (!input.includes('<!--')) return input;
+  let out = '';
+  let emitted = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    const s = input.indexOf('<!--', pos);
+    if (s < 0) break;
+    let eEnd = -1;
+    if (input.startsWith('<!-->', s)) eEnd = s + 5;
+    else if (input.startsWith('<!--->', s)) eEnd = s + 6;
+    else {
+      const e = input.indexOf('-->', s + 4);
+      if (e >= 0) eEnd = e + 3;
+    }
+    if (eEnd < 0) break;
+    out += input.slice(emitted, s);
+    emitted = eEnd;
+    pos = emitted;
+  }
+  return emitted === 0 ? input : out + input.slice(emitted);
+}
+
+function stripDelimitedLinear(input: string, open: string, close: string): string {
+  if (!input.includes(open)) return input;
+  let out = '';
+  let emitted = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    const s = input.indexOf(open, pos);
+    if (s < 0) break;
+    const e = input.indexOf(close, s + open.length);
+    if (e < 0) break;
+    out += input.slice(emitted, s);
+    emitted = e + close.length;
+    pos = emitted;
+  }
+  return emitted === 0 ? input : out + input.slice(emitted);
+}
+
+function unwrapWikiLinksLinear(input: string): string {
+  if (!input.includes('[[')) return input;
+  let out = '';
+  let emitted = 0;
+  let pos = 0;
+  let cachedClose = -1;
+  while (pos < input.length) {
+    const s = input.indexOf('[[', pos);
+    if (s < 0) break;
+    if (cachedClose < s + 2) {
+      cachedClose = input.indexOf(']]', s + 2);
+      if (cachedClose < 0) break;
+    }
+    const e = cachedClose;
+    const nextOpen = input.indexOf('[[', s + 2);
+    if (nextOpen >= 0 && nextOpen < e) {
+      pos = nextOpen;
+      continue;
+    }
+    let inner = input.slice(s + 2, e);
+    if (inner.startsWith('id:')) {
+      const idPipe = inner.indexOf('|');
+      if (idPipe >= 0) inner = inner.slice(idPipe + 1);
+    }
+    const labelPipe = inner.indexOf('|');
+    const display = labelPipe >= 0 ? inner.slice(labelPipe + 1) : inner;
+    out += input.slice(emitted, s) + display;
+    emitted = e + 2;
+    pos = emitted;
+  }
+  return emitted === 0 ? input : out + input.slice(emitted);
+}
+
 /** Compute Bear-style accurate word, character, paragraph, and reading-time statistics. */
 export function computeNoteStats(markdown: string): NoteInspectorStats {
-  const cleaned = markdown
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/```whiteboard[\s\S]*?```/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\[\[(?:id:[^|\]]+\|)?([^|\]]+?)(?:\|([^\]]+))?\]\]/g, (_, a: string, b?: string) => b || a);
+  const cleaned = unwrapWikiLinksLinear(
+    stripMarkdownLinksAndImages(
+      stripDelimitedLinear(stripHtmlCommentsLinear(markdown), '```whiteboard', '```'),
+      { formatImage: () => '' },
+    ),
+  );
 
   const withoutSyntax = cleaned
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*(?:[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)]|>)\s*/gm, '')
+    .replace(/^#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*(?:[-*+][ \t]+\[[ xX]\]|[-*+]|\d+[.)]|>)[ \t]*/gm, '')
     .replace(/(\*\*|__|~~|==|`|\*|~)/g, '');
 
   const cjkMatches = withoutSyntax.match(CJK_CHAR_RE);
@@ -85,8 +158,7 @@ export function extractNoteOutline(markdown: string): NoteOutlineHeading[] {
     if (b.type !== 'heading') continue;
     const m = /^(#{1,6})\s+([\s\S]*)$/.exec(b.raw);
     if (!m) continue;
-    const text = m[2]!
-      .replace(/<!--[\s\S]*?-->/g, '')
+    const text = stripHtmlCommentsLinear(m[2]!)
       .replace(/(\*\*|__|~~|==|`|\*|~)/g, '')
       .trim();
     if (!text) continue;
@@ -132,7 +204,32 @@ export function NoteInspector({
   const stats = useMemo(() => computeNoteStats(markdown), [markdown]);
   const outline = useMemo(() => extractNoteOutline(markdown), [markdown]);
 
+  const baseId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tabOrder: ReadonlyArray<NoteInspectorTab> = ['stats', 'outline', 'backlinks'];
   const activeIndex = tab === 'stats' ? 0 : tab === 'outline' ? 1 : 2;
+
+  const handleTabListKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+    const isRtl =
+      typeof window !== 'undefined' &&
+      window.getComputedStyle(ev.currentTarget).direction === 'rtl';
+    let nextIdx = -1;
+    if (ev.key === 'ArrowRight') {
+      nextIdx = (activeIndex + (isRtl ? -1 : 1) + tabOrder.length) % tabOrder.length;
+    } else if (ev.key === 'ArrowLeft') {
+      nextIdx = (activeIndex + (isRtl ? 1 : -1) + tabOrder.length) % tabOrder.length;
+    } else if (ev.key === 'Home') {
+      nextIdx = 0;
+    } else if (ev.key === 'End') {
+      nextIdx = tabOrder.length - 1;
+    }
+    if (nextIdx >= 0) {
+      ev.preventDefault();
+      setTab(tabOrder[nextIdx]!);
+      tabRefs.current[nextIdx]?.focus({ preventScroll: true });
+    }
+  };
 
   return (
     <div className="qe-inspector" data-qe-inspector="">
@@ -141,16 +238,23 @@ export function NoteInspector({
         role="tablist"
         aria-label="笔记信息视图"
         data-active-index={activeIndex}
+        onKeyDown={handleTabListKeyDown}
       >
         <span
           className="qe-inspector-tab-thumb"
-          style={{ transform: `translateX(${activeIndex * 100}%)` }}
+          style={{ '--qe-tab-idx': activeIndex } as CSSProperties}
           aria-hidden="true"
         />
         <button
+          ref={(el) => {
+            tabRefs.current[0] = el;
+          }}
+          id={`${baseId}-tab-stats`}
           type="button"
           role="tab"
+          tabIndex={tab === 'stats' ? 0 : -1}
           aria-selected={tab === 'stats'}
+          aria-controls={`${baseId}-panel-stats`}
           aria-label="统计"
           title="统计"
           className={`qe-inspector-tab${tab === 'stats' ? ' is-active' : ''}`}
@@ -161,9 +265,15 @@ export function NoteInspector({
           </svg>
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current[1] = el;
+          }}
+          id={`${baseId}-tab-outline`}
           type="button"
           role="tab"
+          tabIndex={tab === 'outline' ? 0 : -1}
           aria-selected={tab === 'outline'}
+          aria-controls={`${baseId}-panel-outline`}
           aria-label="大纲"
           title="大纲"
           className={`qe-inspector-tab${tab === 'outline' ? ' is-active' : ''}`}
@@ -177,9 +287,15 @@ export function NoteInspector({
           </svg>
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current[2] = el;
+          }}
+          id={`${baseId}-tab-backlinks`}
           type="button"
           role="tab"
+          tabIndex={tab === 'backlinks' ? 0 : -1}
           aria-selected={tab === 'backlinks'}
+          aria-controls={`${baseId}-panel-backlinks`}
           aria-label="反向链接"
           title={`反向链接（${backlinks.length}）`}
           className={`qe-inspector-tab${tab === 'backlinks' ? ' is-active' : ''}`}
@@ -193,7 +309,12 @@ export function NoteInspector({
       </div>
 
       {tab === 'stats' && (
-        <div className="qe-inspector-panel" role="tabpanel">
+        <div
+          id={`${baseId}-panel-stats`}
+          className="qe-inspector-panel"
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-stats`}
+        >
           <div className="qe-inspector-grid">
             <div className="qe-inspector-card">
               <div className="qe-inspector-card-top">
@@ -263,7 +384,12 @@ export function NoteInspector({
       )}
 
       {tab === 'outline' && (
-        <div className="qe-inspector-panel" role="tabpanel">
+        <div
+          id={`${baseId}-panel-outline`}
+          className="qe-inspector-panel"
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-outline`}
+        >
           {outline.length === 0 ? (
             <div className="qe-inspector-empty">暂无标题大纲</div>
           ) : (
@@ -287,7 +413,12 @@ export function NoteInspector({
       )}
 
       {tab === 'backlinks' && (
-        <div className="qe-inspector-panel" role="tabpanel">
+        <div
+          id={`${baseId}-panel-backlinks`}
+          className="qe-inspector-panel"
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-backlinks`}
+        >
           {backlinks.length === 0 ? (
             <div className="qe-inspector-empty">暂无反向链接</div>
           ) : (

@@ -183,7 +183,9 @@ export function txGapSplitBlock(
 
   if (virtualJoin === '\n') {
     if (insertAt < doc.blocks.length) {
-      const curBefore = doc.blocks[insertAt]!.before;
+      const targetBlock = doc.blocks[insertAt];
+      if (!targetBlock) return { handled: false };
+      const curBefore = targetBlock.before;
       const curExtras = curBefore.length >= 2 ? countExtraBlankLines(curBefore) : 0;
       const nextBlocks = doc.blocks.map((b, i) => (i === insertAt ? { ...b, before: `\n\n${'\n'.repeat(curExtras + 2)}` } : b));
       return {
@@ -244,7 +246,7 @@ export function txGapMergeWithPrev(doc: ParsedDoc, cursor: EditorCursorMode, ins
   };
 
   if (insertAt === 0 && doc.blocks.length > 0) {
-    const nextBefore = doc.blocks[0]!.before.slice(0, -1);
+    const nextBefore = doc.blocks[0]!.before.replace(/\r?\n$/, '');
     const nextBlocks = doc.blocks.map((b, i) => (i === 0 ? { ...b, before: nextBefore } : b));
     const nextValue = serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail });
     if (virtualSlot === 0 || countLeadingBlankLines(nextBefore) === 0) {
@@ -267,7 +269,7 @@ export function txGapMergeWithPrev(doc: ParsedDoc, cursor: EditorCursorMode, ins
     };
   }
   if (insertAt === doc.blocks.length && countExtraBlankLines(doc.tail) > 0) {
-    const nextTail = doc.tail.slice(0, -1);
+    const nextTail = doc.tail.replace(/\r?\n$/, '');
     const nextValue = serializeMarkdownDocument({ blocks: doc.blocks, tail: nextTail });
     if (virtualSlot === 0) return focusPrev(nextValue);
     const extraAfter = countExtraBlankLines(nextTail);
@@ -281,7 +283,7 @@ export function txGapMergeWithPrev(doc: ParsedDoc, cursor: EditorCursorMode, ins
     };
   }
   if (insertAt < doc.blocks.length && countExtraBlankLines(doc.blocks[insertAt]!.before) > 0) {
-    const nextBefore = doc.blocks[insertAt]!.before.slice(0, -1);
+    const nextBefore = doc.blocks[insertAt]!.before.replace(/\r?\n$/, '');
     const nextBlocks = doc.blocks.map((b, i) => (i === insertAt ? { ...b, before: nextBefore } : b));
     const nextValue = serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail });
     if (virtualSlot === 0) return focusPrev(nextValue);
@@ -319,7 +321,7 @@ export function txGapDeleteAtEnd(
   const isTail = insertAt >= doc.blocks.length;
   if (isTail) {
     if (countExtraBlankLines(doc.tail) <= 0) return { handled: false };
-    const nextTail = doc.tail.slice(0, -1);
+    const nextTail = doc.tail.replace(/\r?\n$/, '');
     const extraAfter = countExtraBlankLines(nextTail);
     return {
       handled: true,
@@ -331,9 +333,11 @@ export function txGapDeleteAtEnd(
       beforeCursor,
     };
   }
-  const curBefore = doc.blocks[insertAt]!.before;
+  const targetBlock = doc.blocks[insertAt];
+  if (!targetBlock) return { handled: false };
+  const curBefore = targetBlock.before;
   if (countBlankLinesFor(curBefore, insertAt) <= 0) return { handled: false };
-  const nextBefore = curBefore.slice(0, -1);
+  const nextBefore = curBefore.replace(/\r?\n$/, '');
   const extraAfter = countBlankLinesFor(nextBefore, insertAt);
   const nextBlocks = doc.blocks.map((b, i) => (i === insertAt ? { ...b, before: nextBefore } : b));
   const nextValue = serializeMarkdownDocument({ blocks: nextBlocks, tail: doc.tail });

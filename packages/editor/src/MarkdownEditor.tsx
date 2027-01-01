@@ -123,14 +123,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   }, [measureWidth]);
 
   useLayoutEffect(() => {
-    if (imageDims) seedImageMetaCache(imageDims);
-  }, [imageDims]);
+    if (imageDims && !elementHost?.isProtected) seedImageMetaCache(imageDims);
+  }, [imageDims, elementHost?.isProtected]);
 
   const session = useEditorSession({ value, onChange, mode, readOnly });
   const { doc, stableBlockIds, blockOffsets, cursor, activeIndex } = session;
   const [foldedHeadings, setFoldedHeadings] = useState<Set<number>>(() => new Set());
   const [headingMenu, setHeadingMenu] = useState<{ index: number; anchor: HTMLButtonElement } | null>(null);
-  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
+  const [wikiQueryState, setWikiQueryState] = useState<{ targetKey: string; query: string } | null>(null);
 
   const { isPointerDraggingRef } = usePointerSelectionEngine({ editorRef, session, revealHighlightSyntax });
   const dnd = useEditorDragAndDrop({
@@ -187,6 +187,22 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     () => (imageDims ? Object.entries(imageDims).map(([k, v]) => `${k}:${Array.isArray(v) ? `${v[0]}x${v[1]}` : `${(v as { w: number; h: number }).w}x${(v as { w: number; h: number }).h}`}`).join('|') : ''),
     [imageDims],
   );
+  const activeWikiTargetKey =
+    cursor.kind === 'gap'
+      ? `g:${cursor.insertAt}:${cursor.slot ?? 'end'}`
+      : activeIndex !== null
+        ? `b:${activeIndex}`
+        : null;
+  const wikiQuery =
+    wikiQueryState && activeWikiTargetKey && wikiQueryState.targetKey === activeWikiTargetKey
+      ? wikiQueryState.query
+      : null;
+  const updateWikiQueryFor = useCallback((targetKey: string, q: string | null) => {
+    setWikiQueryState((prev) => {
+      if (q === null) return prev && prev.targetKey === targetKey ? null : prev;
+      return { targetKey, query: q };
+    });
+  }, []);
   const filteredWiki = useMemo(() => {
     if (wikiQuery === null || wikiSuggestions.length === 0) return [];
     const q = wikiQuery.trim().toLowerCase();
@@ -327,7 +343,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const activeSlot = virtualIdx === insertAt && !readOnly && extraCount > 0 && virtualSlot !== null ? Math.min(virtualSlot, extraCount - 1) : null;
     const out: React.ReactNode[] = Array.from({ length: extraCount }, (_, slotIndex) =>
       activeSlot === slotIndex ? (
-        <GapEmptyRow key={`b-${insertAt}-${slotIndex}`} insertAt={insertAt} slotIndex={slotIndex} session={session} revealHighlightSyntax={revealHighlightSyntax} labels={labels} isWidgetAt={commands.isWidgetAt} onNavigateCrossBlock={focus.navigateCrossBlock} onWikiQuery={setWikiQuery} />
+        <GapEmptyRow key={`b-${insertAt}-${slotIndex}`} insertAt={insertAt} slotIndex={slotIndex} session={session} revealHighlightSyntax={revealHighlightSyntax} labels={labels} isWidgetAt={commands.isWidgetAt} onNavigateCrossBlock={focus.navigateCrossBlock} onWikiQuery={(q) => updateWikiQueryFor(`g:${insertAt}:${slotIndex}`, q)} />
       ) : (
         <div key={`${keyPrefix}-${slotIndex}`} className="qe-block-row qe-blank-line" data-md-blank-line="" data-blank-insert-at={insertAt} data-blank-slot={slotIndex} onClick={() => !readOnly && !hasActiveTextSelection() && session.focusMode(gapCursor(insertAt, slotIndex, '\n\n', false), { start: 0, end: 0 }, { bumpSyncRev: true })}>
           <span className="qe-blank-line-marker" data-md-blank-marker="1" aria-hidden="true">{'\u00A0'}</span>
@@ -335,7 +351,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       ),
     );
     if (virtualIdx === insertAt && !readOnly && activeSlot === null) {
-      out.push(<GapEmptyRow key={`b-${insertAt}-end`} insertAt={insertAt} session={session} revealHighlightSyntax={revealHighlightSyntax} labels={labels} isWidgetAt={commands.isWidgetAt} onNavigateCrossBlock={focus.navigateCrossBlock} onWikiQuery={setWikiQuery} />);
+      out.push(<GapEmptyRow key={`b-${insertAt}-end`} insertAt={insertAt} session={session} revealHighlightSyntax={revealHighlightSyntax} labels={labels} isWidgetAt={commands.isWidgetAt} onNavigateCrossBlock={focus.navigateCrossBlock} onWikiQuery={(q) => updateWikiQueryFor(`g:${insertAt}:end`, q)} />);
     }
     return out;
   };
@@ -379,7 +395,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           }
         }}
       >
-        <EditorDropOverlays dropTarget={dnd.dropTarget} textDropHint={dnd.textDropHint} uploadingCount={dnd.uploadingCount} />
+        <EditorDropOverlays dropTarget={dnd.dropTarget} textDropHint={dnd.textDropHint} uploadingCount={dnd.uploadingCount} colorScheme={colorScheme} />
         {doc.blocks.length === 0 && (
           <EmptyDocumentRow session={session} readOnly={readOnly} revealHighlightSyntax={revealHighlightSyntax} labels={labels} placeholder={placeholder ?? labels.placeholder} />
         )}
@@ -399,14 +415,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               labels={labels} headingLv={headingLv} filteredWiki={filteredWiki} isWidgetAt={commands.isWidgetAt}
               headingGutter={<HeadingGutter headingLv={headingLv} readOnly={readOnly} canFold={canFold} isFolded={isFolded} menuOpen={headingMenu?.index === index} labels={labels} onToggleFold={() => toggleFold(index)} onToggleMenu={(anchor) => setHeadingMenu((cur) => (cur?.index === index ? null : { index, anchor }))} />}
               onOpenLineAbove={focus.openLineAboveBlock} onOpenLineBelow={focus.openLineBelowBlock} onNavigateCrossBlock={focus.navigateCrossBlock}
-              onWikiQuery={setWikiQuery} onUploadImage={onUploadImage} onInsertImageFiles={dnd.handleInsertImageFiles}
+              onWikiQuery={(q) => updateWikiQueryFor(`b:${index}`, q)} onUploadImage={onUploadImage} onInsertImageFiles={dnd.handleInsertImageFiles}
             />
           ) : undefined;
           return [...blanks, <EditorBlockRow key={meta.renderKey} block={block} index={index} readOnly={readOnly} revealHighlightSyntax={revealHighlightSyntax} colorScheme={colorScheme} themePalette={themePalette} editorStyle={editorStyle} hasLivePeers={hasLivePeers} renderFloatingPanel={renderFloatingPanel} isSoftNext={cursor.kind === 'gap' && cursor.join === '\n' && cursor.insertAt === index + 1 && block.kind === 'paragraph'} canFold={canFold} isFolded={isFolded} isFlash={flashBlockIndices.has(index)} headingMenuOpen={headingMenu?.index === index} wbKey={meta.wbKey} whiteboardViewMode={meta.wbKey ? whiteboardModeMap?.[meta.wbKey] : undefined} smartLazyImages={smartLazyImages} imageDims={imageDims} imageDimsSig={imageDimsSig} allImageWidths={allImageWidths} allImageWidthsKey={allImageWidthsKey} exportMetaDefaults={exportMetaDefaults} annotationSig={meta.annotationSig} standaloneImageMeta={meta.standaloneImageMeta} imageRowMetas={meta.imageRowMetas} hasWikiLinkClick={Boolean(onWikiLinkClick)} isWikiLinkResolved={isWikiLinkResolved} hasOpenGallery={Boolean(onOpenGallery)} hasRequestTag={Boolean(onRequestTagSelection)} hasAnnotationClick={Boolean(onAnnotationClick)} hasUploadImage={Boolean(onUploadImage)} isActive={isRowActive} activeContent={activeContent} labels={labels} callbacks={rowCallbacks} />];
         })}
         {doc.blocks.length > 0 && renderBlankSlots(doc.blocks.length, countExtraBlankLines(doc.tail), 'tail-sp')}
         {!readOnly && <div className="qe-bottom-hit-zone" data-md-bottom-hit-zone="" aria-hidden="true" onClick={focus.focusBottomCanvas} />}
-        <SelectionFloatingToolbar enabled={selectionToolbarEnabled} editorRef={editorRef} session={session} isPointerDraggingRef={isPointerDraggingRef} dismissRef={dismissSelectionToolbarRef} onApplyInlineFormat={commands.applyInlineFormatToSelection} onRequestTagSelection={onRequestTagSelection} annotations={annotations} onAnnotationClick={onAnnotationClick} />
+        <SelectionFloatingToolbar enabled={selectionToolbarEnabled} editorRef={editorRef} session={session} isPointerDraggingRef={isPointerDraggingRef} dismissRef={dismissSelectionToolbarRef} onApplyInlineFormat={commands.applyInlineFormatToSelection} onRequestTagSelection={onRequestTagSelection} annotations={annotations} onAnnotationClick={onAnnotationClick} colorScheme={colorScheme} />
         <MarkHoverPalette editorRef={editorRef} session={session} colorScheme={colorScheme} />
         {!readOnly && headingMenu && doc.blocks[headingMenu.index] && (
           <HeadingLevelMenu
@@ -417,7 +433,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               commitBlock(headingMenu.index, next.value);
               setHeadingMenu(null);
             }}
-            onDismiss={() => setHeadingMenu(null)}
+            onDismiss={(restoreFocus) => {
+              const anchor = headingMenu.anchor;
+              setHeadingMenu(null);
+              if (restoreFocus) anchor?.focus({ preventScroll: true });
+            }}
           />
         )}
       </div>

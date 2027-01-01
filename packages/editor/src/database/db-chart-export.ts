@@ -90,66 +90,72 @@ async function composeChartCardCanvas(input: ChartCardExportInput): Promise<{
   const logicalH = padTop + headerH + chartH + legendH + padBottom;
 
   const out = document.createElement('canvas');
-  out.width = Math.round(logicalW * scale);
-  out.height = Math.round(logicalH * scale);
-  const ctx = out.getContext('2d');
-  if (!ctx) throw new Error('无法创建离屏画布');
-  ctx.scale(scale, scale);
+  try {
+    out.width = Math.round(logicalW * scale);
+    out.height = Math.round(logicalH * scale);
+    const ctx = out.getContext('2d');
+    if (!ctx) throw new Error('无法创建离屏画布');
+    ctx.scale(scale, scale);
 
-  if (bgFill) {
-    ctx.fillStyle = bgFill;
-    ctx.beginPath();
-    ctx.roundRect(0, 0, logicalW, logicalH, 14);
-    ctx.fill();
-    ctx.strokeStyle = cardBorder;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-
-  let cursorY = padTop;
-  if (title) {
-    ctx.fillStyle = fgInk;
-    ctx.font = `650 18px ${palette.fontFamily}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(title, padX, cursorY);
-    cursorY += 26;
-  }
-  if (subtitle) {
-    ctx.fillStyle = fgMuted;
-    ctx.font = `400 13px ${palette.fontFamily}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(subtitle, padX, cursorY);
-    cursorY += 20;
-  }
-  if (title || subtitle) cursorY += 10;
-
-  if (sourceDrawable) {
-    ctx.drawImage(sourceDrawable, padX, cursorY, chartW, chartH);
-  }
-  cursorY += chartH;
-
-  if (legend.length > 0) {
-    cursorY += 12;
-    let lx = padX;
-    ctx.font = `500 12px ${palette.fontFamily}`;
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    for (const item of legend) {
-      const tw = ctx.measureText(item.label).width;
-      if (lx + tw + 26 > logicalW - padX) break;
-      ctx.fillStyle = item.color;
+    if (bgFill) {
+      ctx.fillStyle = bgFill;
       ctx.beginPath();
-      ctx.roundRect(lx, cursorY + 2, 10, 10, 3);
+      ctx.roundRect(0, 0, logicalW, logicalH, 14);
       ctx.fill();
-      ctx.fillStyle = fgMuted;
-      ctx.fillText(item.label, lx + 15, cursorY + 7);
-      lx += tw + 30;
+      ctx.strokeStyle = cardBorder;
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
-  }
 
-  return { canvas: out, logicalW, logicalH };
+    let cursorY = padTop;
+    if (title) {
+      ctx.fillStyle = fgInk;
+      ctx.font = `650 18px ${palette.fontFamily}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(title, padX, cursorY);
+      cursorY += 26;
+    }
+    if (subtitle) {
+      ctx.fillStyle = fgMuted;
+      ctx.font = `400 13px ${palette.fontFamily}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(subtitle, padX, cursorY);
+      cursorY += 20;
+    }
+    if (title || subtitle) cursorY += 10;
+
+    if (sourceDrawable) {
+      ctx.drawImage(sourceDrawable, padX, cursorY, chartW, chartH);
+    }
+    cursorY += chartH;
+
+    if (legend.length > 0) {
+      cursorY += 12;
+      let lx = padX;
+      ctx.font = `500 12px ${palette.fontFamily}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      for (const item of legend) {
+        const tw = ctx.measureText(item.label).width;
+        if (lx + tw + 26 > logicalW - padX) break;
+        ctx.fillStyle = item.color;
+        ctx.beginPath();
+        ctx.roundRect(lx, cursorY + 2, 10, 10, 3);
+        ctx.fill();
+        ctx.fillStyle = fgMuted;
+        ctx.fillText(item.label, lx + 15, cursorY + 7);
+        lx += tw + 30;
+      }
+    }
+
+    return { canvas: out, logicalW, logicalH };
+  } catch (err) {
+    out.width = 0;
+    out.height = 0;
+    throw err;
+  }
 }
 
 export async function exportChartCardImage(input: ChartCardExportInput): Promise<void> {
@@ -159,12 +165,23 @@ export async function exportChartCardImage(input: ChartCardExportInput): Promise
     title: input.meta?.title || input.title || '数据图表',
     filenamePrefix: input.meta?.filenamePrefix || input.title || 'qipao-chart',
   };
-  const { canvas, logicalW, logicalH } = await composeChartCardCanvas({
+  const { canvas } = await composeChartCardCanvas({
     ...input,
     meta: mergedMeta,
   });
-  const result = await finalizeWhiteboardExportBlob(canvas, format, mergedMeta, logicalW, logicalH);
-  triggerBlobDownload(result.blob, result.filename);
+  try {
+    const result = await finalizeWhiteboardExportBlob(
+      canvas,
+      format,
+      mergedMeta,
+      canvas.width,
+      canvas.height,
+    );
+    triggerBlobDownload(result.blob, result.filename);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function copyChartCardPngToClipboard(input: ChartCardExportInput): Promise<boolean> {
@@ -173,10 +190,15 @@ export async function copyChartCardPngToClipboard(input: ChartCardExportInput): 
     ...input,
     meta: { ...input.meta, format: 'png' },
   });
-  const blob = await new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((b) => resolve(b), 'image/png');
-  });
-  if (!blob) return false;
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-  return true;
+  try {
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), 'image/png');
+    });
+    if (!blob) return false;
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }

@@ -41,6 +41,8 @@ export interface ActiveSelection {
 export interface FenceDraftState {
   index: number;
   raw: string;
+  /** Original underlying block raw text when drafting started, used to align across CRDT shifts. */
+  baseRaw?: string;
   isVirtual: boolean;
 }
 
@@ -109,6 +111,22 @@ export function alignActiveBlockIndex(
   return Math.min(cursor.index, blocks.length - 1);
 }
 
+export function alignFenceDraft(
+  blocks: ReadonlyArray<DocBlock>,
+  draft: FenceDraftState | null,
+): FenceDraftState | null {
+  if (!draft || draft.isVirtual) return draft;
+  const key = draft.baseRaw ?? draft.raw;
+  if (blocks[draft.index]?.raw === key) return draft;
+  for (let delta = 1; delta < blocks.length; delta += 1) {
+    const back = draft.index - delta;
+    if (back >= 0 && blocks[back]?.raw === key) return { ...draft, index: back };
+    const fwd = draft.index + delta;
+    if (fwd < blocks.length && blocks[fwd]?.raw === key) return { ...draft, index: fwd };
+  }
+  return null;
+}
+
 /** Pure transition to seal an unclosed single-line fence opener draft on exit/blur. */
 export function txSealFenceDraft(
   fullMarkdown: string,
@@ -136,8 +154,9 @@ export function txSealFenceDraft(
       afterCursor: { activeIndex: null, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
     };
   }
-  if (curDoc.blocks[draft.index]) {
-    const nextDoc = replaceBlockRaw(curDoc, draft.index, sealed);
+  const aligned = alignFenceDraft(curDoc.blocks, draft);
+  if (aligned && curDoc.blocks[aligned.index]) {
+    const nextDoc = replaceBlockRaw(curDoc, aligned.index, sealed);
     return {
       nextFenceDraft: null,
       nextValue: serializeMarkdownDocument(nextDoc),
@@ -152,13 +171,17 @@ export function txSealFenceDraft(
 export function txClearPendingSoftNl(
   fullMarkdown: string,
   pendingSoftNlIndex: number | null,
+  pendingSoftNlRaw?: string | null,
 ): EditorTxResult | null {
   if (pendingSoftNlIndex === null) return null;
   const curDoc = parseMarkdownDocument(fullMarkdown);
   if (
     curDoc.blocks.length > 0 &&
     pendingSoftNlIndex === curDoc.blocks.length - 1 &&
-    curDoc.tail === '\n'
+    curDoc.tail === '\n' &&
+    (pendingSoftNlRaw === undefined ||
+      pendingSoftNlRaw === null ||
+      curDoc.blocks[pendingSoftNlIndex]!.raw === pendingSoftNlRaw)
   ) {
     const end = curDoc.blocks[pendingSoftNlIndex]!.raw.length;
     return {

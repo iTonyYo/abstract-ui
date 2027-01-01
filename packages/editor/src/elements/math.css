@@ -81,3 +81,22 @@
 .qe-math-block:focus-within .qe-math-actions {
   opacity: 1;
 }
+
+@media (hover: none) and (pointer: coarse) {
+  .qe-math-actions {
+    opacity: 0.92;
+  }
+  .qe-math-actions button {
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qe-math-block,
+  .qe-math-block *,
+  .qe-math-actions {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -4,7 +4,7 @@
  * inline `DbTableGrid` — zero duplicate spreadsheet drawer.
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   buildDefaultViewForType,
   DB_VIEW_LABELS,
@@ -38,6 +38,7 @@ export interface DbDataFieldEditorProps {
   palette: DbResolvedPalette;
   anchor: HTMLElement | null;
   blockKeyPrefix: string;
+  isFullscreen?: boolean;
   renderFloatingPanel?: (params: DbFloatingPanelParams) => React.ReactNode;
   onUpdateView: (
     nextView: DbTableViewConfig,
@@ -54,6 +55,7 @@ export function DbDataFieldEditor({
   palette,
   anchor,
   blockKeyPrefix,
+  isFullscreen,
   renderFloatingPanel,
   onUpdateView,
   onPreviewHeight,
@@ -63,6 +65,14 @@ export function DbDataFieldEditor({
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const seriesListRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   const orientation = view.orientation ?? 'columns';
   const effectiveSeries = resolveEffectiveSeriesConfigs(table, view);
@@ -117,17 +127,20 @@ export function DbDataFieldEditor({
 
   const startSeriesReorderDrag = (fromPos: number, ev: React.PointerEvent<HTMLButtonElement>) => {
     if (effectiveSeries.length <= 1 || ev.button !== 0) return;
+    dragCleanupRef.current?.();
     ev.preventDefault();
     ev.stopPropagation();
     const el = ev.currentTarget;
+    const pointerId = ev.pointerId;
     let targetPos = fromPos;
     setDragIdx(fromPos);
     try {
-      el.setPointerCapture(ev.pointerId);
+      el.setPointerCapture(pointerId);
     } catch {
       // ignore
     }
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       const list = seriesListRef.current;
       if (!list) return;
       const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-series-pos]'));
@@ -139,16 +152,25 @@ export function DbDataFieldEditor({
         }
       }
     };
-    const onEnd = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('pointercancel', onCancel);
       try {
-        if (el.hasPointerCapture?.(ev.pointerId)) el.releasePointerCapture(ev.pointerId);
+        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId);
       } catch {
         // ignore
       }
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
       setDragIdx(null);
+    };
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      cleanup();
+    };
+    const onEnd = (endEv: PointerEvent) => {
+      if (endEv.pointerId !== pointerId) return;
+      cleanup();
       if (targetPos !== fromPos) {
         const copy = [...effectiveSeries];
         const [picked] = copy.splice(fromPos, 1);
@@ -156,9 +178,10 @@ export function DbDataFieldEditor({
         patchView({ series: copy });
       }
     };
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const toggleOrientation = () => {
@@ -830,6 +853,7 @@ export function DbDataFieldEditor({
           title: '字段与样式',
           anchor,
           width: 360,
+          isFullscreen,
           onClose,
           children: panelBody,
         })}

@@ -3,6 +3,7 @@
  * Returns a single direct `.qe-block-row` DOM element to preserve `.qe-editor` direct-child CSS contracts.
  */
 
+import { useId, useState } from 'react';
 import {
   inspectActiveCodeFenceBounds,
   parseMathBlockContent,
@@ -11,7 +12,7 @@ import {
   type HeadingLevel,
 } from '@qipao/markdown';
 import { ActiveLiveBlock } from '../../ActiveLiveBlock.tsx';
-import { MathFormula } from '../../MathFormula.tsx';
+import { SafeMathFormula } from '../../elements/tier1-loaders.tsx';
 import type { EditorLabels, WikiLinkSuggestion } from '../../types.ts';
 import { countBlankLinesFor, countExtraBlankLines, sealPrecedingFenceInBlocks } from '../model/doc-blocks.ts';
 import { gapCursor, IDLE_CURSOR } from '../model/cursor-types.ts';
@@ -87,6 +88,40 @@ export function ActiveBlockContainer({
   const isThisFenceDraft = Boolean(fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === index);
   const hasPendingSoftNl = pendingSoftNlIndex === index && block.kind === 'paragraph' && !isThisFenceDraft;
   const activeRaw = isThisFenceDraft ? fenceDraft!.raw : hasPendingSoftNl ? `${block.raw}\n` : block.raw;
+
+  const wikiListId = useId();
+  const wikiCount = filteredWiki.length;
+  const wikiKey = `${filteredWiki[0]?.id ?? ''}:${wikiCount}`;
+  const [wikiSelection, setWikiSelection] = useState<{ key: string; idx: number }>({
+    key: wikiKey,
+    idx: 0,
+  });
+  const activeWikiIdx = wikiSelection.key === wikiKey ? wikiSelection.idx : 0;
+  const safeWikiIdx = wikiCount > 0 ? Math.min(activeWikiIdx, wikiCount - 1) : 0;
+  const setActiveWikiIdx = (updater: number | ((prev: number) => number)) => {
+    setWikiSelection((prev) => {
+      const base = prev.key === wikiKey ? prev.idx : 0;
+      const next = typeof updater === 'function' ? updater(base) : updater;
+      return { key: wikiKey, idx: next };
+    });
+  };
+
+  const commitWikiSuggestion = (item: WikiLinkSuggestion) => {
+    const rt = getSnapshot();
+    const open = block.raw.lastIndexOf('[[', rt.activeSel.end);
+    if (open >= 0) {
+      const replaced =
+        block.raw.slice(0, open) + `[[${item.title}]]` + block.raw.slice(rt.activeSel.end);
+      const pos = open + item.title.length + 4;
+      applyTransaction({
+        ...txCommitBlock(doc, index, replaced, rt.activeSel, 'boundary', { start: pos, end: pos }, rt.activeSel),
+        nextCursor: { kind: 'block', index, raw: replaced },
+        nextSel: { start: pos, end: pos },
+        bumpSyncRev: true,
+      });
+    }
+    onWikiQuery(null);
+  };
 
   const activeEl = (
     <ActiveLiveBlock
@@ -176,6 +211,42 @@ export function ActiveBlockContainer({
         focusMode(IDLE_CURSOR);
       }}
       onWikiQuery={onWikiQuery}
+      onSelectionSync={(s, e) => session.setSelection({ start: s, end: e })}
+      ariaControls={wikiCount > 0 ? wikiListId : undefined}
+      ariaActiveDescendant={wikiCount > 0 ? `${wikiListId}-opt-${safeWikiIdx}` : undefined}
+      onPreKeyDown={(ev) => {
+        if (wikiCount === 0) return false;
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          setActiveWikiIdx((prev) => (prev + 1) % wikiCount);
+          return true;
+        }
+        if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          setActiveWikiIdx((prev) => (prev - 1 + wikiCount) % wikiCount);
+          return true;
+        }
+        if (
+          ev.key === 'Enter' &&
+          !ev.shiftKey &&
+          !ev.metaKey &&
+          !ev.ctrlKey &&
+          !ev.altKey
+        ) {
+          const picked = filteredWiki[safeWikiIdx];
+          if (!picked) return false;
+          ev.preventDefault();
+          commitWikiSuggestion(picked);
+          return true;
+        }
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onWikiQuery(null);
+          return true;
+        }
+        return false;
+      }}
       onPasteImages={
         onUploadImage
           ? (files, split) => {
@@ -261,7 +332,7 @@ export function ActiveBlockContainer({
           )}
           {activeEl}
           <div className="qe-math-block-preview" aria-live="polite">
-            <MathFormula tex={parseMathBlockContent(block.raw)} displayMode />
+            <SafeMathFormula tex={parseMathBlockContent(block.raw)} displayMode />
           </div>
         </div>
       ) : block.kind === 'code' && !revealHighlightSyntax ? (
@@ -339,29 +410,20 @@ export function ActiveBlockContainer({
         activeEl
       )}
       {filteredWiki.length > 0 && (
-        <div className="qe-wiki-suggest" role="listbox" aria-label="笔记链接建议">
-          {filteredWiki.map((item) => (
+        <div id={wikiListId} className="qe-wiki-suggest" role="listbox" aria-label="笔记链接建议">
+          {filteredWiki.map((item, idx) => (
             <button
               key={item.id}
+              id={`${wikiListId}-opt-${idx}`}
               type="button"
+              role="option"
+              aria-selected={idx === safeWikiIdx}
               className="qe-wiki-suggest-item"
+              onMouseEnter={() => setActiveWikiIdx(idx)}
               onMouseDown={(ev) => {
                 ev.preventDefault();
-                const rt = getSnapshot();
-                const open = block.raw.lastIndexOf('[[', rt.activeSel.end);
-                if (open >= 0) {
-                  const replaced =
-                    block.raw.slice(0, open) + `[[${item.title}]]` + block.raw.slice(rt.activeSel.end);
-                  const pos = open + item.title.length + 4;
-                  applyTransaction({
-                    ...txCommitBlock(doc, index, replaced, rt.activeSel, 'boundary', { start: pos, end: pos }, rt.activeSel),
-                    nextCursor: { kind: 'block', index, raw: replaced },
-                    nextSel: { start: pos, end: pos },
-                    bumpSyncRev: true,
-                  });
-                }
-                onWikiQuery(null);
               }}
+              onClick={() => commitWikiSuggestion(item)}
             >
               <span>{item.title}</span>
               {item.subtitle && <span className="qe-wiki-suggest-sub">{item.subtitle}</span>}

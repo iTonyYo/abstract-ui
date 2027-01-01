@@ -6,6 +6,7 @@
  */
 
 import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { isSafeLiveUrl } from '@qipao/markdown';
 import {
   OFFICIAL_ELEMENT_MANIFESTS,
   type ElementGuestPolicy,
@@ -15,7 +16,7 @@ import { isElementEnabledInHost, useElementHost } from './element-host-context.t
 
 const MANIFEST_BY_ID = new Map(OFFICIAL_ELEMENT_MANIFESTS.map((m) => [m.id, m]));
 
-class ElementErrorBoundary extends Component<
+export class ElementErrorBoundary extends Component<
   { fallbackTitle: string; onRetry?: () => void; children: ReactNode },
   { hasError: boolean; message: string }
 > {
@@ -60,7 +61,7 @@ export interface ElementBlockSlotProps {
   readOnly?: boolean;
   onDownload?: () => void;
   onDelete?: () => void;
-  children: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }
 
 export function ElementBlockSlot({
@@ -90,11 +91,42 @@ export function ElementBlockSlot({
 
   const [tempPreview, setTempPreview] = useState(false);
   const [clickedLoad, setClickedLoad] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [inView, setInView] = useState(
     () => !deferViewport || typeof IntersectionObserver === 'undefined',
   );
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const resolvedPoster = useResolvedAssetUrl(posterUrl ?? null);
+  const safePosterUrl =
+    posterUrl && isSafeLiveUrl(posterUrl) ? posterUrl : null;
+  const posterGuard = host?.isAssetRefAllowed;
+  const [posterCheck, setPosterCheck] = useState<{
+    url: string;
+    guard: typeof posterGuard;
+    allowed: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!safePosterUrl || !posterGuard) return;
+    let alive = true;
+    void Promise.resolve(posterGuard(safePosterUrl))
+      .then((ok) => {
+        if (alive) setPosterCheck({ url: safePosterUrl, guard: posterGuard, allowed: Boolean(ok) });
+      })
+      .catch(() => {
+        if (alive) setPosterCheck({ url: safePosterUrl, guard: posterGuard, allowed: false });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [posterGuard, safePosterUrl]);
+  const allowedPosterUrl =
+    safePosterUrl &&
+    (!posterGuard ||
+      (posterCheck?.url === safePosterUrl &&
+        posterCheck.guard === posterGuard &&
+        posterCheck.allowed))
+      ? safePosterUrl
+      : null;
+  const resolvedPoster = useResolvedAssetUrl(allowedPosterUrl);
 
   useEffect(() => {
     if (inView || !deferViewport) return;
@@ -117,12 +149,14 @@ export function ElementBlockSlot({
     <img className="qe-el-slot-poster" src={resolvedPoster.url} alt={`${displayName} 预览`} />
   ) : null;
 
+  const safeDownloadHref =
+    downloadHref && isSafeLiveUrl(downloadHref) && !posterGuard ? downloadHref : undefined;
   const downloadBtn = onDownload ? (
     <button type="button" className="qe-el-slot-btn" onClick={onDownload}>
       下载原文件
     </button>
-  ) : downloadHref ? (
-    <a className="qe-el-slot-btn" href={downloadHref} download={downloadName}>
+  ) : safeDownloadHref ? (
+    <a className="qe-el-slot-btn" href={safeDownloadHref} download={downloadName}>
       下载原文件
     </a>
   ) : null;
@@ -152,13 +186,15 @@ export function ElementBlockSlot({
                 启用元件
               </button>
             )}
-            <button
-              type="button"
-              className="qe-el-slot-btn"
-              onClick={() => setTempPreview(true)}
-            >
-              临时只读预览
-            </button>
+            {(!isGuest || guestPolicy !== 'poster-only') && (
+              <button
+                type="button"
+                className="qe-el-slot-btn"
+                onClick={() => setTempPreview(true)}
+              >
+                临时只读预览
+              </button>
+            )}
             {downloadBtn}
             {!readOnly && onDelete && (
               <button type="button" className="qe-el-slot-btn" onClick={onDelete}>
@@ -222,15 +258,19 @@ export function ElementBlockSlot({
 
   return (
     <div ref={hostRef} data-element-id={elementId}>
-      <ElementErrorBoundary fallbackTitle={displayName}>
+      <ElementErrorBoundary
+        fallbackTitle={displayName}
+        onRetry={() => setRetryNonce((n) => n + 1)}
+      >
         <Suspense
+          key={retryNonce}
           fallback={
             <div className="qe-el-slot-skeleton" style={{ minHeight: `${minHeight}px` }}>
               正在加载 {displayName}…
             </div>
           }
         >
-          {children}
+          {typeof children === 'function' ? children() : children}
         </Suspense>
       </ElementErrorBoundary>
     </div>

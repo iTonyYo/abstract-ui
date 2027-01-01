@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { isWhiteboardCodeBlock } from '../../WhiteboardBlock.tsx';
+import { isFencedElementCodeBlock } from '../../elements/element-media-utils.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { IDLE_CURSOR } from '../model/cursor-types.ts';
 import type { SelectionEndpoint } from '../model/inline-ast-commands.ts';
@@ -89,7 +89,7 @@ export function usePointerSelectionEngine({
       if (block.kind === 'table' || block.kind === 'image' || block.kind === 'hr' || block.kind === 'comment') {
         return false;
       }
-      if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) return false;
+      if (block.kind === 'code' && isFencedElementCodeBlock(block.raw)) return false;
       return true;
     };
     const isBlankMarginTarget = (
@@ -176,6 +176,8 @@ export function usePointerSelectionEngine({
       }
       ev.preventDefault();
     };
+    let activePointerId: number | null = null;
+    let pendingRafId: number | null = null;
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
       if (target?.closest('[data-md-selection-toolbar], [data-qe-format-bar], [data-md-mark-palette]')) return;
@@ -186,18 +188,26 @@ export function usePointerSelectionEngine({
       ) {
         activeDragRef.current = null;
         marginDragRef.current = null;
+        activePointerId = null;
         return;
       }
+      if (ev.button !== 0 || ev.shiftKey) return;
+      if (activePointerId !== null) return;
+      activePointerId = ev.pointerId;
       isPointerDraggingRef.current = true;
       activeDragRef.current = null;
       marginDragRef.current = null;
-      if (ev.button !== 0 || ev.shiftKey) return;
       if (isPointInsideDomSelection(ev.clientX, ev.clientY)) {
         isPointerDraggingRef.current = false;
+        activePointerId = null;
         return;
       }
       const root = editorRef.current;
-      if (!root) return;
+      if (!root) {
+        isPointerDraggingRef.current = false;
+        activePointerId = null;
+        return;
+      }
       if (isBlankMarginTarget(root, target, ev.clientX)) {
         const blankRow = target?.closest<HTMLElement>('[data-md-blank-line]');
         if (blankRow && root.contains(blankRow)) {
@@ -226,7 +236,11 @@ export function usePointerSelectionEngine({
         if (hit?.kind === 'block') {
           const cur = latestRef.current;
           const block = cur.blocks[hit.index];
-          if (!block) return;
+          if (!block) {
+            isPointerDraggingRef.current = false;
+            activePointerId = null;
+            return;
+          }
           const rr = hit.row.getBoundingClientRect();
           const isOutsideCanvas =
             target === root ||
@@ -237,6 +251,8 @@ export function usePointerSelectionEngine({
             (ev.clientY > rr.bottom + 2 ||
               ((block.kind === 'code' || block.kind === 'math') && ev.clientX > rr.right + 4))
           ) {
+            isPointerDraggingRef.current = false;
+            activePointerId = null;
             return;
           }
           const { offset } = resolveBlockOffsetAtClientPoint(
@@ -255,7 +271,10 @@ export function usePointerSelectionEngine({
             startY: ev.clientY,
             started: false,
           };
+          return;
         }
+        isPointerDraggingRef.current = false;
+        activePointerId = null;
         return;
       }
       if (!latestRef.current.readOnly) {
@@ -281,15 +300,23 @@ export function usePointerSelectionEngine({
       }
     };
     const onPointerMove = (ev: PointerEvent) => {
+      if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+      if (activePointerId !== null && (ev.buttons & 1) === 0) {
+        if (pendingRafId !== null) {
+          cancelAnimationFrame(pendingRafId);
+          pendingRafId = null;
+        }
+        marginDragRef.current = null;
+        activeDragRef.current = null;
+        isPointerDraggingRef.current = false;
+        activePointerId = null;
+        return;
+      }
       const root = editorRef.current;
       if (!root) return;
       const cur = latestRef.current;
       const mDrag = marginDragRef.current;
       if (mDrag) {
-        if ((ev.buttons & 1) === 0) {
-          marginDragRef.current = null;
-          return;
-        }
         if (!mDrag.started && Math.hypot(ev.clientX - mDrag.startX, ev.clientY - mDrag.startY) < 4) {
           return;
         }
@@ -338,7 +365,9 @@ export function usePointerSelectionEngine({
                 cur.focusMode(IDLE_CURSOR);
               } else {
                 cur.focusMode(IDLE_CURSOR);
-                window.requestAnimationFrame(() => {
+                if (pendingRafId !== null) window.cancelAnimationFrame(pendingRafId);
+                pendingRafId = window.requestAnimationFrame(() => {
+                  pendingRafId = null;
                   const curRoot = editorRef.current;
                   if (curRoot) applyDomEndpoints(curRoot, anchorEp, focusEp);
                 });
@@ -352,10 +381,6 @@ export function usePointerSelectionEngine({
       }
       const drag = activeDragRef.current;
       if (!drag) return;
-      if ((ev.buttons & 1) === 0) {
-        activeDragRef.current = null;
-        return;
-      }
       const hit = findDragHitAtY(root, ev.clientY, false, false);
       if (!hit || hit.kind !== 'block') return;
       const hitBlock = cur.blocks[hit.index];
@@ -403,22 +428,46 @@ export function usePointerSelectionEngine({
         { kind: 'block', index: hit.index, offset: focusOff },
       );
     };
-    const onPointerUp = () => {
+    const onPointerUp = (ev: PointerEvent) => {
+      if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+      activePointerId = null;
       activeDragRef.current = null;
       marginDragRef.current = null;
       isPointerDraggingRef.current = false;
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
+    };
+    const onWindowBlur = () => {
+      activePointerId = null;
+      activeDragRef.current = null;
+      marginDragRef.current = null;
+      isPointerDraggingRef.current = false;
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
     };
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('pointercancel', onPointerUp, true);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
+      activePointerId = null;
+      isPointerDraggingRef.current = false;
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
       window.removeEventListener('pointercancel', onPointerUp, true);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [editorRef, mode]);
 

@@ -5,8 +5,13 @@
  * split-table preview, wide/fullscreen mode, Keynote dual-tab inspector, and @2x PNG/CSV export.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import './elements/table.css';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from './elements/useElementSurfacePortal.ts';
 import {
   addTableColumn,
   addTableRow,
@@ -73,6 +78,82 @@ export interface TableBlockEditorProps {
   ) => void;
 }
 
+function syncFullscreenPortalHost(params: {
+  slot: HTMLDivElement | null;
+  rootEl: HTMLDivElement | null;
+  portalEl: HTMLDivElement | null;
+  outerScrollerRef: React.MutableRefObject<{ el: HTMLElement; scrollTop: number } | null>;
+  isFullscreen: boolean;
+  effectiveScheme: 'dark' | 'light';
+  themePalette?: string;
+  editorStyle?: 'default' | 'sketch';
+}): void {
+  const {
+    slot,
+    rootEl,
+    portalEl,
+    outerScrollerRef,
+    isFullscreen,
+    effectiveScheme,
+    themePalette,
+    editorStyle,
+  } = params;
+  const hostEl = rootEl?.parentElement;
+  if (!portalEl || !slot || !hostEl || hostEl !== portalEl) return;
+  const activeEl =
+    document.activeElement instanceof HTMLElement && hostEl.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+  const scrollSnapshots = Array.from(
+    hostEl.querySelectorAll<HTMLElement>('.qe-table-scroll, .qe-db-kanban-board'),
+  ).map((el) => ({ el, left: el.scrollLeft, top: el.scrollTop }));
+
+  if (isFullscreen) {
+    if (hostEl.parentNode !== document.body) {
+      const h = rootEl?.getBoundingClientRect().height ?? 0;
+      if (h > 0) slot.style.height = `${Math.round(h)}px`;
+      let sc: HTMLElement | null = slot.parentElement;
+      while (sc) {
+        const ov = getComputedStyle(sc).overflowY;
+        if ((ov === 'auto' || ov === 'scroll') && sc.scrollHeight > sc.clientHeight) {
+          outerScrollerRef.current = { el: sc, scrollTop: sc.scrollTop };
+          break;
+        }
+        sc = sc.parentElement;
+      }
+      hostEl.className = 'qe-root qe-db-fullscreen-portal';
+      document.body.appendChild(hostEl);
+    }
+    hostEl.dataset.colorScheme = effectiveScheme;
+    if (themePalette) hostEl.dataset.themePalette = themePalette;
+    else delete hostEl.dataset.themePalette;
+    if (editorStyle) hostEl.dataset.editorStyle = editorStyle;
+    else delete hostEl.dataset.editorStyle;
+  } else if (hostEl.parentNode !== slot) {
+    slot.style.height = '';
+    hostEl.className = '';
+    delete hostEl.dataset.colorScheme;
+    delete hostEl.dataset.themePalette;
+    delete hostEl.dataset.editorStyle;
+    slot.appendChild(hostEl);
+    const savedOuter = outerScrollerRef.current;
+    outerScrollerRef.current = null;
+    if (savedOuter && savedOuter.el.isConnected) {
+      savedOuter.el.scrollTop = savedOuter.scrollTop;
+    }
+  }
+
+  for (const s of scrollSnapshots) {
+    if (s.el.isConnected) {
+      s.el.scrollLeft = s.left;
+      s.el.scrollTop = s.top;
+    }
+  }
+  if (activeEl && activeEl.isConnected) {
+    activeEl.focus({ preventScroll: true });
+  }
+}
+
 export function TableBlockEditor({
   raw,
   blockIndex = 0,
@@ -93,6 +174,11 @@ export function TableBlockEditor({
 }: TableBlockEditorProps) {
   const table = useMemo(() => parsePipeTable(raw), [raw]);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const inlineHostRef = useRef<HTMLDivElement | null>(null);
+  const outerScrollerRef = useRef<{ el: HTMLElement; scrollTop: number } | null>(null);
+  const [portalEl] = useState<HTMLDivElement | null>(() =>
+    typeof document !== 'undefined' ? document.createElement('div') : null,
+  );
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pieSvgRef = useRef<SVGSVGElement | null>(null);
 
@@ -105,17 +191,44 @@ export function TableBlockEditor({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string>('');
+  const flashTimerRef = useRef<number | null>(null);
   const blockKeyPrefix = `db:${blockIndex}`;
 
   const flash = useCallback((msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? '' : cur)), 2000);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setToastMsg((cur) => (cur === msg ? '' : cur));
+    }, 2000);
   }, []);
+
+  useEffect(
+    () => () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!isFullscreen) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape' && !inspectorOpen) {
+        if (
+          rootRef.current &&
+          isSurfaceOverlayOccluded(
+            rootRef.current,
+            getOverlayNodeTopStackZ(rootRef.current) || 10010,
+          )
+        ) {
+          return;
+        }
         setIsFullscreen(false);
       }
     };
@@ -157,6 +270,34 @@ export function TableBlockEditor({
     if (compiled) return compiled.filteredRowIndices;
     return applyFiltersAndSort(table, activeView).rowIndices;
   }, [activeView, compiled, table]);
+
+  const effectiveScheme: 'dark' | 'light' =
+    colorScheme ??
+    (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light'
+      ? 'light'
+      : 'dark');
+
+  // Zero-unmount DOM reparenting: moving the portal host between inline slot and `document.body`
+  // preserves the exact React Fiber subtree (uPlot instance, scrollLeft, focus, inspector anchor).
+  useLayoutEffect(() => {
+    syncFullscreenPortalHost({
+      slot: inlineHostRef.current,
+      rootEl: rootRef.current,
+      portalEl,
+      outerScrollerRef,
+      isFullscreen,
+      effectiveScheme,
+      themePalette,
+      editorStyle,
+    });
+  }, [editorStyle, effectiveScheme, isFullscreen, portalEl, themePalette]);
+
+  useEffect(() => {
+    if (!portalEl) return;
+    return () => {
+      portalEl.remove();
+    };
+  }, [portalEl]);
 
   if (!table) {
     return <pre className="qe-code-pre">{raw}</pre>;
@@ -495,7 +636,7 @@ export function TableBlockEditor({
   );
   const activeFilterCount = activeView.filters?.length ?? 0;
 
-  return (
+  const blockNode = (
     <div ref={rootRef} className={containerCls} data-db-block="" data-db-view={activeView.type}>
       <DbViewBar
         views={persistedViews}
@@ -605,6 +746,7 @@ export function TableBlockEditor({
           palette={palette}
           anchor={inspectorAnchor}
           blockKeyPrefix={blockKeyPrefix}
+          isFullscreen={isFullscreen}
           renderFloatingPanel={renderFloatingPanel}
           onUpdateView={handleUpdateView}
           onPreviewHeight={setPreviewHeight}
@@ -614,6 +756,12 @@ export function TableBlockEditor({
           }}
         />
       )}
+    </div>
+  );
+
+  return (
+    <div ref={inlineHostRef} className="qe-db-host-slot">
+      {portalEl ? createPortal(blockNode, portalEl) : blockNode}
     </div>
   );
 }

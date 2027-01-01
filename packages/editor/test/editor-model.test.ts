@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { parseMarkdownDocument } from '@qipao/markdown';
 import {
   alignActiveBlockIndex,
+  alignFenceDraft,
   blockCursor,
   gapCursor,
   IDLE_CURSOR,
@@ -45,7 +46,7 @@ import {
 } from '../src/editor/model/format-commands.ts';
 import { balanceInlineMarkdownSlice, extractBlockCutSlice } from '../src/editor/model/clipboard-markdown.ts';
 import { computeHostFormatTransaction } from '../src/editor/model/host-format-transaction.ts';
-import { computeBlockOffsets, computeUtf16Splice } from '../src/editor/model/doc-blocks.ts';
+import { computeBlockOffsets, computeUtf16Splice, mergeThreeWayText } from '../src/editor/model/doc-blocks.ts';
 
 describe('@qipao/editor pure model layer unit tests', () => {
   test('EditorCursorMode discriminated union aligns across remote insertions and maps undo cursors cleanly', () => {
@@ -511,5 +512,142 @@ describe('@qipao/editor pure model layer unit tests', () => {
     const toggleBg = computeHostFormatTransaction('=={orange}hello==', { start: { index: 0, offset: 12 }, end: { index: 0, offset: 12 } }, 0, { start: 12, end: 12 }, 'highlight');
     expect(toggleBg?.kind === 'apply' && toggleBg.nextValue).toBe('hello');
     expect(computeHostFormatTransaction('hello', { start: { index: 0, offset: 2 }, end: { index: 0, offset: 2 } }, 0, { start: 2, end: 2 }, 'highlight', null)).toBeNull();
+  });
+
+  test('Round 15: deleting block-to-blank preserves trailing extra blanks and CRLF blank trim leaves no stray CR', () => {
+    const d1 = parseMarkdownDocument('Hello\n\n\n\nWorld');
+    const del1 = computeDeleteSelectionTransaction(
+      d1,
+      { kind: 'block', index: 0, offset: 2 },
+      { kind: 'blank', insertAt: 1, slot: 0 },
+    );
+    expect(del1?.nextValue).toBe('He\n\n\nWorld');
+
+    const d2 = parseMarkdownDocument('Hello\n\n\n\n');
+    const del2 = computeDeleteSelectionTransaction(
+      d2,
+      { kind: 'block', index: 0, offset: 2 },
+      { kind: 'blank', insertAt: 1, slot: 0 },
+    );
+    expect(del2?.nextValue).toBe('He\n\n\n');
+  });
+
+  test('R27: mergeThreeWayText, alignFenceDraft across remote insert, self-drop no-op, and undo/redo preserving remote CRDT edits', () => {
+    expect(mergeThreeWayText('a b c', 'X a b c', 'a b c Y')).toBe('X a b c Y');
+
+    const docWithInsert = parseMarkdownDocument('远程前置段落\n\n```mermaid\nA-->B');
+    const aligned = alignFenceDraft(docWithInsert.blocks, {
+      index: 0,
+      raw: '```mermaid\nA-->B',
+      baseRaw: '```mermaid\nA-->B',
+      isVirtual: false,
+    });
+    expect(aligned?.index).toBe(1);
+
+    const selfDrop = computeTextDragTransaction(
+      '第一段\n\n第二段',
+      {
+        startBlock: 0,
+        endBlock: 0,
+        startOffset: 0,
+        endOffset: 3,
+        globalStart: 0,
+        globalEnd: 3,
+        rawMarkdown: '第一段',
+        plainText: '第一段',
+        isFullBlocks: true,
+      },
+      { kind: 'block', insertAt: 0 },
+      [0, 5],
+      false,
+    );
+    expect(selfDrop).toBeNull();
+
+    // Undo/redo skips/rebases over remote CRDT edits (remoteAnchor)
+    try {
+      const emitted: string[] = [];
+      const { result, rerender } = renderHook(
+        (p: { value: string }) =>
+          useEditorSession({
+            value: p.value,
+            mode: 'live',
+            readOnly: false,
+            onChange: (next) => {
+              emitted.push(next);
+            },
+          }),
+        { initialProps: { value: 'Alpha\n\nBeta' } },
+      );
+
+      act(() => {
+        result.current.emitLocalChange('Alpha local\n\nBeta', 'typing', {
+          activeIndex: 0,
+          selStart: 11,
+          selEnd: 11,
+          virtualEmptyIndex: null,
+        });
+      });
+      // Remote peer inserts a prefix block
+      rerender({ value: 'RemoteTop\n\nAlpha local\n\nBeta' });
+      act(() => {
+        expect(result.current.undo()).toBe(true);
+      });
+      // Undoing local edit must preserve the remote prefix block
+      expect(emitted.at(-1) ?? '').toContain('RemoteTop');
+      expect(emitted.at(-1) ?? '').toContain('Alpha');
+      expect(emitted.at(-1) ?? '').not.toContain('Alpha local');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('R28: undo at remoteAnchor index 1 returns false without reverting remote edit, and redo skips remoteAnchor', () => {
+    try {
+      const emitted: string[] = [];
+      const { result, rerender } = renderHook(
+        (p: { value: string }) =>
+          useEditorSession({
+            value: p.value,
+            mode: 'live',
+            readOnly: false,
+            onChange: (next) => {
+              emitted.push(next);
+            },
+          }),
+        { initialProps: { value: 'Base' } },
+      );
+
+      // Remote update before local edit inserts remoteAnchor at stack index 1
+      rerender({ value: 'Base Remote' });
+      act(() => {
+        result.current.emitLocalChange('Base Remote Local', 'typing', {
+          activeIndex: 0,
+          selStart: 17,
+          selEnd: 17,
+          virtualEmptyIndex: null,
+        });
+      });
+
+      // First undo returns to Base Remote (index 1)
+      act(() => {
+        expect(result.current.undo()).toBe(true);
+      });
+      expect(emitted.at(-1)).toBe('Base Remote');
+
+      // Second undo at stack index 1 (remoteAnchor) MUST return false and NOT revert to Base
+      const lenBefore = emitted.length;
+      act(() => {
+        expect(result.current.undo()).toBe(false);
+      });
+      expect(emitted.length).toBe(lenBefore);
+
+      // Redo returns to Base Remote Local
+      act(() => {
+        expect(result.current.redo()).toBe(true);
+      });
+      expect(emitted.at(-1)).toBe('Base Remote Local');
+    } finally {
+      cleanup();
+    }
   });
 });

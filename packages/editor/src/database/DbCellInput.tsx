@@ -91,6 +91,7 @@ export function DbCellInput({
         cols={1}
         className="qe-table-input qe-table-textarea"
         data-db-local-input={localDraft ? '' : undefined}
+        data-qpw-inline-edit="true"
         value={editValue}
         readOnly={readOnly}
         aria-label={ariaLabel}
@@ -111,7 +112,7 @@ export function DbCellInput({
           exitingViaNavRef.current = false;
         }}
         onKeyDown={(ev) => {
-          if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+          if (ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
           const primaryMod = ev.metaKey || ev.ctrlKey;
           if (ev.key === 'Enter' && primaryMod && !ev.altKey) {
             ev.preventDefault();
@@ -151,6 +152,7 @@ export function DbCellInput({
           }
           if (ev.key === 'Escape') {
             ev.preventDefault();
+            ev.stopPropagation();
             exitingViaNavRef.current = true;
             onExit();
           }

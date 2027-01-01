@@ -347,6 +347,9 @@ export const ScrollRail = memo(function ScrollRail({
   };
 
   const onKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) {
+      return;
+    }
     const el = scrollContainerRef.current;
     if (!el) return;
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);

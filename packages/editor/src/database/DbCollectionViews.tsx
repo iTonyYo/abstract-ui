@@ -3,7 +3,7 @@
  * drag-and-drop, zero HTML5 `draggable`), and Bear-style compact `list`.
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   insertTableRowAt,
   moveTableRow,
@@ -51,6 +51,9 @@ function InlineFieldValue({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const startValueRef = useRef(value);
+  const cancelledRef = useRef(false);
 
   if (colType === 'checkbox') {
     const checked = normalizeCheckboxCell(value) === true;
@@ -76,25 +79,33 @@ function InlineFieldValue({
         type="text"
         className="qe-db-inline-input"
         data-db-local-input=""
+        data-qpw-inline-edit="true"
         aria-label={ariaLabel}
         value={draft}
         autoFocus
         onClick={(ev) => ev.stopPropagation()}
         onChange={(ev) => setDraft(ev.currentTarget.value)}
         onBlur={() => {
+          const cancelled = cancelledRef.current;
+          cancelledRef.current = false;
           setEditing(false);
-          if (draft !== value) onSave(draft);
+          if (!cancelled && draft !== startValueRef.current) onSave(draft);
         }}
         onKeyDown={(ev) => {
-          if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+          if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
           if (ev.key === 'Enter') {
             ev.preventDefault();
+            cancelledRef.current = false;
             setEditing(false);
-            if (draft !== value) onSave(draft);
+            if (draft !== startValueRef.current) onSave(draft);
+            requestAnimationFrame(() => triggerRef.current?.focus());
           } else if (ev.key === 'Escape') {
             ev.preventDefault();
-            setDraft(value);
+            ev.stopPropagation();
+            cancelledRef.current = true;
+            setDraft(startValueRef.current);
             setEditing(false);
+            requestAnimationFrame(() => triggerRef.current?.focus());
           }
         }}
       />
@@ -103,19 +114,24 @@ function InlineFieldValue({
 
   return (
     <span
+      ref={triggerRef}
       className={`qe-db-inline-val${!value.trim() ? ' is-empty' : ''}`}
       role={readOnly ? undefined : 'button'}
       tabIndex={readOnly ? undefined : 0}
+      aria-label={readOnly ? undefined : ariaLabel}
       onClick={(ev) => {
         if (readOnly) return;
         ev.stopPropagation();
+        startValueRef.current = value;
         setDraft(value);
         setEditing(true);
       }}
       onKeyDown={(ev) => {
         if (readOnly) return;
+        if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
+          startValueRef.current = value;
           setDraft(value);
           setEditing(true);
         }
@@ -204,7 +220,7 @@ export function DbKanbanView({
   onCommitTable,
   blockKeyPrefix,
 }: DbCollectionViewProps) {
-  const colTypes = resolveColumnTypes(table);
+  const colTypes = useMemo(() => resolveColumnTypes(table), [table]);
   const groupCol =
     view.groupByCol !== undefined && view.groupByCol < table.headers.length
       ? view.groupByCol
@@ -220,39 +236,66 @@ export function DbKanbanView({
     fromGroup: string;
     overGroup: string;
     overRowIndex: number | null;
-    ghostX: number;
-    ghostY: number;
   } | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
   const colRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const movedCardRowRef = useRef<number | null>(null);
+  const latestTableRef = useRef(table);
+  useLayoutEffect(() => {
+    latestTableRef.current = table;
+  }, [table]);
 
-  const optionOrder: string[] = isCheckboxGroup
-    ? ['未完成', '已完成']
-    : (groupMeta?.options?.map((o) => o.value) ?? []);
+  useEffect(() => {
+    const movedRi = movedCardRowRef.current;
+    if (movedRi === null) return;
+    movedCardRowRef.current = null;
+    const raf = window.requestAnimationFrame(() => {
+      boardRef.current
+        ?.querySelector<HTMLSelectElement>(`[data-kanban-row="${movedRi}"] select`)
+        ?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [table]);
 
-  const resolveGroupOfRow = (ri: number): string => {
-    const raw = (table.rows[ri]?.[groupCol] ?? '').trim();
-    if (isCheckboxGroup) {
-      return normalizeCheckboxCell(raw) === true ? '已完成' : '未完成';
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const optionOrder = useMemo<string[]>(
+    () =>
+      isCheckboxGroup
+        ? ['未完成', '已完成']
+        : (groupMeta?.options?.map((o) => o.value) ?? []),
+    [groupMeta?.options, isCheckboxGroup],
+  );
+
+  const { buckets, groupNames } = useMemo(() => {
+    const resolveGroup = (ri: number): string => {
+      const raw = (table.rows[ri]?.[groupCol] ?? '').trim();
+      if (isCheckboxGroup) {
+        return normalizeCheckboxCell(raw) === true ? '已完成' : '未完成';
+      }
+      return raw || UNGROUPED_LABEL;
+    };
+    const map = new Map<string, number[]>();
+    for (const opt of optionOrder) {
+      if (!map.has(opt)) map.set(opt, []);
     }
-    return raw || UNGROUPED_LABEL;
-  };
-
-  const buckets = new Map<string, number[]>();
-  for (const opt of optionOrder) {
-    if (!buckets.has(opt)) buckets.set(opt, []);
-  }
-  for (const ri of rowIndices) {
-    const g = resolveGroupOfRow(ri);
-    const list = buckets.get(g);
-    if (list) list.push(ri);
-    else buckets.set(g, [ri]);
-  }
-  if (!isCheckboxGroup && !buckets.has(UNGROUPED_LABEL)) {
-    // Only show ungrouped fallback when rows actually lack group value or no options exist.
-    if (buckets.size === 0) buckets.set(UNGROUPED_LABEL, []);
-  }
-
-  const groupNames = Array.from(buckets.keys());
+    for (const ri of rowIndices) {
+      const g = resolveGroup(ri);
+      const list = map.get(g);
+      if (list) list.push(ri);
+      else map.set(g, [ri]);
+    }
+    if (!isCheckboxGroup && !map.has(UNGROUPED_LABEL) && map.size === 0) {
+      map.set(UNGROUPED_LABEL, []);
+    }
+    return { buckets: map, groupNames: Array.from(map.keys()) };
+  }, [groupCol, isCheckboxGroup, optionOrder, rowIndices, table.rows]);
 
   const colorForGroup = (group: string, idx: number): string => {
     const opt = groupMeta?.options?.find((o) => o.value === group);
@@ -270,30 +313,82 @@ export function DbKanbanView({
     if (readOnly || ev.button !== 0) return;
     const tgt = ev.target as HTMLElement | null;
     if (tgt?.closest('input, textarea, select, button, [role="button"]')) return;
+    if (ev.pointerType === 'touch' && !tgt?.closest('[data-kanban-grip]')) return;
+    dragCleanupRef.current?.();
     ev.stopPropagation();
     const el = ev.currentTarget;
+    const pointerId = ev.pointerId;
     const startX = ev.clientX;
     const startY = ev.clientY;
     let started = false;
     let curOverGroup = fromGroup;
     let curOverRow: number | null = null;
+    let rectsDirty = true;
+    let colRects = new Map<string, DOMRect>();
+    let cardMidsByGroup = new Map<string, Array<{ ri: number; midY: number }>>();
+
+    const refreshRects = () => {
+      colRects = new Map();
+      cardMidsByGroup = new Map();
+      for (const [gName, colEl] of colRefs.current.entries()) {
+        colRects.set(gName, colEl.getBoundingClientRect());
+        const mids: Array<{ ri: number; midY: number }> = [];
+        const cardEls = Array.from(colEl.querySelectorAll<HTMLElement>('[data-kanban-row]'));
+        for (const cardEl of cardEls) {
+          const ri = Number(cardEl.dataset.kanbanRow);
+          if (!Number.isInteger(ri) || ri === rowIndex) continue;
+          const cr = cardEl.getBoundingClientRect();
+          mids.push({ ri, midY: cr.top + cr.height / 2 });
+        }
+        cardMidsByGroup.set(gName, mids);
+      }
+      rectsDirty = false;
+    };
+
+    const markRectsDirty = () => {
+      rectsDirty = true;
+    };
 
     const prevSelect = document.body.style.userSelect;
     try {
-      el.setPointerCapture(ev.pointerId);
+      el.setPointerCapture(pointerId);
     } catch {
       // ignore synthetic events
     }
 
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       if (!started && Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) < 5) return;
       if (!started) {
         started = true;
         document.body.style.userSelect = 'none';
+        rectsDirty = true;
       }
+      const board = boardRef.current;
+      if (board && board.scrollWidth > board.clientWidth + 1) {
+        const br = board.getBoundingClientRect();
+        const edge = 36;
+        const maxScroll = board.scrollWidth - board.clientWidth;
+        const rtl = getComputedStyle(board).direction === 'rtl';
+        const minScroll = rtl ? -maxScroll : 0;
+        const maxScrollBound = rtl ? 0 : maxScroll;
+        if (moveEv.clientX > br.right - edge) {
+          const next = Math.min(maxScrollBound, board.scrollLeft + 14);
+          if (next !== board.scrollLeft) {
+            board.scrollLeft = next;
+            rectsDirty = true;
+          }
+        } else if (moveEv.clientX < br.left + edge) {
+          const next = Math.max(minScroll, board.scrollLeft - 14);
+          if (next !== board.scrollLeft) {
+            board.scrollLeft = next;
+            rectsDirty = true;
+          }
+        }
+      }
+      if (rectsDirty) refreshRects();
       let matchedGroup = fromGroup;
-      for (const [gName, colEl] of colRefs.current.entries()) {
-        const r = colEl.getBoundingClientRect();
+      for (const [gName, r] of colRects.entries()) {
         if (moveEv.clientX >= r.left && moveEv.clientX <= r.right && moveEv.clientY >= r.top && moveEv.clientY <= r.bottom) {
           matchedGroup = gName;
           break;
@@ -301,44 +396,71 @@ export function DbKanbanView({
       }
       curOverGroup = matchedGroup;
       let hitRow: number | null = null;
-      const colEl = colRefs.current.get(matchedGroup);
-      if (colEl) {
-        const cardEls = Array.from(colEl.querySelectorAll<HTMLElement>('[data-kanban-row]'));
-        for (const cardEl of cardEls) {
-          const ri = Number(cardEl.dataset.kanbanRow);
-          if (!Number.isInteger(ri) || ri === rowIndex) continue;
-          const cr = cardEl.getBoundingClientRect();
-          if (moveEv.clientY < cr.top + cr.height / 2) {
-            hitRow = ri;
+      const mids = cardMidsByGroup.get(matchedGroup);
+      if (mids) {
+        for (const m of mids) {
+          if (moveEv.clientY < m.midY) {
+            hitRow = m.ri;
             break;
           }
         }
       }
       curOverRow = hitRow;
-      setDragState({
-        rowIndex,
-        fromGroup,
-        overGroup: matchedGroup,
-        overRowIndex: hitRow,
-        ghostX: moveEv.clientX,
-        ghostY: moveEv.clientY,
-      });
+      setDragState((prev) =>
+        prev &&
+        prev.rowIndex === rowIndex &&
+        prev.fromGroup === fromGroup &&
+        prev.overGroup === matchedGroup &&
+        prev.overRowIndex === hitRow
+          ? prev
+          : {
+              rowIndex,
+              fromGroup,
+              overGroup: matchedGroup,
+              overRowIndex: hitRow,
+            },
+      );
     };
 
-    const finish = () => {
+    const onKeyDown = (keyEv: KeyboardEvent) => {
+      if (keyEv.defaultPrevented || keyEv.isComposing || keyEv.keyCode === 229) return;
+      if (keyEv.key === 'Escape') {
+        keyEv.preventDefault();
+        keyEv.stopPropagation();
+        cleanup();
+      }
+    };
+
+    const cleanup = () => {
       document.body.style.userSelect = prevSelect;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('scroll', markRectsDirty, true);
+      window.removeEventListener('resize', markRectsDirty);
+      window.removeEventListener('keydown', onKeyDown, true);
       try {
-        if (el.hasPointerCapture?.(ev.pointerId)) el.releasePointerCapture(ev.pointerId);
+        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId);
       } catch {
         // ignore
       }
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
       setDragState(null);
+    };
+
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    const finish = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      cleanup();
       if (!started) return;
 
-      let next = table;
+      const curTable = latestTableRef.current;
+      if (rowIndex >= curTable.rows.length || groupCol >= curTable.headers.length) return;
+      let next = curTable;
       if (curOverGroup !== fromGroup) {
         const nextCellVal = isCheckboxGroup
           ? curOverGroup === '已完成'
@@ -349,18 +471,22 @@ export function DbKanbanView({
             : curOverGroup;
         next = updateTableCell(next, rowIndex, groupCol, nextCellVal);
       }
-      if (curOverRow !== null && curOverRow !== rowIndex) {
+      if (!view.sort && curOverRow !== null && curOverRow !== rowIndex && curOverRow < next.rows.length) {
         const targetPos = rowIndex < curOverRow ? Math.max(0, curOverRow - 1) : curOverRow;
         next = moveTableRow(next, rowIndex, targetPos);
       }
-      if (next !== table) {
+      if (next !== curTable) {
         onCommitTable(serializePipeTable(next), { undoKind: 'boundary' });
       }
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('scroll', markRectsDirty, true);
+    window.addEventListener('resize', markRectsDirty);
+    window.addEventListener('keydown', onKeyDown, true);
   };
 
   return (
@@ -371,7 +497,7 @@ export function DbKanbanView({
           {view.subtitle && <div className="qe-db-chart-subtitle">{view.subtitle}</div>}
         </div>
       )}
-      <div className="qe-db-kanban-board">
+      <div ref={boardRef} className="qe-db-kanban-board">
         {groupNames.map((group, gi) => {
           const items = buckets.get(group) ?? [];
           const colColor = colorForGroup(group, gi);
@@ -396,7 +522,9 @@ export function DbKanbanView({
                 <span className="qe-db-kanban-count">{items.length}</span>
               </div>
 
-              <div className="qe-db-kanban-cards">
+              <div
+                className={`qe-db-kanban-cards${isOverCol && dragState?.overRowIndex === null ? ' is-drop-end' : ''}`}
+              >
                 {items.map((ri) => {
                   const row = table.rows[ri]!;
                   const isDragging = dragState?.rowIndex === ri;
@@ -413,7 +541,17 @@ export function DbKanbanView({
                       }
                       onPointerDown={(ev) => beginCardPointerDrag(ri, group, ev)}
                     >
-                      <div className="qe-db-card-title">
+                      <div className="qe-db-card-title qe-db-card-title--with-grip">
+                        {!readOnly && (
+                          <span
+                            className="qe-db-kanban-grip"
+                            data-kanban-grip=""
+                            aria-hidden="true"
+                            title="拖拽移动卡片"
+                          >
+                            ⋮⋮
+                          </span>
+                        )}
                         <InlineFieldValue
                           value={row[titleCol] ?? ''}
                           colType={colTypes[titleCol] ?? 'text'}
@@ -446,6 +584,42 @@ export function DbKanbanView({
                               />
                             </div>
                           ))}
+                        </div>
+                      )}
+                      {!readOnly && groupNames.length > 1 && (
+                        <div
+                          className="qe-db-card-field-row"
+                          onPointerDown={(ev) => ev.stopPropagation()}
+                          onClick={(ev) => ev.stopPropagation()}
+                        >
+                          <select
+                            className="qe-db-mini-type-select"
+                            data-db-local-input=""
+                            aria-label={`移动卡片「${row[titleCol] || `第 ${ri + 1} 行`}」到列`}
+                            value={group}
+                            onChange={(ev) => {
+                              const nextGroup = ev.currentTarget.value;
+                              if (nextGroup === group) return;
+                              const nextCellVal = isCheckboxGroup
+                                ? nextGroup === '已完成'
+                                  ? '[x]'
+                                  : '[ ]'
+                                : nextGroup === UNGROUPED_LABEL
+                                  ? ''
+                                  : nextGroup;
+                              movedCardRowRef.current = ri;
+                              onCommitTable(
+                                serializePipeTable(updateTableCell(table, ri, groupCol, nextCellVal)),
+                                { undoKind: 'boundary' },
+                              );
+                            }}
+                          >
+                            {groupNames.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       )}
                     </div>

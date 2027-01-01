@@ -4,6 +4,7 @@
  */
 
 import { useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { extractClipboardImageFiles } from '../../ActiveLiveBlock.tsx';
 import type { EditorLabels } from '../../types.ts';
 import type { EditorSession } from '../model/session-store.ts';
@@ -58,13 +59,50 @@ export function SourceModeEditor({
   useLayoutEffect(() => {
     const el = sourceTextareaRef.current;
     if (!el) return;
+    if (
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('field-sizing', 'content')
+    ) {
+      el.style.height = '';
+      return;
+    }
+    const findScrollAncestors = (node: HTMLElement | null): HTMLElement[] => {
+      const out: HTMLElement[] = [];
+      let cur = node?.parentElement ?? null;
+      while (cur) {
+        const oy = window.getComputedStyle(cur).overflowY;
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') out.push(cur);
+        cur = cur.parentElement;
+      }
+      return out;
+    };
     const syncHeight = () => {
+      const scrollers = findScrollAncestors(el);
+      const prevTops = scrollers.map((s) => s.scrollTop);
+      const prevWinX = window.scrollX;
+      const prevWinY = window.scrollY;
       el.style.height = 'auto';
       el.style.height = `${Math.max(420, el.scrollHeight)}px`;
+      for (let i = 0; i < scrollers.length; i += 1) {
+        scrollers[i]!.scrollTop = prevTops[i]!;
+      }
+      if (window.scrollX !== prevWinX || window.scrollY !== prevWinY) {
+        window.scrollTo(prevWinX, prevWinY);
+      }
     };
     syncHeight();
     window.addEventListener('resize', syncHeight);
-    return () => window.removeEventListener('resize', syncHeight);
+    const parentEl = el.parentElement;
+    const ro =
+      parentEl && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncHeight())
+        : null;
+    if (ro && parentEl) ro.observe(parentEl);
+    return () => {
+      window.removeEventListener('resize', syncHeight);
+      ro?.disconnect();
+    };
   }, [value, measureWidth, sourceTextareaRef]);
 
   return (
@@ -84,11 +122,15 @@ export function SourceModeEditor({
         }
       }}
     >
-      {uploadingCount > 0 && (
-        <div className="qe-upload-banner" role="status">
-          正在上传媒体…
-        </div>
-      )}
+      {uploadingCount > 0 &&
+        (() => {
+          const banner = (
+            <div className="qe-root qe-upload-banner" data-color-scheme={colorScheme} role="status">
+              <span className="qe-upload-banner-text">正在上传媒体…</span>
+            </div>
+          );
+          return typeof document !== 'undefined' ? createPortal(banner, document.body) : banner;
+        })()}
       <textarea
         ref={sourceTextareaRef}
         className="qe-source-textarea"
@@ -114,7 +156,7 @@ export function SourceModeEditor({
           }
         }}
         onKeyDown={(ev) => {
-          if (readOnly || ev.nativeEvent.isComposing) return;
+          if (readOnly || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
           const cmd = resolveInlineShortcut(ev) ?? resolveBlockFormatShortcut(ev);
           if (!cmd) return;
           ev.preventDefault();

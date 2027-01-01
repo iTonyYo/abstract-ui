@@ -69,12 +69,13 @@ export function useAnnotationHighlights({
   useEffect(() => {
     if (!focusedAnnotation || mode !== 'live') return;
     if (lastFlashNonceRef.current === focusedAnnotation.nonce) return;
-    lastFlashNonceRef.current = focusedAnnotation.nonce;
     focusMode(IDLE_CURSOR);
     let clearTimer: number | null = null;
+    let clearFlashHighlight: (() => void) | null = null;
     const raf = window.requestAnimationFrame(() => {
       const root = editorRef.current;
       if (!root) return;
+      lastFlashNonceRef.current = focusedAnnotation.nonce;
       const { ranges, blockIndices } = locateAnnotationTargets(
         root,
         getLatestValue(),
@@ -90,15 +91,21 @@ export function useAnnotationHighlights({
         }
         setFlashBlockIndices(new Set(blockIndices));
       }
-      const clearFlashHighlight = setCustomHighlightRanges('qe-annotated-flash', ranges);
+      clearFlashHighlight = setCustomHighlightRanges('qe-annotated-flash', ranges);
       clearTimer = window.setTimeout(() => {
         setFlashBlockIndices(new Set());
-        clearFlashHighlight();
+        clearFlashHighlight?.();
+        clearFlashHighlight = null;
       }, 2150);
     });
     return () => {
       window.cancelAnimationFrame(raf);
       if (clearTimer !== null) window.clearTimeout(clearTimer);
+      if (clearFlashHighlight) {
+        clearFlashHighlight();
+        clearFlashHighlight = null;
+      }
+      setFlashBlockIndices((prev) => (prev.size === 0 ? prev : new Set()));
     };
   }, [blockOffsets, doc.blocks, editorRef, focusMode, focusedAnnotation, getLatestValue, mode]);
 

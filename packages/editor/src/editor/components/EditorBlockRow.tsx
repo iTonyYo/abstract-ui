@@ -231,7 +231,8 @@ export const EditorBlockRow = memo(function EditorBlockRow(props: EditorBlockRow
                 width="10"
                 height="10"
                 aria-hidden="true"
-                style={{ display: 'block', transform: isFolded ? 'rotate(-90deg)' : undefined, transition: 'transform 120ms ease' }}
+                data-folded={isFolded ? 'true' : undefined}
+                className="qe-fold-caret"
               >
                 <path d="M2.6 4.2 6 8.1l3.4-3.9Z" fill="currentColor" />
               </svg>

@@ -145,12 +145,6 @@ export function computeDeleteSelectionTransaction(
         nextBlocks[insertAt]!.before = `\n\n${'\n'.repeat(Math.max(0, countExtraBlankLines(nextBlocks[insertAt]!.before) - count))}`;
       }
     };
-    const trimTrailing = (insertAt: number, fromSlot: number) => {
-      if (insertAt === nextBlocks.length) nextTail = `\n\n${'\n'.repeat(Math.max(0, Math.min(countExtraBlankLines(nextTail), fromSlot)))}`;
-      else if (nextBlocks[insertAt]) {
-        nextBlocks[insertAt]!.before = `\n\n${'\n'.repeat(Math.max(0, Math.min(countExtraBlankLines(nextBlocks[insertAt]!.before), fromSlot)))}`;
-      }
-    };
     let finalBlocks = nextBlocks;
     let cursorIdx = 0;
     let cursorOff = 0;
@@ -159,7 +153,8 @@ export function computeDeleteSelectionTransaction(
         trimLeading(startEp.insertAt, endEp.slot - startEp.slot + 1);
         cursorIdx = Math.max(0, Math.min(startEp.insertAt, nextBlocks.length - 1));
       } else {
-        const keepBefore = startEp.insertAt === nextBlocks.length ? nextTail : nextBlocks[startEp.insertAt]!.before;
+        const startBlock = nextBlocks[startEp.insertAt];
+        const keepBefore = startEp.insertAt === nextBlocks.length ? nextTail : startBlock?.before ?? '\n\n';
         const keepExtras = Math.min(countExtraBlankLines(keepBefore), startEp.slot);
         const before = nextBlocks.slice(0, startEp.insertAt);
         const after = nextBlocks.slice(endEp.insertAt).map((b, i) => {
@@ -171,7 +166,8 @@ export function computeDeleteSelectionTransaction(
         cursorIdx = Math.max(0, Math.min(startEp.insertAt, finalBlocks.length - 1));
       }
     } else if (startEp.kind === 'blank' && endEp.kind === 'block') {
-      const right = nextBlocks[endEp.index]!.raw.slice(endEp.offset);
+      const endBlock = nextBlocks[endEp.index];
+      const right = endBlock ? endBlock.raw.slice(endEp.offset) : '';
       const before = nextBlocks.slice(0, startEp.insertAt);
       const keepExtras = startEp.insertAt < nextBlocks.length ? Math.min(countExtraBlankLines(nextBlocks[startEp.insertAt]!.before), startEp.slot) : 0;
       const after = nextBlocks.slice(endEp.index + 1);
@@ -181,15 +177,27 @@ export function computeDeleteSelectionTransaction(
           : [...before, ...after.map((b, i) => (i === 0 && before.length === 0 ? { ...b, before: '' } : b))];
       cursorIdx = Math.max(0, Math.min(before.length, finalBlocks.length - 1));
     } else if (startEp.kind === 'block' && endEp.kind === 'blank') {
-      const left = nextBlocks[startEp.index]!.raw.slice(0, startEp.offset);
+      const left = nextBlocks[startEp.index]?.raw.slice(0, startEp.offset) ?? '';
       const before = nextBlocks.slice(0, startEp.index);
-      trimLeading(endEp.insertAt, endEp.slot + 1);
-      trimTrailing(startEp.index + 1, 0);
-      const after = nextBlocks.slice(endEp.insertAt);
+      const after = nextBlocks.slice(endEp.insertAt).map((b, i) => {
+        if (i !== 0) return b;
+        const afterExtras = Math.max(0, countExtraBlankLines(b.before) - (endEp.slot + 1));
+        return {
+          ...b,
+          before:
+            left.length === 0 && before.length === 0
+              ? ''
+              : `\n\n${'\n'.repeat(afterExtras)}`,
+        };
+      });
+      if (endEp.insertAt === nextBlocks.length) {
+        const afterExtras = Math.max(0, countExtraBlankLines(nextTail) - (endEp.slot + 1));
+        nextTail = `\n\n${'\n'.repeat(afterExtras)}`;
+      }
       finalBlocks =
         left.length > 0
-          ? [...before, { ...classifyBlock(left), raw: left, before: nextBlocks[startEp.index]!.before }, ...after.map((b, i) => (i === 0 ? { ...b, before: '\n\n' } : b))]
-          : [...before, ...after.map((b, i) => (i === 0 && before.length === 0 ? { ...b, before: '' } : b))];
+          ? [...before, { ...classifyBlock(left), raw: left, before: nextBlocks[startEp.index]!.before }, ...after]
+          : [...before, ...after];
       cursorIdx = Math.max(0, Math.min(startEp.index, finalBlocks.length - 1));
       cursorOff = left.length;
     }
@@ -301,6 +309,9 @@ export function computeTextDragTransaction(
   const curDoc = parseMarkdownDocument(fullMd);
   if (hint.kind === 'block') {
     if (payload.isFullBlocks) {
+      if (!isCopy && hint.insertAt >= payload.startBlock && hint.insertAt <= payload.endBlock + 1) {
+        return null;
+      }
       const movingBlocks = curDoc.blocks.slice(payload.startBlock, payload.endBlock + 1);
       if (movingBlocks.length === 0) return null;
       const kept = isCopy

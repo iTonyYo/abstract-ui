@@ -73,6 +73,33 @@ export function VideoBlock({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [errored, setErrored] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [prevEffectiveSrc, setPrevEffectiveSrc] = useState(effectiveSrc);
+  if (effectiveSrc !== prevEffectiveSrc) {
+    setPrevEffectiveSrc(effectiveSrc);
+    setErrored(false);
+    setPlaying(false);
+    setRateIdx(1);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+  }
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      scrubCleanupRef.current?.();
+      scrubCleanupRef.current = null;
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = PLAYBACK_RATES[rateIdx]!;
+    }
+  }, [effectiveSrc, rateIdx]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -151,15 +178,24 @@ export function VideoBlock({
   const rate = PLAYBACK_RATES[rateIdx]!;
 
   const startResize = (ev: React.PointerEvent<HTMLButtonElement>) => {
-    if (readOnly) return;
+    if (readOnly || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    resizeCleanupRef.current?.();
+    const pointerId = ev.pointerId;
+    const handle = ev.currentTarget;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // ignore synthetic events
+    }
     const startX = ev.clientX;
     const initialW = videoRef.current?.getBoundingClientRect().width || parsed.width || 560;
     const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
     let latest = Math.round(initialW);
     setDragWidth(latest);
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       const rawDx = isRtl ? startX - moveEv.clientX : moveEv.clientX - startX;
       const dx = align === 'right' ? -rawDx : align === 'center' ? rawDx * 2 : rawDx;
       let nextW = Math.max(220, Math.min(1200, Math.round(initialW + dx)));
@@ -172,14 +208,32 @@ export function VideoBlock({
       latest = nextW;
       setDragWidth(nextW);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      cleanup();
+      setDragWidth(null);
+    };
+    const onUp = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      cleanup();
       setDragWidth(null);
       onChange(setBearImageWidth(raw, latest));
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   return (
@@ -193,6 +247,16 @@ export function VideoBlock({
       tabIndex={0}
       aria-label={parsed.alt ? `视频：${parsed.alt}` : '内嵌视频'}
       onKeyDown={(ev) => {
+        if (
+          ev.target !== ev.currentTarget &&
+          ev.target instanceof Element &&
+          ev.target.closest('button, [role="slider"], input, select, textarea')
+        ) {
+          return;
+        }
+        if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) {
+          return;
+        }
         if (ev.key === ' ' || ev.key === 'k') {
           ev.preventDefault();
           togglePlay();
@@ -230,6 +294,7 @@ export function VideoBlock({
           onEnded={() => setPlaying(false)}
           onLoadedMetadata={(ev) => {
             const v = ev.currentTarget;
+            v.playbackRate = PLAYBACK_RATES[rateIdx]!;
             if (Number.isFinite(v.duration)) setDuration(v.duration);
           }}
           onTimeUpdate={(ev) => {
@@ -316,6 +381,7 @@ export function VideoBlock({
       {!errored && (
         <div
           className="qe-video-controls"
+          dir="ltr"
           role="toolbar"
           aria-label="视频播放控制"
           data-md-video-controls=""
@@ -352,23 +418,82 @@ export function VideoBlock({
             aria-valuemin={0}
             aria-valuemax={Math.round(duration)}
             aria-valuenow={Math.round(currentTime)}
+            onKeyDown={(ev) => {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) {
+                return;
+              }
+              const v = videoRef.current;
+              const step = ev.shiftKey ? 15 : 5;
+              if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (!v) return;
+                const next = Math.max(0, v.currentTime - step);
+                v.currentTime = next;
+                setCurrentTime(next);
+              } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (!v) return;
+                const maxTime = duration > 0 && Number.isFinite(duration) ? duration : Infinity;
+                const next = Math.min(maxTime, v.currentTime + step);
+                v.currentTime = next;
+                setCurrentTime(next);
+              } else if (ev.key === 'Home') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (!v) return;
+                v.currentTime = 0;
+                setCurrentTime(0);
+              } else if (ev.key === 'End') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (!v || !(duration > 0) || !Number.isFinite(duration)) return;
+                v.currentTime = duration;
+                setCurrentTime(duration);
+              } else if (ev.key === ' ' || ev.key === 'Enter') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                togglePlay();
+              }
+            }}
             onPointerDown={(ev) => {
+              if (ev.button !== 0) return;
               ev.preventDefault();
               ev.stopPropagation();
+              scrubCleanupRef.current?.();
+              const pointerId = ev.pointerId;
+              const targetEl = ev.currentTarget;
               setScrubbing(true);
               try {
-                ev.currentTarget.setPointerCapture(ev.pointerId);
+                targetEl.setPointerCapture(pointerId);
               } catch {
                 // ignore synthetic pointer events
               }
               seekFromClientX(ev.clientX);
-              const onMove = (moveEv: PointerEvent) => seekFromClientX(moveEv.clientX);
-              const onUp = () => {
+              const onMove = (moveEv: PointerEvent) => {
+                if (moveEv.pointerId !== pointerId) return;
+                seekFromClientX(moveEv.clientX);
+              };
+              const onUp = (upEv: PointerEvent) => {
+                if (upEv.pointerId !== pointerId) return;
+                cleanup();
+              };
+              const cleanup = () => {
                 setScrubbing(false);
                 window.removeEventListener('pointermove', onMove);
                 window.removeEventListener('pointerup', onUp);
                 window.removeEventListener('pointercancel', onUp);
+                try {
+                  if (targetEl.hasPointerCapture?.(pointerId)) {
+                    targetEl.releasePointerCapture(pointerId);
+                  }
+                } catch {
+                  // ignore synthetic events
+                }
+                if (scrubCleanupRef.current === cleanup) scrubCleanupRef.current = null;
               };
+              scrubCleanupRef.current = cleanup;
               window.addEventListener('pointermove', onMove);
               window.addEventListener('pointerup', onUp);
               window.addEventListener('pointercancel', onUp);

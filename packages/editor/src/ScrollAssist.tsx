@@ -13,6 +13,10 @@ import {
 } from 'react';
 import { extractNoteOutline } from './NoteInspector.tsx';
 import { observeScrollContainerGeometry } from './ScrollRail.tsx';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from './elements/useElementSurfacePortal.ts';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -209,10 +213,12 @@ function ScrollMetricHeaderAndPresets({
                 pattern="[0-9]*"
                 maxLength={3}
                 className="qe-sa-val-input"
+                data-qpw-inline-edit="true"
                 aria-label={inputAria}
                 value={draft}
                 onChange={(e) => onDraftChange(e.currentTarget.value.replace(/\D+/g, '').slice(0, 3))}
                 onKeyDown={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
@@ -675,6 +681,7 @@ export function ScrollAssist({
   useEffect(() => {
     const onWindowKeyDown = (ev: KeyboardEvent) => {
       if (hidden) return;
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         if (activeEditFieldRef.current) {
           cancelNumericEdit();
@@ -691,6 +698,14 @@ export function ScrollAssist({
       }
       if (!isOverflowing || !ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
       if (isEditableTarget(ev.target)) return;
+      const anchorEl = scrollContainerRef.current;
+      if (
+        isSurfaceOverlayOccluded(anchorEl, anchorEl ? getOverlayNodeTopStackZ(anchorEl) : 0, {
+          ignoreTransientMenus: true,
+        })
+      ) {
+        return;
+      }
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
         toggleAutoScroll('down');
@@ -701,7 +716,7 @@ export function ScrollAssist({
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  }, [hidden, isOverflowing, panelOpen, renderPanel, setPanelOpen, cancelNumericEdit, stopAutoScroll, toggleAutoScroll]);
+  }, [scrollContainerRef, hidden, isOverflowing, panelOpen, renderPanel, setPanelOpen, cancelNumericEdit, stopAutoScroll, toggleAutoScroll]);
 
   // Parse headings lazily only when the expanded panel is open.
   const headings = useMemo(() => {

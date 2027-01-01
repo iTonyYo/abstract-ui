@@ -49,11 +49,57 @@ export interface ImageBlockProps {
   onTagBadgeClick?: (anchorEl: HTMLElement) => void;
 }
 
+import { registerElementSessionCacheClearer } from './elements/mermaid-cache.ts';
+import { useElementHost } from './elements/element-host-context.tsx';
+
 const SNAP_TOLERANCE_PX = 10;
 const MAX_IMAGE_META_CACHE = 1000;
 const IMAGE_META_STORAGE_KEY = 'qipao-editor-img-meta-v1';
+const IMAGE_META_FLUSH_DEBOUNCE_MS = 250;
 const imageMetaCache = new Map<string, { w: number; h: number }>();
 let hydratedMetaCache = false;
+let metaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pagehideHookRegistered = false;
+
+function flushImageMetaCacheToDisk(): void {
+  if (metaFlushTimer !== null) {
+    clearTimeout(metaFlushTimer);
+    metaFlushTimer = null;
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    const compact: Record<string, [number, number]> = {};
+    for (const [k, v] of imageMetaCache.entries()) {
+      compact[k] = [v.w, v.h];
+    }
+    window.localStorage.setItem(IMAGE_META_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function scheduleImageMetaCacheFlush(): void {
+  if (typeof window === 'undefined') return;
+  if (!pagehideHookRegistered) {
+    pagehideHookRegistered = true;
+    window.addEventListener('pagehide', () => {
+      if (metaFlushTimer !== null) flushImageMetaCacheToDisk();
+    });
+  }
+  if (metaFlushTimer !== null) clearTimeout(metaFlushTimer);
+  metaFlushTimer = setTimeout(() => {
+    flushImageMetaCacheToDisk();
+  }, IMAGE_META_FLUSH_DEBOUNCE_MS);
+}
+
+registerElementSessionCacheClearer(() => {
+  if (metaFlushTimer !== null) {
+    clearTimeout(metaFlushTimer);
+    metaFlushTimer = null;
+  }
+  imageMetaCache.clear();
+  hydratedMetaCache = false;
+});
 
 function normalizeDimEntry(entry: ImageDimEntry | undefined): { w: number; h: number } | undefined {
   if (!entry) return undefined;
@@ -83,11 +129,12 @@ export function seedImageMetaCache(dims: ImageDimMap | undefined): void {
 export function resolveCachedImageMeta(
   src: string,
   imageDims?: ImageDimMap,
+  allowDiskCache = true,
 ): { w: number; h: number } | undefined {
-  ensureImageMetaCacheHydrated();
+  if (allowDiskCache) ensureImageMetaCacheHydrated();
   const fromProp = imageDims ? normalizeDimEntry(imageDims[src]) : undefined;
   if (fromProp) return fromProp;
-  return imageMetaCache.get(src);
+  return allowDiskCache ? imageMetaCache.get(src) : undefined;
 }
 
 function ensureImageMetaCacheHydrated(): void {
@@ -101,6 +148,9 @@ function ensureImageMetaCacheHydrated(): void {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     for (const [k, v] of Object.entries(parsed)) {
       if (Array.isArray(v) && v.length === 2 && Number(v[0]) > 0 && Number(v[1]) > 0) {
+        if (imageMetaCache.size >= MAX_IMAGE_META_CACHE && !imageMetaCache.has(k)) {
+          break;
+        }
         imageMetaCache.set(k, { w: Math.round(Number(v[0])), h: Math.round(Number(v[1])) });
       }
     }
@@ -109,8 +159,13 @@ function ensureImageMetaCacheHydrated(): void {
   }
 }
 
-export function rememberImageMeta(src: string, w: number, h: number): void {
-  if (!src || w <= 0 || h <= 0) return;
+export function rememberImageMeta(
+  src: string,
+  w: number,
+  h: number,
+  persistToDisk = true,
+): void {
+  if (!src || w <= 0 || h <= 0 || !persistToDisk) return;
   ensureImageMetaCacheHydrated();
   const rw = Math.round(w);
   const rh = Math.round(h);
@@ -121,16 +176,18 @@ export function rememberImageMeta(src: string, w: number, h: number): void {
     if (oldest !== undefined) imageMetaCache.delete(oldest);
   }
   imageMetaCache.set(src, { w: rw, h: rh });
-  if (typeof window === 'undefined') return;
-  try {
-    const compact: Record<string, [number, number]> = {};
-    for (const [k, v] of imageMetaCache.entries()) {
-      compact[k] = [v.w, v.h];
-    }
-    window.localStorage.setItem(IMAGE_META_STORAGE_KEY, JSON.stringify(compact));
-  } catch {
-    // ignore storage quota errors
+  scheduleImageMetaCacheFlush();
+}
+
+export function removeImageMetaEntries(urls: ReadonlyArray<string>): void {
+  if (!urls.length) return;
+  ensureImageMetaCacheHydrated();
+  let changed = false;
+  for (const url of urls) {
+    if (!url) continue;
+    if (imageMetaCache.delete(url)) changed = true;
   }
+  if (changed) flushImageMetaCacheToDisk();
 }
 
 export function ImageBlock({
@@ -148,15 +205,26 @@ export function ImageBlock({
   tagCount = 0,
   onTagBadgeClick,
 }: ImageBlockProps) {
-  ensureImageMetaCacheHydrated();
+  const elementHost = useElementHost();
+  const isProtected = Boolean(elementHost?.isProtected);
+  if (!isProtected) ensureImageMetaCacheHydrated();
   const parsed = parseBearImageLine(raw);
   const src = parsed && isSafeLiveUrl(parsed.src) ? parsed.src : null;
-  const resolvedMedia = useResolvedAssetUrl(src);
+  const isDelegated = Boolean(
+    src &&
+      parsed &&
+      (isVideoMediaUrl(src) ||
+        isVideoMediaUrl(parsed.alt) ||
+        isRawPhotoUrl(src) ||
+        isRawPhotoUrl(parsed.alt)),
+  );
+  const resolvedMedia = useResolvedAssetUrl(isDelegated ? null : src);
   const effectiveSrc = resolvedMedia.url;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevLayoutBeforeFullRef = useRef<{ width?: number; align?: BearImageAlign } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [decodedSrc, setDecodedSrc] = useState<string | null>(null);
   const [erroredSrc, setErroredSrc] = useState<string | null>(null);
@@ -168,7 +236,13 @@ export function ImageBlock({
 
   useEffect(() => {
     return () => {
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+      setDragWidth(null);
     };
   }, [src]);
 
@@ -222,12 +296,12 @@ export function ImageBlock({
     if (!src || !shouldLoadSrc) return;
     const el = imgRef.current;
     if (el && el.complete && el.naturalWidth > 0 && el.currentSrc && !el.currentSrc.startsWith('data:image/svg+xml')) {
-      rememberImageMeta(src, el.naturalWidth, el.naturalHeight);
+      rememberImageMeta(src, el.naturalWidth, el.naturalHeight, !isProtected);
       markPrefetchedImage(src);
       setDecodedSrc(src);
       setErroredSrc((cur) => (cur === src ? null : cur));
     }
-  }, [shouldLoadSrc, src]);
+  }, [isProtected, shouldLoadSrc, src]);
 
   if (!parsed || !src) {
     return <span className="qe-syntax">{raw}</span>;
@@ -275,7 +349,7 @@ export function ImageBlock({
     );
   }
 
-  const cachedMeta = resolveCachedImageMeta(src, imageDims);
+  const cachedMeta = resolveCachedImageMeta(src, imageDims, !isProtected);
   const hasDecoded = decodedSrc === src;
   const isErrored = erroredSrc === src;
   const align: BearImageAlign = parsed.fullWidth ? 'left' : (parsed.align ?? 'center');
@@ -316,6 +390,15 @@ export function ImageBlock({
     if (readOnly) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (ev.button !== 0) return;
+    resizeCleanupRef.current?.();
+    const pointerId = ev.pointerId;
+    const handle = ev.currentTarget;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // ignore synthetic events
+    }
     const startX = ev.clientX;
     const initialW = imgRef.current?.getBoundingClientRect().width || parsed.width || 360;
     const isRtl =
@@ -325,6 +408,7 @@ export function ImageBlock({
     setDragWidth(latest);
 
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       const rawDx = isRtl ? startX - moveEv.clientX : moveEv.clientX - startX;
       const dx = align === 'right' ? -rawDx : align === 'center' ? rawDx * 2 : rawDx;
       let nextW = Math.max(80, Math.min(1200, Math.round(initialW + dx)));
@@ -338,15 +422,35 @@ export function ImageBlock({
       setDragWidth(nextW);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+
+    const onUp = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      cleanup();
       setDragWidth(null);
       onChange(setBearImageWidth(raw, latest));
     };
 
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      cleanup();
+      setDragWidth(null);
+    };
+
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const isBlobResolved = Boolean(effectiveSrc && effectiveSrc.startsWith('blob:'));
@@ -398,7 +502,7 @@ export function ImageBlock({
         if (!shouldLoadSrc) return;
         const el = ev.currentTarget;
         if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-          rememberImageMeta(src, el.naturalWidth, el.naturalHeight);
+          rememberImageMeta(src, el.naturalWidth, el.naturalHeight, !isProtected);
           markPrefetchedImage(src);
         }
         setDecodedSrc(src);

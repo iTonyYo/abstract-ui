@@ -60,7 +60,10 @@ export function txActiveChange(
   if (!block) return {};
   const prevSel = { start: activeSel.start, end: activeSel.end };
   if (block.kind === 'paragraph' && !nextRaw.includes('\n') && isOpeningFenceDraftLine(nextRaw)) {
-    return { nextFenceDraft: { index, raw: nextRaw, isVirtual: false }, nextSel: { start: s, end: e } };
+    return {
+      nextFenceDraft: { index, raw: nextRaw, baseRaw: block.raw, isVirtual: false },
+      nextSel: { start: s, end: e },
+    };
   }
   const clearDraft = fenceDraft && !fenceDraft.isVirtual && fenceDraft.index === index ? null : undefined;
 
@@ -316,12 +319,14 @@ export function txActiveMergeWithPrev(
   revealHighlightSyntax: boolean,
   isWidgetAt: (idx: number) => boolean,
 ): EditorTxResult {
-  const curBefore = doc.blocks[index]!.before;
+  const curBlock = doc.blocks[index];
+  if (!curBlock) return {};
+  const curBefore = curBlock.before;
   if (countBlankLinesFor(curBefore, index) > 0) {
     return {
       nextSel: { start: 0, end: 0 },
       bumpSyncRev: true,
-      nextValue: serializeMarkdownDocument({ blocks: doc.blocks.map((b, i) => (i === index ? { ...b, before: curBefore.slice(0, -1) } : b)), tail: doc.tail }),
+      nextValue: serializeMarkdownDocument({ blocks: doc.blocks.map((b, i) => (i === index ? { ...b, before: curBefore.replace(/\r?\n$/, '') } : b)), tail: doc.tail }),
       undoKind: 'boundary',
       afterCursor: { activeIndex: index, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
       beforeCursor: { activeIndex: index, selStart: 0, selEnd: 0, virtualEmptyIndex: null },
@@ -361,7 +366,7 @@ export function txActiveDeleteAtEnd(
   const isTailBlock = nextIdx >= doc.blocks.length;
   const sep = isTailBlock ? doc.tail : doc.blocks[nextIdx]!.before;
   if (countExtraBlankLines(sep) > 0) {
-    const nextSep = sep.slice(0, -1);
+    const nextSep = sep.replace(/\r?\n$/, '');
     return {
       handled: true,
       nextSel: { start: curRaw.length, end: curRaw.length },

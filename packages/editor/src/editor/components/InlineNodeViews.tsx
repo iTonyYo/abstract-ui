@@ -3,12 +3,12 @@
  * Split from legacy `block-views.tsx`.
  */
 
-import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isSafeLiveUrl, type LiveInlineNode } from '@qipao/markdown';
 import { useResolvedAssetUrl } from '../../asset-url-resolver.ts';
 import { scrollToHeadingSlug } from '../../ActiveLiveBlock.tsx';
 import { isElementEnabledInHost, useElementHost } from '../../elements/element-host-context.tsx';
-import { Tier1MathFormula } from '../../elements/tier1-loaders.tsx';
+import { SafeMathFormula } from '../../elements/tier1-loaders.tsx';
 import { rememberImageMeta, resolveCachedImageMeta, type ImageDimMap } from '../../ImageBlock.tsx';
 import {
   buildSizedSvgPlaceholder,
@@ -29,9 +29,7 @@ function InlineMathNode({ tex, rawStart, rawEnd }: { tex: string; rawStart: numb
     );
   }
   return (
-    <Suspense fallback={<span className="qe-math-inline" data-rs={rawStart} data-re={rawEnd}>${tex}$</span>}>
-      <Tier1MathFormula tex={tex} displayMode={false} rawStart={rawStart} rawEnd={rawEnd} />
-    </Suspense>
+    <SafeMathFormula tex={tex} displayMode={false} rawStart={rawStart} rawEnd={rawEnd} />
   );
 }
 
@@ -68,6 +66,8 @@ export function InlineSmartImage({
   onClick?: (ev: React.MouseEvent<HTMLImageElement>) => void;
 }) {
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const host = useElementHost();
+  const isProtected = Boolean(host?.isProtected);
   const resolvedMedia = useResolvedAssetUrl(src);
   const effectiveSrc = resolvedMedia.url;
   const [activatedSrc, setActivatedSrc] = useState<string | null>(() =>
@@ -107,7 +107,7 @@ export function InlineSmartImage({
     };
   }, [deferOffscreen, shouldLoadSrc, src]);
 
-  const inlineMeta = resolveCachedImageMeta(src, imageDims);
+  const inlineMeta = resolveCachedImageMeta(src, imageDims, !isProtected);
   const inlineStyle: React.CSSProperties | undefined =
     width || inlineMeta
       ? {
@@ -138,7 +138,7 @@ export function InlineSmartImage({
         if (!shouldLoadSrc) return;
         const el = ev.currentTarget;
         if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-          rememberImageMeta(src, el.naturalWidth, el.naturalHeight);
+          rememberImageMeta(src, el.naturalWidth, el.naturalHeight, !isProtected);
           markPrefetchedImage(src);
         }
       }}
@@ -184,6 +184,14 @@ export function renderSafeInlineNodes(
             onClick={(ev) => {
               ev.stopPropagation();
               handlers.onTagClick?.(node.path);
+            }}
+            onKeyDown={(ev) => {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                handlers.onTagClick?.(node.path);
+              }
             }}
           >
             {raw.slice(node.start, node.end)}
@@ -314,6 +322,17 @@ export function renderSafeInlineNodes(
                 inPopup: ev.metaKey || ev.ctrlKey,
                 anchor: ev.currentTarget,
               });
+            }}
+            onKeyDown={(ev) => {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+              if (ev.key === 'Enter') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                handlers.onWikiLinkClick?.(node.target, {
+                  inPopup: ev.metaKey || ev.ctrlKey,
+                  anchor: ev.currentTarget,
+                });
+              }
             }}
           >
             {node.alias}

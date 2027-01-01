@@ -36,6 +36,7 @@ import {
   type MarkdownEditState,
 } from '@qipao/markdown';
 import { remapSelectionAcrossTextChange } from '@qipao/collab';
+import { mergeThreeWayText } from './editor/model/doc-blocks.ts';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
 import { renderKatexLazy } from './elements/tier1-loaders.tsx';
 import {
@@ -86,6 +87,10 @@ export interface ActiveLiveBlockProps {
   onInsertLineAbove?: () => void;
   onExit?: () => void;
   onWikiQuery?: (query: string | null) => void;
+  onSelectionSync?: (start: number, end: number) => void;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  onPreKeyDown?: (ev: React.KeyboardEvent<HTMLDivElement>) => boolean;
   onHeadingLevelDetected?: (level: 1 | 2 | 3 | 4 | 5 | 6 | null) => void;
   onPasteImages?: (files: File[], splitOffset: { start: number; end: number }) => void;
 }
@@ -475,6 +480,10 @@ export function ActiveLiveBlock({
   onInsertLineAbove,
   onExit,
   onWikiQuery,
+  onSelectionSync,
+  ariaControls,
+  ariaActiveDescendant,
+  onPreKeyDown,
   onHeadingLevelDetected,
   onPasteImages,
 }: ActiveLiveBlockProps) {
@@ -499,12 +508,41 @@ export function ActiveLiveBlock({
     zwspAnchors: [],
   });
   const composingRef = useRef(false);
+  const preComposeRawRef = useRef<string | null>(null);
   const queuedRemoteRef = useRef<string | null>(null);
+  const pendingSyncDuringComposeRef = useRef<{
+    raw: string;
+    selStart: number;
+    selEnd: number;
+    affinity: 'upstream' | 'downstream' | undefined;
+  } | null>(null);
   const pendingLocalEchoesRef = useRef<Array<{ raw: string; ts: number }>>([]);
   const lastSyncRevRef = useRef(syncRev);
   const lastRevealMarkRef = useRef(revealHighlightSyntax);
   const lastFenceDraftRef = useRef(isFenceDraft);
   const caretAffinityRef = useRef<'upstream' | 'downstream' | undefined>(initialCaretAffinity);
+  const onWikiQueryRef = useRef(onWikiQuery);
+  const onSelectionSyncRef = useRef(onSelectionSync);
+  const wikiBlurTimerRef = useRef<number | null>(null);
+  const restoringDomSelRef = useRef(false);
+  const lastProgrammaticDomSelRef = useRef<{
+    anchor: number;
+    focus: number;
+    start: number;
+    end: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    onWikiQueryRef.current = onWikiQuery;
+    onSelectionSyncRef.current = onSelectionSync;
+  });
+  useEffect(() => {
+    return () => {
+      if (wikiBlurTimerRef.current !== null) {
+        window.clearTimeout(wikiBlurTimerRef.current);
+        wikiBlurTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const setDirectedSel = (anchor: number, focus: number) => {
     const { start, end } = normalizeTextSelection(anchor, focus);
@@ -534,6 +572,7 @@ export function ActiveLiveBlock({
       restoreCaret: boolean | 'if-changed',
       anchorOffset?: number,
       focusOffset?: number,
+      forceDomRepaint = false,
     ) => {
       const el = elRef.current;
       if (!el) return;
@@ -560,7 +599,7 @@ export function ActiveLiveBlock({
           : null,
       );
 
-      const domChanged = model.signature !== lastSigRef.current;
+      const domChanged = forceDomRepaint || model.signature !== lastSigRef.current;
       if (domChanged) {
         renderActiveNodesToDom(el, model.nodes);
         lastSigRef.current = model.signature;
@@ -573,33 +612,39 @@ export function ActiveLiveBlock({
         const aRaw = anchorOffset ?? selRef.current.anchor ?? selStart;
         const fRaw = focusOffset ?? selRef.current.focus ?? selEnd;
         const affinity = caretAffinityRef.current;
-        if (affinity === 'upstream' && aRaw === fRaw && aRaw > 0) {
-          if (document.activeElement !== el) el.focus({ preventScroll: true });
-          const selection = window.getSelection();
-          const selWithModify = selection as (Selection & {
-            modify?: (alter: string, direction: string, granularity: string) => void;
-          }) | null;
-          let appliedUpstream = false;
-          if (selection && selWithModify && typeof selWithModify.modify === 'function') {
-            if (restoreDomSelectionInElement(el, Math.max(0, aRaw - 1), Math.max(0, aRaw - 1))) {
-              try {
-                selWithModify.modify('move', 'forward', 'lineboundary');
-                if (selection.rangeCount > 0) {
-                  const checkRange = selection.getRangeAt(0);
-                  if (readDomTextOffset(el, checkRange.startContainer, checkRange.startOffset) === aRaw) {
-                    appliedUpstream = true;
+        restoringDomSelRef.current = true;
+        try {
+          if (affinity === 'upstream' && aRaw === fRaw && aRaw > 0) {
+            if (document.activeElement !== el) el.focus({ preventScroll: true });
+            const selection = window.getSelection();
+            const selWithModify = selection as (Selection & {
+              modify?: (alter: string, direction: string, granularity: string) => void;
+            }) | null;
+            let appliedUpstream = false;
+            if (selection && selWithModify && typeof selWithModify.modify === 'function') {
+              if (restoreDomSelectionInElement(el, Math.max(0, aRaw - 1), Math.max(0, aRaw - 1))) {
+                try {
+                  selWithModify.modify('move', 'forward', 'lineboundary');
+                  if (selection.rangeCount > 0) {
+                    const checkRange = selection.getRangeAt(0);
+                    if (readDomTextOffset(el, checkRange.startContainer, checkRange.startOffset) === aRaw) {
+                      appliedUpstream = true;
+                    }
                   }
+                } catch {
+                  appliedUpstream = false;
                 }
-              } catch {
-                appliedUpstream = false;
               }
             }
-          }
-          if (!appliedUpstream) {
+            if (!appliedUpstream) {
+              restoreDomSelectionInElement(el, aRaw, fRaw);
+            }
+          } else {
             restoreDomSelectionInElement(el, aRaw, fRaw);
           }
-        } else {
-          restoreDomSelectionInElement(el, aRaw, fRaw);
+          lastProgrammaticDomSelRef.current = readDirectedSelectionFromDom(el);
+        } finally {
+          restoringDomSelRef.current = false;
         }
       }
     },
@@ -609,26 +654,71 @@ export function ActiveLiveBlock({
   // Sync live DOM selection via `document.selectionchange` (scoped strictly to this host & non-composing).
   useEffect(() => {
     const onSelectionChange = () => {
-      if (composingRef.current) return;
+      if (composingRef.current || restoringDomSelRef.current) return;
       const el = elRef.current;
       if (!el || document.activeElement !== el) return;
       const live = readDirectedSelectionFromDom(el);
       if (!live) return;
+      const prevProg = lastProgrammaticDomSelRef.current;
+      if (
+        prevProg &&
+        prevProg.start === live.start &&
+        prevProg.end === live.end &&
+        prevProg.anchor === live.anchor &&
+        prevProg.focus === live.focus
+      ) {
+        lastProgrammaticDomSelRef.current = null;
+        return;
+      }
+      lastProgrammaticDomSelRef.current = null;
       setDirectedSel(live.anchor, live.focus);
-      onWikiQuery?.(extractWikiQueryAtCaret(lastRawRef.current, live.end));
+      onSelectionSyncRef.current?.(live.start, live.end);
+      onWikiQueryRef.current?.(extractWikiQueryAtCaret(lastRawRef.current, live.end));
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
-  }, [onWikiQuery]);
+  }, []);
 
   // Initial mount, forced parent sync (undo/redo/bottom-click caret restore), & external remote updates.
   useLayoutEffect(() => {
+    if (readOnly && composingRef.current) {
+      composingRef.current = false;
+      queuedRemoteRef.current = null;
+      pendingSyncDuringComposeRef.current = null;
+      preComposeRawRef.current = null;
+      pendingLocalEchoesRef.current = [];
+      lastSyncRevRef.current = syncRev;
+      lastRawRef.current = raw;
+      lastSeenRawPropRef.current = raw;
+      const clampedStart = Math.max(0, Math.min(selRef.current.start, raw.length));
+      const clampedEnd = Math.max(clampedStart, Math.min(selRef.current.end, raw.length));
+      selRef.current = {
+        start: clampedStart,
+        end: clampedEnd,
+        anchor: clampedStart,
+        focus: clampedEnd,
+      };
+      paintDom(raw, clampedStart, clampedEnd, false, undefined, undefined, true);
+      return;
+    }
     const revealChanged = revealHighlightSyntax !== lastRevealMarkRef.current;
     lastRevealMarkRef.current = revealHighlightSyntax;
     const draftChanged = isFenceDraft !== lastFenceDraftRef.current;
     lastFenceDraftRef.current = isFenceDraft;
     if (syncRev !== lastSyncRevRef.current) {
+      if (composingRef.current) {
+        lastSyncRevRef.current = syncRev;
+        pendingSyncDuringComposeRef.current = {
+          raw,
+          selStart: initialSelStart,
+          selEnd: initialSelEnd,
+          affinity: initialCaretAffinity,
+        };
+        queuedRemoteRef.current = raw;
+        return;
+      }
       lastSyncRevRef.current = syncRev;
+      pendingSyncDuringComposeRef.current = null;
       lastSeenRawPropRef.current = raw;
       pendingLocalEchoesRef.current = [];
       queuedRemoteRef.current = null;
@@ -646,6 +736,10 @@ export function ActiveLiveBlock({
     const propChanged = raw !== lastSeenRawPropRef.current;
     lastSeenRawPropRef.current = raw;
     if (raw === lastRawRef.current && lastSigRef.current !== '') {
+      if (composingRef.current) {
+        pendingSyncDuringComposeRef.current = null;
+        queuedRemoteRef.current = null;
+      }
       if (propChanged) consumeStaleEcho(raw);
       return;
     }
@@ -667,7 +761,7 @@ export function ActiveLiveBlock({
     lastRawRef.current = raw;
     setDirectedSel(remapped.start, remapped.end);
     paintDom(raw, remapped.start, remapped.end, true, remapped.start, remapped.end);
-  }, [raw, syncRev, initialCaretAffinity, revealHighlightSyntax, isFenceDraft, initialSelStart, initialSelEnd, paintDom, consumeStaleEcho]);
+  }, [raw, syncRev, readOnly, initialCaretAffinity, revealHighlightSyntax, isFenceDraft, initialSelStart, initialSelEnd, paintDom, consumeStaleEcho]);
 
   // Initial focus + caret lock on mount (only re-asserts on next frame when focus dropped).
   useEffect(() => {
@@ -712,19 +806,15 @@ export function ActiveLiveBlock({
     const live = readDirectedSelectionFromDom(elRef.current);
     if (!live) return;
     setDirectedSel(live.anchor, live.focus);
+    onSelectionSync?.(live.start, live.end);
     // Only restore DOM if syntax reveal changed the rendered structure; preserve live backward selections.
     paintDom(lastRawRef.current, live.start, live.end, 'if-changed', live.anchor, live.focus);
     onWikiQuery?.(extractWikiQueryAtCaret(lastRawRef.current, live.end));
   };
 
-  const handleInput = (ev?: React.FormEvent<HTMLDivElement>) => {
-    const nativeInput = ev?.nativeEvent as InputEvent | undefined;
-    if (composingRef.current && nativeInput && !nativeInput.isComposing) {
-      composingRef.current = false;
-    }
-    if (composingRef.current || readOnly) return;
+  const computeNewRawFromDom = (): { nextRaw: string; nextCaret: number } | null => {
     const el = elRef.current;
-    if (!el) return;
+    if (!el) return null;
     const newVis = readPlainDomText(el);
     const prevRaw = lastRawRef.current;
     const { text: oldVis, leaves, zwspAnchors } = lastVisibleRef.current;
@@ -747,7 +837,7 @@ export function ActiveLiveBlock({
     const visDelEnd = oldVis.length - suffix;
     const inserted = newVis.slice(prefix, newVis.length - suffix);
     if (visDelStart === visDelEnd && inserted.length === 0) {
-      return;
+      return null;
     }
 
     const fence = !revealHighlightSyntax && !isFenceDraft
@@ -760,8 +850,6 @@ export function ActiveLiveBlock({
       const caretAnchor = zwspAnchors.find((a) => a.rawOffset === selRef.current.start);
       rawDelStart = (caretAnchor ?? zwspAnchors[0]!).rawOffset;
     } else if (isPureInsert && selRef.current.start === selRef.current.end) {
-      // Anchor pure insertions to the pre-edit raw caret when typing repeated chars
-      // next to hidden syntax boundaries (e.g. `**a**|` + `'a'` -> `**a**a`, never `**aa**`).
       const preRaw = selRef.current.start;
       const preVis = mapRawOffsetToVis(preRaw, leaves, zwspAnchors);
       const matchesPreCaret =
@@ -820,7 +908,6 @@ export function ActiveLiveBlock({
     let nextRaw = prevRaw.slice(0, safeStart) + effectiveInsert + prevRaw.slice(safeEnd);
     let nextCaret = safeStart + inserted.length;
 
-    // Dynamic Fence Escalation when typing backtick/tilde runs inside a fenced code block.
     if (fence && 'marker' in fence && activeBlockClass(prevRaw) === 'code') {
       const escalated = escalateFencedBlock(nextRaw);
       if (escalated.changed) {
@@ -828,8 +915,98 @@ export function ActiveLiveBlock({
         nextCaret += escalated.deltaStart;
       }
     }
+    return { nextRaw, nextCaret };
+  };
 
-    applyEdit(nextRaw, nextCaret, nextCaret, 'typing');
+  const applyComposedCommitWithQueuedRemote = (
+    queued: string,
+    baseRaw: string,
+    pendingSync?: {
+      raw: string;
+      selStart: number;
+      selEnd: number;
+      affinity: 'upstream' | 'downstream' | undefined;
+    } | null,
+  ) => {
+    const localCommit = computeNewRawFromDom();
+    if (consumeStaleEcho(queued) === 'stale') {
+      if (localCommit) applyEdit(localCommit.nextRaw, localCommit.nextCaret, localCommit.nextCaret, 'typing');
+      return;
+    }
+    if (localCommit && localCommit.nextRaw !== baseRaw) {
+      const merged = mergeThreeWayText(baseRaw, queued, localCommit.nextRaw);
+      const remapped = remapSelectionAcrossTextChange(localCommit.nextRaw, merged, {
+        start: localCommit.nextCaret,
+        end: localCommit.nextCaret,
+      });
+      applyEdit(merged, remapped.start, remapped.end, 'typing');
+      return;
+    }
+    const nextSel = pendingSync
+      ? { start: pendingSync.selStart, end: pendingSync.selEnd }
+      : remapSelectionAcrossTextChange(
+          lastRawRef.current,
+          queued,
+          { start: selRef.current.start, end: selRef.current.end },
+        );
+    lastRawRef.current = queued;
+    lastSeenRawPropRef.current = queued;
+    if (pendingSync) caretAffinityRef.current = pendingSync.affinity;
+    setDirectedSel(nextSel.start, nextSel.end);
+    paintDom(queued, nextSel.start, nextSel.end, true, nextSel.start, nextSel.end, true);
+  };
+
+  const handleInput = (ev?: React.FormEvent<HTMLDivElement>) => {
+    const nativeInput = ev?.nativeEvent as InputEvent | undefined;
+    if (composingRef.current && nativeInput && !nativeInput.isComposing) {
+      composingRef.current = false;
+      const queued = queuedRemoteRef.current;
+      queuedRemoteRef.current = null;
+      const pendingSync = pendingSyncDuringComposeRef.current;
+      pendingSyncDuringComposeRef.current = null;
+      const baseRaw = preComposeRawRef.current ?? lastRawRef.current;
+      preComposeRawRef.current = null;
+      if (readOnly) {
+        const authRaw = pendingSync?.raw ?? queued ?? lastRawRef.current;
+        const s = pendingSync ? pendingSync.selStart : selRef.current.start;
+        const e = pendingSync ? pendingSync.selEnd : selRef.current.end;
+        if (pendingSync) caretAffinityRef.current = pendingSync.affinity;
+        lastRawRef.current = authRaw;
+        lastSeenRawPropRef.current = authRaw;
+        setDirectedSel(s, e);
+        paintDom(authRaw, s, e, true, s, e, true);
+        return;
+      }
+      if (queued !== null && queued !== baseRaw) {
+        applyComposedCommitWithQueuedRemote(queued, baseRaw, pendingSync);
+        return;
+      }
+      if (pendingSync !== null) {
+        const localCommit = computeNewRawFromDom();
+        if (localCommit && localCommit.nextRaw !== baseRaw) {
+          applyEdit(localCommit.nextRaw, localCommit.nextCaret, localCommit.nextCaret, 'typing');
+          return;
+        }
+        lastRawRef.current = pendingSync.raw;
+        lastSeenRawPropRef.current = pendingSync.raw;
+        caretAffinityRef.current = pendingSync.affinity;
+        setDirectedSel(pendingSync.selStart, pendingSync.selEnd);
+        paintDom(
+          pendingSync.raw,
+          pendingSync.selStart,
+          pendingSync.selEnd,
+          true,
+          pendingSync.selStart,
+          pendingSync.selEnd,
+          true,
+        );
+        return;
+      }
+    }
+    if (composingRef.current || readOnly) return;
+    const computed = computeNewRawFromDom();
+    if (!computed) return;
+    applyEdit(computed.nextRaw, computed.nextCaret, computed.nextCaret, 'typing');
   };
 
   const executeEnter = (ev: {
@@ -913,14 +1090,18 @@ export function ActiveLiveBlock({
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
-    if (composingRef.current || ev.nativeEvent.isComposing) return;
+    if (composingRef.current || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
 
     // Synchronous real-time DOM selection sync at keydown entry fixes rapid key overlap
-    // (e.g. pressing Enter before an arrow key releases, or Cocoa Ctrl+ movement).
+    // (e.g. pressing Enter before an arrow key releases, or Cocoa Ctrl+ movement),
+    // and keeps `onPreKeyDown` consumers (e.g. wiki-link commit) synced to the live caret.
     const liveSel = readDirectedSelectionFromDom(elRef.current);
     if (liveSel) {
       setDirectedSel(liveSel.anchor, liveSel.focus);
+      onSelectionSync?.(liveSel.start, liveSel.end);
     }
+
+    if (onPreKeyDown?.(ev)) return;
 
     // Never hijack macOS Cocoa native caret movements (`Ctrl+A/E/N/P/F/B/D/H/K`).
     if (isMacCocoaControlMovement(ev)) {
@@ -1028,7 +1209,7 @@ export function ActiveLiveBlock({
       caretAffinityRef.current = undefined;
     }
 
-    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+    if (!ev.metaKey && !ev.ctrlKey && !ev.altKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
       const delta = ev.key === 'ArrowLeft' ? -1 : 1;
       const stepped = stepRawHorizontalArrow(
         curRaw,
@@ -1184,15 +1365,37 @@ export function ActiveLiveBlock({
   return (
     <div
       ref={elRef}
-      role="textbox"
+      role={ariaControls ? 'combobox' : 'textbox'}
       aria-multiline="true"
-      aria-label={labels.emptyBlockAria}
+      aria-label={raw.length === 0 ? labels.emptyBlockAria : 'Markdown 编辑块'}
+      aria-expanded={ariaControls ? true : undefined}
+      aria-autocomplete={ariaControls ? 'list' : undefined}
+      aria-haspopup={ariaControls ? 'listbox' : undefined}
+      aria-controls={ariaControls}
+      aria-activedescendant={ariaControls ? ariaActiveDescendant : undefined}
       contentEditable={!readOnly}
       suppressContentEditableWarning
       className="qe-active"
       data-md-block-active-input=""
       data-placeholder={placeholder ?? labels.placeholder}
       data-empty={raw.length === 0 ? 'true' : 'false'}
+      onFocus={() => {
+        if (wikiBlurTimerRef.current !== null) {
+          window.clearTimeout(wikiBlurTimerRef.current);
+          wikiBlurTimerRef.current = null;
+        }
+      }}
+      onBlur={(ev) => {
+        const rel = ev.relatedTarget as HTMLElement | null;
+        if (rel?.closest('.qe-wiki-suggest')) return;
+        if (wikiBlurTimerRef.current !== null) {
+          window.clearTimeout(wikiBlurTimerRef.current);
+        }
+        wikiBlurTimerRef.current = window.setTimeout(() => {
+          wikiBlurTimerRef.current = null;
+          onWikiQueryRef.current?.(null);
+        }, 120);
+      }}
       onBeforeInput={handleBeforeInput}
       onInput={(ev) => handleInput(ev)}
       onKeyDown={handleKeyDown}
@@ -1225,24 +1428,50 @@ export function ActiveLiveBlock({
       }}
       onCompositionStart={() => {
         composingRef.current = true;
+        preComposeRawRef.current = lastRawRef.current;
       }}
       onCompositionEnd={() => {
         composingRef.current = false;
         const queued = queuedRemoteRef.current;
         queuedRemoteRef.current = null;
-        if (queued !== null && queued !== lastRawRef.current) {
-          if (consumeStaleEcho(queued) === 'stale') {
-            handleInput();
+        const pendingSync = pendingSyncDuringComposeRef.current;
+        pendingSyncDuringComposeRef.current = null;
+        const baseRaw = preComposeRawRef.current ?? lastRawRef.current;
+        preComposeRawRef.current = null;
+        if (readOnly) {
+          const authRaw = pendingSync?.raw ?? queued ?? lastRawRef.current;
+          const s = pendingSync ? pendingSync.selStart : selRef.current.start;
+          const e = pendingSync ? pendingSync.selEnd : selRef.current.end;
+          if (pendingSync) caretAffinityRef.current = pendingSync.affinity;
+          lastRawRef.current = authRaw;
+          lastSeenRawPropRef.current = authRaw;
+          setDirectedSel(s, e);
+          paintDom(authRaw, s, e, true, s, e, true);
+          return;
+        }
+        if (queued !== null && (queued !== baseRaw || queued !== lastRawRef.current)) {
+          applyComposedCommitWithQueuedRemote(queued, baseRaw, pendingSync);
+          return;
+        }
+        if (pendingSync !== null) {
+          const localCommit = computeNewRawFromDom();
+          if (localCommit && localCommit.nextRaw !== baseRaw) {
+            applyEdit(localCommit.nextRaw, localCommit.nextCaret, localCommit.nextCaret, 'typing');
             return;
           }
-          const remapped = remapSelectionAcrossTextChange(
-            lastRawRef.current,
-            queued,
-            { start: selRef.current.start, end: selRef.current.end },
+          lastRawRef.current = pendingSync.raw;
+          lastSeenRawPropRef.current = pendingSync.raw;
+          caretAffinityRef.current = pendingSync.affinity;
+          setDirectedSel(pendingSync.selStart, pendingSync.selEnd);
+          paintDom(
+            pendingSync.raw,
+            pendingSync.selStart,
+            pendingSync.selEnd,
+            true,
+            pendingSync.selStart,
+            pendingSync.selEnd,
+            true,
           );
-          lastRawRef.current = queued;
-          setDirectedSel(remapped.start, remapped.end);
-          paintDom(queued, remapped.start, remapped.end, true, remapped.start, remapped.end);
           return;
         }
         handleInput();

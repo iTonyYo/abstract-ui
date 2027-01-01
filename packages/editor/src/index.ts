@@ -18,6 +18,7 @@ export { matchExistingAnnotationForDraft } from './editor/dom/annotation-locator
 
 // Microkernel zero-cost element shell, loaders & pure classifiers (zero static heavy imports!)
 export * from './elements/element-media-utils.ts';
+export { clearMermaidMemoryCaches, purgeMermaidDocCaches } from './elements/mermaid-cache.ts';
 export * from './elements/element-host-context.tsx';
 export * from './elements/ElementSurfaceFrame.tsx';
 export * from './elements/ElementBlockSlot.tsx';

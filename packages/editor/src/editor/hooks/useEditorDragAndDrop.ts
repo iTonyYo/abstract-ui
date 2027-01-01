@@ -17,7 +17,7 @@ import {
   OFFICIAL_ELEMENT_MANIFESTS,
   serializeElementAttachmentLine,
 } from '@qipao/element-sdk';
-import { isVideoMediaUrl, isWhiteboardCodeBlock } from '../../elements/element-media-utils.ts';
+import { isFencedElementCodeBlock, isVideoMediaUrl } from '../../elements/element-media-utils.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import { txBuildImageInsert } from '../model/block-transactions.ts';
 import { getBlockContentStart } from '../model/format-commands.ts';
@@ -82,6 +82,14 @@ export function useEditorDragAndDrop({
   const textDropHintRef = useRef<TextDropHint | null>(null);
   const dragSourceHighlightCleanupRef = useRef<(() => void) | null>(null);
 
+  useEffect(
+    () => () => {
+      dragSourceHighlightCleanupRef.current?.();
+      dragSourceHighlightCleanupRef.current = null;
+    },
+    [],
+  );
+
   const clearTextDrag = useCallback(() => {
     textDragRef.current = null;
     textDropHintRef.current = null;
@@ -108,6 +116,7 @@ export function useEditorDragAndDrop({
     if (!dragOverImage) return;
     const reset = () => clearDragImage();
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') reset();
     };
     const onVis = () => {
@@ -141,6 +150,7 @@ export function useEditorDragAndDrop({
       reset();
     };
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') reset();
     };
     const onVis = () => {
@@ -162,6 +172,14 @@ export function useEditorDragAndDrop({
     };
   }, [clearTextDrag, editorRef, isTextDragging]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const handleInsertImageFiles = useCallback(
     async (
       files: File[],
@@ -172,8 +190,10 @@ export function useEditorDragAndDrop({
       const imageLines: string[] = [];
       try {
         for (const file of files) {
+          if (!mountedRef.current) break;
           try {
             const uploaded = await onUploadImage(file);
+            if (!mountedRef.current) break;
             if (uploaded?.url) {
               const displayFileName = uploaded.fileName || file.name || '附件';
               const mime = (uploaded.mimeType || file.type || '').toLowerCase();
@@ -220,13 +240,17 @@ export function useEditorDragAndDrop({
           } catch {
             // Host handler surfaces error feedback
           } finally {
-            setUploadingCount((c) => Math.max(0, c - 1));
+            if (mountedRef.current) {
+              setUploadingCount((c) => Math.max(0, c - 1));
+            }
           }
         }
       } catch {
-        setUploadingCount(0);
+        if (mountedRef.current) {
+          setUploadingCount(0);
+        }
       }
-      if (imageLines.length === 0) return;
+      if (!mountedRef.current || imageLines.length === 0) return;
       const curValue = getLatestValue();
       const ta = sourceTextareaRef.current;
       const sourceSel = { start: ta?.selectionStart ?? curValue.length, end: ta?.selectionEnd ?? curValue.length };
@@ -262,7 +286,7 @@ export function useEditorDragAndDrop({
       const canInlineDrop =
         hit &&
         hitBlock &&
-        !isWidgetBlock(hitBlock, revealHighlightSyntax, isWhiteboardCodeBlock, isSafeLiveUrl, parseBearAttachmentLine) &&
+        !isWidgetBlock(hitBlock, revealHighlightSyntax, isFencedElementCodeBlock, isSafeLiveUrl, parseBearAttachmentLine) &&
         (hitBlock.kind === 'paragraph' ||
           hitBlock.kind === 'heading' ||
           hitBlock.kind === 'quote' ||
@@ -295,7 +319,7 @@ export function useEditorDragAndDrop({
       const target = ev.target as HTMLElement | null;
       if (
         target?.closest(
-          '[data-md-image], [data-kind="whiteboard"], [data-table-col-grip], [data-table-row-grip], [data-table-col-resizer], [data-table-col-resizer-cell], [data-db-interactive], [data-db-ui], [data-db-inspector], [data-md-selection-toolbar], [data-qe-format-bar]',
+          '[data-md-image], [data-kind="whiteboard"], [data-kind="mermaid"], [data-kind="element"], [data-table-col-grip], [data-table-row-grip], [data-table-col-resizer], [data-table-col-resizer-cell], [data-db-interactive], [data-db-ui], [data-db-inspector], [data-md-selection-toolbar], [data-qe-format-bar]',
         )
       ) {
         return;

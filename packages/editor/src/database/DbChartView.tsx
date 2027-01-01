@@ -11,7 +11,7 @@
  * Zero flicker: updates use `plot.setData(alignedData, !isZoomed)` whenever chart signature matches.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type uPlot from 'uplot';
 import {
   formatDbNumber,
@@ -59,6 +59,7 @@ interface TooltipState {
     pctText: string | null;
   }>;
   totalText: string | null;
+  plotW?: number;
 }
 
 function niceBounds(rawMin: number, rawMax: number, showZero: boolean): [number, number] {
@@ -70,13 +71,16 @@ function niceBounds(rawMin: number, rawMax: number, showZero: boolean): [number,
   }
   if (lo === hi) {
     const pad = lo === 0 ? 5 : Math.abs(lo) * 0.15;
-    return [lo - pad, hi + pad];
+    const outLo = lo - pad;
+    const outHi = hi + pad;
+    return [Number.isFinite(outLo) ? outLo : lo, Number.isFinite(outHi) ? outHi : hi];
   }
   const span = hi - lo;
+  if (!Number.isFinite(span)) return [lo, hi];
   const pad = showZero ? span * 0.1 : span * 0.12;
   const outLo = showZero && lo === 0 ? 0 : lo - pad;
   const outHi = showZero && hi === 0 ? 0 : hi + pad;
-  return [outLo, outHi];
+  return [Number.isFinite(outLo) ? outLo : lo, Number.isFinite(outHi) ? outHi : hi];
 }
 
 function collectSeriesMinMax(
@@ -147,6 +151,7 @@ export function DbChartView({
   const runtimeRef = useRef<DbPlotRuntimeContext | null>(null);
   const pointerOverRef = useRef(false);
   const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const latestWidthRef = useRef(0);
 
   const [inView, setInView] = useState(
     () => typeof IntersectionObserver === 'undefined',
@@ -283,6 +288,11 @@ export function DbChartView({
     ];
   }, [chartType, compiled.xValues, isStacked, runtimeSeries, scatterData]);
 
+  const latestAlignedDataRef = useRef<uPlot.AlignedData>(alignedData);
+  useLayoutEffect(() => {
+    latestAlignedDataRef.current = alignedData;
+  });
+
   const signature = useMemo(() => {
     const curveMode = view.curve ?? palette.defaultCurve;
     const hasRightAxis =
@@ -367,6 +377,7 @@ export function DbChartView({
         idx,
         left,
         top,
+        plotW: u.width || latestWidthRef.current || 0,
         xLabel,
         rows,
         totalText:
@@ -377,6 +388,10 @@ export function DbChartView({
     },
     [compiled.hasTime, compiled.xLabels, compiled.xScale, compiled.xValues, isStacked, runtimeSeries],
   );
+  const latestBuildTooltipRef = useRef(buildTooltipForIdx);
+  useLayoutEffect(() => {
+    latestBuildTooltipRef.current = buildTooltipForIdx;
+  }, [buildTooltipForIdx]);
 
   // Sync runtime context and mount / in-place update uPlot.
   useEffect(() => {
@@ -412,6 +427,8 @@ export function DbChartView({
 
     const existing = plotRef.current;
     if (existing && plotSigRef.current === signature) {
+      latestAlignedDataRef.current = alignedData;
+      latestBuildTooltipRef.current = buildTooltipForIdx;
       if (lastSizeRef.current.h !== height && lastSizeRef.current.w > 0) {
         existing.setSize({ width: lastSizeRef.current.w, height });
         lastSizeRef.current.h = height;
@@ -439,6 +456,7 @@ export function DbChartView({
     const rect = target.getBoundingClientRect();
     const width = Math.max(240, Math.round(rect.width || target.clientWidth || 640));
     lastSizeRef.current = { w: width, h: height };
+    latestWidthRef.current = width;
     isZoomedRef.current = false;
 
     const hasRightAxis =
@@ -572,7 +590,7 @@ export function DbChartView({
                   splits: (_u, _axisIdx, min, max) => {
                     const out: number[] = [];
                     const n = runtimeRef.current?.xLabels.length ?? 0;
-                    const maxTicks = Math.max(2, Math.floor(width / 74));
+                    const maxTicks = Math.max(2, Math.floor((latestWidthRef.current || width) / 74));
                     const step = Math.max(1, Math.ceil(n / maxTicks));
                     for (let i = 0; i < n; i += step) {
                       if (i >= min - 0.5 && i <= max + 0.5) out.push(i);
@@ -603,7 +621,7 @@ export function DbChartView({
                               }
                               return out.length > 0 ? out : [min, max];
                             }
-                            const maxTicks = Math.max(2, Math.floor(width / 74));
+                            const maxTicks = Math.max(2, Math.floor((latestWidthRef.current || width) / 74));
                             const spanDays = Math.max(1, Math.ceil((max - min) / 86_400));
                             const stepDays = Math.max(1, Math.ceil(spanDays / maxTicks));
                             const startDay = Math.ceil(min / 86_400) * 86_400;
@@ -695,18 +713,35 @@ export function DbChartView({
               dataIdx: (u, _si, _closestIdx, xValue) => {
                 const rt = runtimeRef.current;
                 const xs = rt?.scatterXValues;
-                const ys = rt?.series.find((s) => !s.hidden)?.values;
+                const targetSeries = _si > 0 ? rt?.series[_si - 1] : undefined;
+                const chosen =
+                  targetSeries && !targetSeries.hidden
+                    ? targetSeries
+                    : rt?.series.find((s) => !s.hidden);
+                const ys = chosen?.values;
+                const yScale = chosen?.scaleKey ?? 'y';
                 if (!xs || !ys || xs.length === 0) return 0;
                 const cx = u.valToPos(xValue, 'x', true);
-                const cy = (u.cursor.top ?? 0) * (rt?.dpr ?? 1);
+                const pxRatio =
+                  u.over && u.over.clientHeight > 0
+                    ? u.bbox.height / u.over.clientHeight
+                    : (rt?.dpr ?? 1);
+                const cy = u.bbox.top + (u.cursor.top ?? 0) * pxRatio;
                 let best = 0;
                 let bestDist = Infinity;
                 for (let i = 0; i < xs.length; i += 1) {
                   const xv = xs[i];
                   const yv = ys[i];
-                  if (xv === null || xv === undefined || yv === null || yv === undefined) continue;
+                  if (
+                    typeof xv !== 'number' ||
+                    typeof yv !== 'number' ||
+                    !Number.isFinite(xv) ||
+                    !Number.isFinite(yv)
+                  ) {
+                    continue;
+                  }
                   const px = u.valToPos(xv, 'x', true);
-                  const py = u.valToPos(yv, 'y', true);
+                  const py = u.valToPos(yv, yScale, true);
                   const d = Math.hypot(px - cx, py - cy);
                   if (d < bestDist) {
                     bestDist = d;
@@ -803,7 +838,7 @@ export function DbChartView({
               setTooltip(null);
               return;
             }
-            setTooltip(buildTooltipForIdx(u, idx));
+            setTooltip(latestBuildTooltipRef.current(u, idx));
           },
         ],
         setScale: [
@@ -842,7 +877,7 @@ export function DbChartView({
     const onDblClick = () => {
       if (chartType === 'barh' || chartType === 'scatter') return;
       isZoomedRef.current = false;
-      plot.setData(alignedData, true);
+      plot.setData(latestAlignedDataRef.current, true);
     };
     plot.over.addEventListener('pointerenter', onEnter);
     plot.over.addEventListener('pointerleave', onLeave);
@@ -883,6 +918,7 @@ export function DbChartView({
       const w = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
       if (w >= 160 && Math.abs(w - lastSizeRef.current.w) > 1) {
         lastSizeRef.current.w = w;
+        latestWidthRef.current = w;
         plot.setSize({ width: w, height });
       }
     });
@@ -901,6 +937,12 @@ export function DbChartView({
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (canvasRef) canvasRef.current = null;
+    };
+  }, [canvasRef]);
+
   const toggleSeriesVisibility = (key: string) => {
     setHiddenLabels((prev) => {
       const next = new Set(prev);
@@ -913,7 +955,7 @@ export function DbChartView({
   const legendPos = view.legendPos ?? 'top';
   const legendNode =
     legendPos !== 'none' && runtimeSeries.length > 0 ? (
-      <div className={`qe-db-legend is-${legendPos}`} role="list">
+      <div className={`qe-db-legend is-${legendPos}`} role="group" aria-label="图例">
         {runtimeSeries.map((s, idx) => {
           const orig = compiled.series[idx]!;
           const key = `${orig.col}:${orig.label}`;
@@ -921,6 +963,7 @@ export function DbChartView({
             <button
               key={key}
               type="button"
+              aria-pressed={!s.hidden}
               className={`qe-db-legend-item${s.hidden ? ' is-hidden' : ''}`}
               onClick={() => toggleSeriesVisibility(key)}
             >
@@ -983,13 +1026,20 @@ export function DbChartView({
               <div
                 className="qe-db-tooltip"
                 style={{
-                  left: `${Math.max(8, tooltip.left + 14)}px`,
+                  left: `${(() => {
+                    const plotW = tooltip.plotW ?? 0;
+                    const rawLeft = tooltip.left + 14;
+                    if (plotW > 0 && rawLeft + 240 > plotW - 8) {
+                      return Math.max(8, Math.min(tooltip.left - 248, plotW - 248));
+                    }
+                    return Math.max(8, rawLeft);
+                  })()}px`,
                   top: `${Math.max(8, Math.min(height - 96, tooltip.top - 24))}px`,
                 }}
               >
                 <div className="qe-db-tip-title">{tooltip.xLabel}</div>
-                {tooltip.rows.map((r) => (
-                  <div key={r.label} className="qe-db-tip-row">
+                {tooltip.rows.map((r, idx) => (
+                  <div key={`${idx}:${r.label}`} className="qe-db-tip-row">
                     <span className="qe-db-tip-key">
                       <span className="qe-db-tip-swatch" style={{ background: r.color }} />
                       <span className="qe-db-tip-label">{r.label}</span>

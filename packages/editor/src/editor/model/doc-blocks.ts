@@ -88,6 +88,38 @@ export interface DocUndoFrame extends DocUndoCursor {
   value: string;
   ts: number;
   kind: 'typing' | 'boundary';
+  /** True when this frame was captured from an external/CRDT baseline change before a local edit. */
+  remoteAnchor?: boolean;
+}
+
+/**
+ * Three-way UTF-16 text merge preserving both remote and local non-overlapping edits
+ * (and keeping both sides when overlapping edits differ).
+ */
+export function mergeThreeWayText(base: string, remote: string, local: string): string {
+  if (local === base) return remote;
+  if (remote === base) return local;
+  if (local === remote) return local;
+  const l = computeUtf16Splice(base, local);
+  const r = computeUtf16Splice(base, remote);
+  if (!l) return remote;
+  if (!r) return local;
+  const lStart = l.utf16Index;
+  const lEnd = lStart + l.utf16DeleteCount;
+  const rStart = r.utf16Index;
+  const rEnd = rStart + r.utf16DeleteCount;
+  if (lEnd <= rStart) {
+    return remote.slice(0, lStart) + l.insertText + remote.slice(lEnd);
+  }
+  if (rEnd <= lStart) {
+    const delta = r.insertText.length - r.utf16DeleteCount;
+    return remote.slice(0, lStart + delta) + l.insertText + remote.slice(lEnd + delta);
+  }
+  const minS = Math.min(lStart, rStart);
+  const maxE = Math.max(lEnd, rEnd);
+  const rMid = base.slice(minS, rStart) + r.insertText + base.slice(rEnd, maxE);
+  const lMid = base.slice(minS, lStart) + l.insertText + base.slice(lEnd, maxE);
+  return base.slice(0, minS) + (rMid === lMid ? rMid : rMid + lMid) + base.slice(maxE);
 }
 
 export const DOC_UNDO_MAX = 200;

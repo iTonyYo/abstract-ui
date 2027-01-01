@@ -5,6 +5,7 @@
 import { useEffect, useMemo } from 'react';
 import { useAssetUrlResolver } from '../../asset-url-resolver.ts';
 import { rememberImageMeta } from '../../ImageBlock.tsx';
+import { useElementHost } from '../../elements/element-host-context.tsx';
 import {
   buildProgressiveImageUrls,
   markPrefetchedImage,
@@ -19,6 +20,8 @@ export function useBackgroundImagePrefetch(
   imageMediaMeta?: ImageMediaMetaMap,
 ): void {
   const { resolveAssetUrl } = useAssetUrlResolver();
+  const elementHost = useElementHost();
+  const isProtected = Boolean(elementHost?.isProtected);
   const prefetchUrlKey = useMemo(
     () => Array.from(new Set(galleryImages.map((g) => g.src))).join('\0'),
     [galleryImages],
@@ -42,6 +45,10 @@ export function useBackgroundImagePrefetch(
         if (isProtectedEndpoint && resolveAssetUrl) {
           const res = await Promise.resolve(resolveAssetUrl(u)).catch(() => null);
           if (!res) continue;
+          if (cancelled) {
+            if (typeof res !== 'string') res.revoke?.();
+            break;
+          }
           if (typeof res === 'string') {
             effective = res;
           } else {
@@ -65,7 +72,7 @@ export function useBackgroundImagePrefetch(
         concurrency: 2,
         onDimensions: (targetUrl, w, h) => {
           const base = displayToBase.get(targetUrl) ?? targetUrl;
-          rememberImageMeta(base, w, h);
+          rememberImageMeta(base, w, h, !isProtected);
           markPrefetchedImage(base);
         },
         orderUrls: (pending) => {
@@ -99,5 +106,5 @@ export function useBackgroundImagePrefetch(
       stopPrefetch?.();
       for (const r of revokes) r();
     };
-  }, [editorRef, imageMediaMeta, prefetchUrlKey, resolveAssetUrl]);
+  }, [editorRef, imageMediaMeta, isProtected, prefetchUrlKey, resolveAssetUrl]);
 }

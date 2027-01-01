@@ -7,7 +7,8 @@
  * - Large table windowing (`> 150` rows) + optional column summary footer row
  */
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   addTableRow,
   applyRectangularPaste,
@@ -34,10 +35,12 @@ import {
   type LiveInlineNode,
   type ParsedPipeTable,
 } from '@qipao/markdown';
-import { MathFormula } from '../MathFormula.tsx';
+import { getCachedInlineLiveTokens } from '../editor/model/render-meta.ts';
+import { SafeMathFormula } from '../elements/tier1-loaders.tsx';
 import type { EditorLabels } from '../types.ts';
 import { DbCellInput } from './DbCellInput.tsx';
 import { IconClose, IconPlus } from './DbIcons.tsx';
+import { isSurfaceOverlayOccluded } from '../elements/useElementSurfacePortal.ts';
 
 const COL_TYPE_LABELS: Record<DbColumnType, string> = {
   text: '文本',
@@ -62,27 +65,237 @@ const MIN_COL_WIDTH = 52;
 const MAX_COL_WIDTH = 1600;
 const TABLE_WINDOW_THRESHOLD = 150;
 
-function measureVisualTextUnits(text: string): number {
-  const stripped = text
-    .replace(/==(?:🟢|🔴|🔵|🟡|🟣)?[\uFE0F\s]*/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\[\[(?:id:[^|\]]+\|)?([^|\]]+?)(?:\|([^\]]+))?\]\]/g, (_, a: string, b?: string) => b || a)
-    .replace(/[*_~=`]/g, '');
+const HIGHLIGHT_DOT_EMOJIS = ['🟢', '🔴', '🔵', '🟡', '🟣'];
+
+function isVisualWsOrVs16(code: number): boolean {
+  return (
+    code === 0xfe0f ||
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 11 ||
+    code === 12 ||
+    code === 0x00a0 ||
+    code === 0x3000
+  );
+}
+
+function addVisualUnits(str: string, start: number, end: number): number {
   let units = 0;
-  for (const ch of stripped) {
-    const code = ch.codePointAt(0) ?? 0;
+  for (let idx = start; idx < end; ) {
+    const code = str.codePointAt(idx) ?? 0;
     units += code > 0x2e7f ? 1.85 : 1;
+    idx += code > 0xffff ? 2 : 1;
   }
   return units;
 }
 
-function estimateColumnNaturalMinWidth(header: string, cells: ReadonlyArray<string>): number {
+/** Linear O(N) visual width estimator replacing backtracking markdown-stripping regexes. */
+export function measureVisualTextUnits(text: string): number {
+  const len = text.length;
+  let units = 0;
+  let i = 0;
+  let nextCommentClose = -2;
+  let nextWikiClose = -2;
+  let nextCloseBracket = -2;
+  let nextCloseParen = -2;
+  let nextPipe = -2;
+  let nextSecondPipe = -2;
+
+  const getNext = (
+    needle: string,
+    from: number,
+    cached: number,
+  ): number => {
+    if (cached === -1 || cached >= from) return cached;
+    return text.indexOf(needle, from);
+  };
+
+  const consumePlainSlice = (src: string, start: number, end: number) => {
+    let segStart = start;
+    for (let k = start; k < end; k += 1) {
+      const ch = src.charCodeAt(k);
+      if (ch === 42 || ch === 95 || ch === 126 || ch === 61 || ch === 96) {
+        if (k > segStart) units += addVisualUnits(src, segStart, k);
+        segStart = k + 1;
+      }
+    }
+    if (end > segStart) units += addVisualUnits(src, segStart, end);
+  };
+
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+
+    // Strip `==[dot emoji?][\uFE0F\s]*` highlight marker prefix
+    if (ch === 61 && i + 1 < len && text.charCodeAt(i + 1) === 61) {
+      let j = i + 2;
+      for (const em of HIGHLIGHT_DOT_EMOJIS) {
+        if (text.startsWith(em, j)) {
+          j += em.length;
+          break;
+        }
+      }
+      while (j < len && isVisualWsOrVs16(text.charCodeAt(j))) j += 1;
+      i = j;
+      continue;
+    }
+
+    // Strip `<!-- ... -->` HTML comment (including CommonMark §4.6 abrupt closes `<!-->` / `<!--->`).
+    if (ch === 60 && text.startsWith('<!--', i)) {
+      if (text.startsWith('<!-->', i)) {
+        i += 5;
+        continue;
+      }
+      if (text.startsWith('<!--->', i)) {
+        i += 6;
+        continue;
+      }
+      if (nextCommentClose !== -1) {
+        nextCommentClose = getNext('-->', i + 4, nextCommentClose);
+        if (nextCommentClose >= 0) {
+          i = nextCommentClose + 3;
+          continue;
+        }
+      }
+    }
+
+    // Strip `[[(?:id:[^|\]]+\|)?([^|\]]+?)(?:\|([^\]]+))?]]` wikilink keeping alias/target
+    if (nextWikiClose !== -1 && ch === 91 && i + 1 < len && text.charCodeAt(i + 1) === 91) {
+      nextWikiClose = getNext(']]', i + 2, nextWikiClose);
+      if (nextWikiClose >= 0) {
+        nextCloseBracket = getNext(']', i + 2, nextCloseBracket);
+        // Any lone `]` strictly before `]]` disqualifies the regex match in O(1) without slicing.
+        if (nextCloseBracket === nextWikiClose) {
+          nextPipe = getNext('|', i + 2, nextPipe);
+          const firstPipe = nextPipe >= 0 && nextPipe < nextWikiClose ? nextPipe : -1;
+          let valid = false;
+          let shownStart = i + 2;
+          let shownEnd = nextWikiClose;
+          if (firstPipe === -1) {
+            valid = nextWikiClose > i + 2;
+          } else {
+            const hasIdPrefix = firstPipe - (i + 2) > 3 && text.startsWith('id:', i + 2);
+            if (hasIdPrefix) {
+              nextSecondPipe = getNext('|', firstPipe + 1, nextSecondPipe);
+              const secondPipe =
+                nextSecondPipe >= 0 && nextSecondPipe < nextWikiClose ? nextSecondPipe : -1;
+              if (secondPipe === -1) {
+                shownStart = firstPipe + 1;
+                shownEnd = nextWikiClose;
+                valid = shownEnd > shownStart;
+              } else {
+                const primaryLen = secondPipe - (firstPipe + 1);
+                const aliasStart = secondPipe + 1;
+                if (primaryLen > 0 && nextWikiClose > aliasStart) {
+                  shownStart = aliasStart;
+                  shownEnd = nextWikiClose;
+                  valid = true;
+                } else {
+                  // Match non-greedy regex fallback on `[[id:1|a|]]` (`g1="id:1"`, `g2="a|"`).
+                  shownStart = firstPipe + 1;
+                  shownEnd = nextWikiClose;
+                  valid = shownEnd > shownStart;
+                }
+              }
+            } else {
+              const primaryLen = firstPipe - (i + 2);
+              shownStart = firstPipe + 1;
+              shownEnd = nextWikiClose;
+              valid = primaryLen > 0 && shownEnd > shownStart;
+            }
+          }
+          if (valid) {
+            consumePlainSlice(text, shownStart, shownEnd);
+            i = nextWikiClose + 2;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Strip `![alt](url)` keeping `alt`
+    if (
+      nextCloseBracket !== -1 &&
+      nextCloseParen !== -1 &&
+      ch === 33 &&
+      i + 1 < len &&
+      text.charCodeAt(i + 1) === 91
+    ) {
+      nextCloseBracket = getNext(']', i + 2, nextCloseBracket);
+      if (
+        nextCloseBracket >= 0 &&
+        nextCloseBracket + 1 < len &&
+        text.charCodeAt(nextCloseBracket + 1) === 40
+      ) {
+        nextCloseParen = getNext(')', nextCloseBracket + 2, nextCloseParen);
+        if (nextCloseParen >= 0) {
+          consumePlainSlice(text, i + 2, nextCloseBracket);
+          i = nextCloseParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // Strip `[label](url)` keeping `label`
+    if (nextCloseBracket !== -1 && nextCloseParen !== -1 && ch === 91) {
+      nextCloseBracket = getNext(']', i + 1, nextCloseBracket);
+      if (
+        nextCloseBracket > i + 1 &&
+        nextCloseBracket + 1 < len &&
+        text.charCodeAt(nextCloseBracket + 1) === 40
+      ) {
+        nextCloseParen = getNext(')', nextCloseBracket + 2, nextCloseParen);
+        if (nextCloseParen >= 0) {
+          consumePlainSlice(text, i + 1, nextCloseBracket);
+          i = nextCloseParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // Skip formatting punctuation chars `*_~=\``
+    if (ch === 42 || ch === 95 || ch === 126 || ch === 61 || ch === 96) {
+      i += 1;
+      continue;
+    }
+
+    const code = text.codePointAt(i) ?? 0;
+    units += code > 0x2e7f ? 1.85 : 1;
+    i += code > 0xffff ? 2 : 1;
+  }
+  return units;
+}
+
+function estimateColumnNaturalMinWidth(
+  header: string,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  ci: number,
+  sampleIndices?: ReadonlyArray<number>,
+): number {
   let maxUnits = measureVisualTextUnits(header) + 1.5;
-  for (const c of cells) {
-    const u = measureVisualTextUnits(c);
-    if (u > maxUnits) maxUnits = u;
+  if (maxUnits > 34) return 300;
+  if (sampleIndices) {
+    for (const ri of sampleIndices) {
+      const cell = rows[ri]?.[ci] ?? '';
+      if (!cell) continue;
+      const u = measureVisualTextUnits(cell);
+      if (u > maxUnits) {
+        maxUnits = u;
+        if (maxUnits > 34) return 300;
+      }
+    }
+  } else {
+    const limit = Math.min(rows.length, TABLE_WINDOW_THRESHOLD);
+    for (let ri = 0; ri < limit; ri += 1) {
+      const cell = rows[ri]?.[ci] ?? '';
+      if (!cell) continue;
+      const u = measureVisualTextUnits(cell);
+      if (u > maxUnits) {
+        maxUnits = u;
+        if (maxUnits > 34) return 300;
+      }
+    }
   }
   if (maxUnits <= 4.5) return 60;
   if (maxUnits <= 10) return 96;
@@ -91,11 +304,21 @@ function estimateColumnNaturalMinWidth(header: string, cells: ReadonlyArray<stri
   return 300;
 }
 
-function estimateColumnAutoFitWidth(header: string, cells: ReadonlyArray<string>): number {
+function estimateColumnAutoFitWidth(
+  header: string,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  ci: number,
+): number {
   let maxUnits = measureVisualTextUnits(header) + 1.5;
-  for (const c of cells) {
-    const u = measureVisualTextUnits(c);
-    if (u > maxUnits) maxUnits = u;
+  if (maxUnits >= 53) return 460;
+  for (let ri = 0; ri < rows.length; ri += 1) {
+    const cell = rows[ri]?.[ci] ?? '';
+    if (!cell) continue;
+    const u = measureVisualTextUnits(cell);
+    if (u > maxUnits) {
+      maxUnits = u;
+      if (maxUnits >= 53) return 460;
+    }
   }
   return Math.max(MIN_COL_WIDTH, Math.min(460, Math.round(maxUnits * 8.2 + 28)));
 }
@@ -133,7 +356,13 @@ function renderCellInlineNodes(
       case 'code':
         return <code key={key}>{raw.slice(node.innerStart, node.innerEnd)}</code>;
       case 'math':
-        return <MathFormula key={key} tex={raw.slice(node.innerStart, node.innerEnd)} displayMode={false} />;
+        return (
+          <SafeMathFormula
+            key={key}
+            tex={raw.slice(node.innerStart, node.innerEnd)}
+            displayMode={false}
+          />
+        );
       case 'strong':
       case 'em':
       case 'u':
@@ -166,6 +395,15 @@ function renderCellInlineNodes(
               ev.stopPropagation();
               opts.onTagClick?.(node.path);
             }}
+            onKeyDown={(ev) => {
+              if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+              if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                opts.onTagClick?.(node.path);
+              }
+            }}
           >
             {raw.slice(node.start, node.end)}
           </span>
@@ -183,6 +421,17 @@ function renderCellInlineNodes(
                 inPopup: ev.metaKey || ev.ctrlKey,
                 anchor: ev.currentTarget,
               });
+            }}
+            onKeyDown={(ev) => {
+              if (ev.nativeEvent.isComposing || ev.keyCode === 229 || ev.altKey) return;
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                opts.onWikiLinkClick?.(node.target, {
+                  inPopup: ev.metaKey || ev.ctrlKey,
+                  anchor: ev.currentTarget,
+                });
+              }
             }}
           >
             {node.alias || node.target}
@@ -223,7 +472,8 @@ function startWindowPointerDrag(
   pointerId: number,
   onMove: (ev: PointerEvent) => void,
   onEnd: () => void,
-): void {
+  onCancel?: () => void,
+): () => void {
   window.getSelection()?.removeAllRanges();
   const prevBodySelect = document.body.style.userSelect;
   document.body.style.userSelect = 'none';
@@ -232,12 +482,19 @@ function startWindowPointerDrag(
   } catch {
     // ignore synthetic events
   }
-  const finish = () => {
+  let finished = false;
+  const handleMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    onMove(ev);
+  };
+  const cleanupOnly = () => {
+    if (finished) return;
+    finished = true;
     document.body.style.userSelect = prevBodySelect;
     window.getSelection()?.removeAllRanges();
-    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointermove', handleMove);
     window.removeEventListener('pointerup', finish);
-    window.removeEventListener('pointercancel', finish);
+    window.removeEventListener('pointercancel', cancel);
     try {
       if (gripEl.hasPointerCapture?.(pointerId)) {
         gripEl.releasePointerCapture(pointerId);
@@ -245,11 +502,27 @@ function startWindowPointerDrag(
     } catch {
       // ignore
     }
+  };
+  const finish = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId || finished) return;
+    cleanupOnly();
     onEnd();
   };
-  window.addEventListener('pointermove', onMove);
+  const cancel = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId || finished) return;
+    cleanupOnly();
+    onCancel?.();
+  };
+  window.addEventListener('pointermove', handleMove);
   window.addEventListener('pointerup', finish);
-  window.addEventListener('pointercancel', finish);
+  window.addEventListener('pointercancel', cancel);
+  return cleanupOnly;
+}
+
+function isRtlEl(el: HTMLElement | null): boolean {
+  return Boolean(
+    el && typeof window !== 'undefined' && window.getComputedStyle(el).direction === 'rtl',
+  );
 }
 
 function resolveAxisDropSlot(
@@ -257,19 +530,25 @@ function resolveAxisDropSlot(
   clientPos: number,
   tableStart: number,
   fromIndex: number,
+  reversed = false,
 ): { targetIndex: number; indicatorPx: number } {
   const count = spans.length;
   let slot = count;
   for (let i = 0; i < count; i += 1) {
     const s = spans[i]!;
-    if (clientPos < s.start + s.size / 2) {
+    if (reversed ? clientPos > s.start + s.size / 2 : clientPos < s.start + s.size / 2) {
       slot = i;
       break;
     }
   }
   const targetIndex = slot <= fromIndex ? slot : Math.min(count - 1, slot - 1);
-  const line =
-    slot === 0
+  const line = reversed
+    ? slot === 0
+      ? spans[0]!.start + spans[0]!.size - tableStart - 2
+      : slot >= count
+        ? spans[count - 1]!.start - tableStart
+        : spans[slot]!.start + spans[slot]!.size - tableStart - 1
+    : slot === 0
       ? spans[0]!.start - tableStart
       : slot >= count
         ? spans[count - 1]!.start + spans[count - 1]!.size - tableStart - 2
@@ -323,6 +602,10 @@ export function DbTableGrid({
 }: DbTableGridProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
+  const latestTableRef = useRef(table);
+  useLayoutEffect(() => {
+    latestTableRef.current = table;
+  }, [table]);
   const [innerEditingCell, setInnerEditingCell] = useState<{ row: number; col: number } | null>(null);
   const editingCell = controlledEditingCell !== undefined ? controlledEditingCell : innerEditingCell;
   const setEditingCell = useCallback(
@@ -355,8 +638,18 @@ export function DbTableGrid({
     right: false,
   });
   const [expandedAll, setExpandedAll] = useState(false);
-  const [colMenu, setColMenu] = useState<{ col: number; left: number; top: number } | null>(null);
-  const [rowMenu, setRowMenu] = useState<{ row: number; left: number; top: number } | null>(null);
+  const [colMenu, setColMenu] = useState<{
+    col: number;
+    left: number;
+    top: number;
+    scheme?: string;
+  } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    row: number;
+    left: number;
+    top: number;
+    scheme?: string;
+  } | null>(null);
   const [innerShowFilters, setInnerShowFilters] = useState(false);
   const showFilters = controlledShowFilters !== undefined ? controlledShowFilters : innerShowFilters;
   const setShowFilters = useCallback(
@@ -369,6 +662,16 @@ export function DbTableGrid({
   const colMenuRef = useRef<HTMLDivElement | null>(null);
   const rowMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const colMenuCol = colMenu?.col ?? null;
+  useEffect(() => {
+    if (colMenuCol !== null) colMenuRef.current?.focus();
+  }, [colMenuCol]);
+
+  const rowMenuRow = rowMenu?.row ?? null;
+  useEffect(() => {
+    if (rowMenuRow !== null) rowMenuRef.current?.focus();
+  }, [rowMenuRow]);
+
   useEffect(() => {
     if (!colMenu && !rowMenu) return;
     const onDown = (ev: MouseEvent) => {
@@ -380,21 +683,49 @@ export function DbTableGrid({
       setRowMenu(null);
     };
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (ev.key === 'Escape') {
+        const activeMenuEl = colMenu ? colMenuRef.current : rowMenuRef.current;
+        if (isSurfaceOverlayOccluded(activeMenuEl, 10120, { ignoreTransientMenus: true })) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const prevCol = colMenu?.col ?? null;
+        const prevRow = rowMenu?.row ?? null;
         setColMenu(null);
         setRowMenu(null);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const scopeEl = scrollRef.current;
+            if (prevCol !== null) {
+              scopeEl
+                ?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${prevCol}"]`)
+                ?.focus();
+            } else if (prevRow !== null) {
+              scopeEl?.querySelector<HTMLElement>(`[data-table-row-grip="${prevRow}"]`)?.focus();
+            }
+          });
+        }
       }
     };
-    const onScroll = () => {
+    const onScroll = (ev: Event) => {
+      const target = ev.target;
+      if (target instanceof Node && colMenuRef.current?.contains(target)) return;
+      if (
+        document.activeElement instanceof HTMLSelectElement &&
+        colMenuRef.current?.contains(document.activeElement)
+      ) {
+        return;
+      }
       setColMenu(null);
       setRowMenu(null);
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
     };
   }, [colMenu, rowMenu]);
@@ -402,10 +733,15 @@ export function DbTableGrid({
   const openRowMenu = (ri: number, left: number, top: number) => {
     setColMenu(null);
     const menuW = 168;
+    const scheme =
+      tableRef.current?.closest('.qe-root')?.getAttribute('data-color-scheme') ||
+      (typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined) ||
+      undefined;
     setRowMenu({
       row: ri,
       left: Math.max(10, Math.min(window.innerWidth - menuW - 10, left)),
       top: Math.max(10, Math.min(window.innerHeight - 150, top)),
+      scheme,
     });
   };
 
@@ -435,9 +771,14 @@ export function DbTableGrid({
     }
     const r = btn.getBoundingClientRect();
     const menuW = 204;
-    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, r.right - menuW));
+    const rawLeft = isRtlEl(btn) ? r.left : r.right - menuW;
+    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rawLeft));
     const top = Math.min(window.innerHeight - 320, r.bottom + 4);
-    setColMenu({ col: ci, left, top: Math.max(10, top) });
+    const scheme =
+      tableRef.current?.closest('.qe-root')?.getAttribute('data-color-scheme') ||
+      (typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined) ||
+      undefined;
+    setColMenu({ col: ci, left, top: Math.max(10, top), scheme });
   };
 
   const activeFilters = view?.filters ?? [];
@@ -451,8 +792,10 @@ export function DbTableGrid({
     const sc = scrollRef.current;
     if (!sc) return;
     const maxLeft = Math.max(0, sc.scrollWidth - sc.clientWidth);
-    const nextLeft = sc.scrollLeft > 2;
-    const nextRight = maxLeft - sc.scrollLeft > 2;
+    const rtl = isRtlEl(sc);
+    const absScroll = Math.abs(sc.scrollLeft);
+    const nextLeft = rtl ? maxLeft - absScroll > 2 : sc.scrollLeft > 2;
+    const nextRight = rtl ? absScroll > 2 : maxLeft - sc.scrollLeft > 2;
     setScrollEdges((prev) =>
       prev.left === nextLeft && prev.right === nextRight
         ? prev
@@ -472,27 +815,68 @@ export function DbTableGrid({
   }, [raw, liveWidths, updateScrollEdges]);
 
   const colCount = table.headers.length;
-  const allRowIndices = rowIndices ?? table.rows.map((_, i) => i);
+  const allRowIndices = useMemo(
+    () => rowIndices ?? table.rows.map((_, i) => i),
+    [rowIndices, table.rows],
+  );
   const isTruncated =
     !expandedAll &&
     allRowIndices.length > TABLE_WINDOW_THRESHOLD &&
-    !(editingCell && editingCell.row >= TABLE_WINDOW_THRESHOLD);
-  const visibleRowIndices = isTruncated
-    ? allRowIndices.slice(0, TABLE_WINDOW_THRESHOLD)
-    : allRowIndices;
+    !(editingCell && allRowIndices.indexOf(editingCell.row) >= TABLE_WINDOW_THRESHOLD);
+  const visibleRowIndices = useMemo(
+    () => (isTruncated ? allRowIndices.slice(0, TABLE_WINDOW_THRESHOLD) : allRowIndices),
+    [allRowIndices, isTruncated],
+  );
   const rowCount = table.rows.length;
-  const colTypes = resolveColumnTypes(table);
+  const colTypes = useMemo(() => resolveColumnTypes(table), [table]);
+  const summaryLabels = useMemo(
+    () =>
+      table.headers.map((_, ci) => {
+        const colMeta = table.db?.columns?.[String(ci)];
+        const sumType = colMeta?.summary ?? 'none';
+        return sumType === 'none'
+          ? ''
+          : computeSummaryLabel(
+              allRowIndices.map((ri) => table.rows[ri]?.[ci] ?? ''),
+              colTypes[ci] ?? 'text',
+              sumType,
+              { unit: colMeta?.unit, decimals: colMeta?.decimals },
+            );
+      }),
+    [allRowIndices, colTypes, table],
+  );
+  const cellTokensCache = useMemo(() => {
+    if (revealHighlightSyntax) return null;
+    const map = new Map<string, ReturnType<typeof parseInlineLiveTokens>>();
+    for (const ri of visibleRowIndices) {
+      const row = table.rows[ri];
+      if (!row) continue;
+      for (let ci = 0; ci < colCount; ci += 1) {
+        const txt = row[ci] ?? '';
+        if (txt) map.set(`${ri}:${ci}`, getCachedInlineLiveTokens(txt));
+      }
+    }
+    return map;
+  }, [colCount, revealHighlightSyntax, table.rows, visibleRowIndices]);
   const hasSummaryRow = table.headers.some((_, ci) => {
     const s = table.db?.columns?.[String(ci)]?.summary;
     return s && s !== 'none';
   });
 
-  const autoMinWidths = table.headers.map((h, ci) =>
-    estimateColumnNaturalMinWidth(
-      h,
-      table.rows.map((r) => r[ci] ?? ''),
-    ),
-  );
+  const autoMinWidths = useMemo(() => {
+    const sampleIndices =
+      table.rows.length > TABLE_WINDOW_THRESHOLD
+        ? (() => {
+            const set = new Set<number>();
+            for (let i = 0; i < TABLE_WINDOW_THRESHOLD; i += 1) set.add(i);
+            for (const ri of visibleRowIndices) set.add(ri);
+            return Array.from(set);
+          })()
+        : undefined;
+    return table.headers.map((h, ci) =>
+      estimateColumnNaturalMinWidth(h, table.rows, ci, sampleIndices),
+    );
+  }, [table.headers, table.rows, visibleRowIndices]);
 
   const hasPersistedWidths = Boolean(
     table.colWidths?.some((w) => typeof w === 'number' && Number.isFinite(w) && w >= MIN_COL_WIDTH),
@@ -522,34 +906,49 @@ export function DbTableGrid({
     );
   };
 
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => activeDragCleanupRef.current?.(), []);
+
   const handleResizePointerDown = (ci: number, ev: React.PointerEvent<HTMLDivElement>) => {
     if (readOnly || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
     const startX = ev.clientX;
+    const rtl = isRtlEl(tableRef.current);
     const startWidths = snapshotRenderedColWidths();
     let latestWidths = [...startWidths];
     setResizingCol(ci);
     setLiveWidths(latestWidths);
 
-    startWindowPointerDrag(
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = startWindowPointerDrag(
       ev.currentTarget,
       ev.pointerId,
       (moveEv) => {
+        const dx = rtl ? startX - moveEv.clientX : moveEv.clientX - startX;
         const nextW = Math.max(
           MIN_COL_WIDTH,
-          Math.min(MAX_COL_WIDTH, Math.round(startWidths[ci]! + (moveEv.clientX - startX))),
+          Math.min(MAX_COL_WIDTH, Math.round(startWidths[ci]! + dx)),
         );
         if (nextW === latestWidths[ci]) return;
         latestWidths = latestWidths.map((w, idx) => (idx === ci ? nextW : w));
         setLiveWidths(latestWidths);
       },
       () => {
+        activeDragCleanupRef.current = null;
         setResizingCol(null);
         setLiveWidths(null);
-        onChange(serializePipeTable(setTableColumnWidths(table, latestWidths)), {
-          undoKind: 'boundary',
-        });
+        const curTable = latestTableRef.current;
+        if (latestWidths.length === curTable.headers.length) {
+          onChange(serializePipeTable(setTableColumnWidths(curTable, latestWidths)), {
+            undoKind: 'boundary',
+          });
+        }
+      },
+      () => {
+        activeDragCleanupRef.current = null;
+        setResizingCol(null);
+        setLiveWidths(null);
       },
     );
   };
@@ -559,10 +958,7 @@ export function DbTableGrid({
     ev.preventDefault();
     ev.stopPropagation();
     const base = snapshotRenderedColWidths();
-    base[ci] = estimateColumnAutoFitWidth(
-      table.headers[ci] ?? '',
-      table.rows.map((r) => r[ci] ?? ''),
-    );
+    base[ci] = estimateColumnAutoFitWidth(table.headers[ci] ?? '', table.rows, ci);
     onChange(serializePipeTable(setTableColumnWidths(table, base)), { undoKind: 'boundary' });
   };
 
@@ -574,7 +970,8 @@ export function DbTableGrid({
     let started = false;
     let currentTargetCol = fromCol;
 
-    startWindowPointerDrag(
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = startWindowPointerDrag(
       ev.currentTarget,
       ev.pointerId,
       (moveEv) => {
@@ -584,10 +981,15 @@ export function DbTableGrid({
         const sc = scrollRef.current;
         if (!tbl || !sc) return;
         const scRect = sc.getBoundingClientRect();
-        if (sc.scrollWidth > sc.clientWidth) {
-          if (moveEv.clientX < scRect.left + 36) sc.scrollLeft = Math.max(0, sc.scrollLeft - 14);
-          else if (moveEv.clientX > scRect.right - 36) {
-            sc.scrollLeft = Math.min(sc.scrollWidth - sc.clientWidth, sc.scrollLeft + 14);
+        const rtl = isRtlEl(tbl);
+        const maxLeft = Math.max(0, sc.scrollWidth - sc.clientWidth);
+        if (maxLeft > 0) {
+          const minScroll = rtl ? -maxLeft : 0;
+          const maxScroll = rtl ? 0 : maxLeft;
+          if (moveEv.clientX < scRect.left + 36) {
+            sc.scrollLeft = Math.max(minScroll, sc.scrollLeft - 14);
+          } else if (moveEv.clientX > scRect.right - 36) {
+            sc.scrollLeft = Math.min(maxScroll, sc.scrollLeft + 14);
           }
         }
         const ths = Array.from(tbl.querySelectorAll<HTMLTableCellElement>('thead th'));
@@ -600,18 +1002,27 @@ export function DbTableGrid({
           moveEv.clientX,
           tbl.getBoundingClientRect().left,
           fromCol,
+          rtl,
         );
         currentTargetCol = targetIndex;
         setColDrag({ fromCol, targetCol: targetIndex, indicatorX: indicatorPx });
       },
       () => {
+        activeDragCleanupRef.current = null;
         setColDrag(null);
         if (started && currentTargetCol !== fromCol) {
-          setEditingCell(null);
-          onChange(serializePipeTable(moveTableColumn(table, fromCol, currentTargetCol)), {
-            undoKind: 'boundary',
-          });
+          const curTable = latestTableRef.current;
+          if (fromCol < curTable.headers.length && currentTargetCol < curTable.headers.length) {
+            setEditingCell(null);
+            onChange(serializePipeTable(moveTableColumn(curTable, fromCol, currentTargetCol)), {
+              undoKind: 'boundary',
+            });
+          }
         }
+      },
+      () => {
+        activeDragCleanupRef.current = null;
+        setColDrag(null);
       },
     );
   };
@@ -625,7 +1036,8 @@ export function DbTableGrid({
     let started = false;
     let currentTargetRow = fromRow;
 
-    startWindowPointerDrag(
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = startWindowPointerDrag(
       gripEl,
       ev.pointerId,
       (moveEv) => {
@@ -650,40 +1062,54 @@ export function DbTableGrid({
         setRowDrag({ fromRow, targetRow: currentTargetRow, indicatorY: indicatorPx });
       },
       () => {
+        activeDragCleanupRef.current = null;
         setRowDrag(null);
         if (started && currentTargetRow !== fromRow) {
-          setEditingCell(null);
-          onChange(serializePipeTable(moveTableRow(table, fromRow, currentTargetRow)), {
-            undoKind: 'boundary',
-          });
+          const curTable = latestTableRef.current;
+          if (fromRow < curTable.rows.length && currentTargetRow < curTable.rows.length) {
+            setEditingCell(null);
+            onChange(serializePipeTable(moveTableRow(curTable, fromRow, currentTargetRow)), {
+              undoKind: 'boundary',
+            });
+          }
         } else if (!started) {
           if (rowMenu?.row === fromRow) setRowMenu(null);
           else {
             const r = gripEl.getBoundingClientRect();
-            openRowMenu(fromRow, r.right + 4, r.top);
+            const isRtl =
+              typeof getComputedStyle === 'function' && getComputedStyle(gripEl).direction === 'rtl';
+            const x = isRtl ? Math.round(r.left - 172) : Math.round(r.right + 4);
+            openRowMenu(fromRow, x, Math.round(r.top));
           }
         }
+      },
+      () => {
+        activeDragCleanupRef.current = null;
+        setRowDrag(null);
       },
     );
   };
 
   const navigateFromCell = (curRow: number, curCol: number, dRow: number, dCol: number) => {
+    const posInList = curRow === -1 ? -1 : allRowIndices.indexOf(curRow);
+    const totalPositions = allRowIndices.length;
+    const toRow = (pos: number): number => (pos === -1 ? -1 : allRowIndices[pos]!);
     if (dCol !== 0) {
       let nextCol = curCol + dCol;
-      let nextRow = curRow;
+      let nextPos = posInList;
       if (nextCol >= colCount) {
         nextCol = 0;
-        nextRow = curRow + 1;
+        nextPos = posInList + 1;
       } else if (nextCol < 0) {
         nextCol = colCount - 1;
-        nextRow = curRow - 1;
+        nextPos = posInList - 1;
       }
-      if (nextRow >= -1 && nextRow < rowCount) {
-        setEditingCell({ row: nextRow, col: nextCol });
-      } else if (nextRow >= rowCount && onExitBelow) {
+      if (nextPos >= -1 && nextPos < totalPositions) {
+        setEditingCell({ row: toRow(nextPos), col: nextCol });
+      } else if (nextPos >= totalPositions && onExitBelow) {
         setEditingCell(null);
         onExitBelow();
-      } else if (nextRow < -1 && onExitAbove) {
+      } else if (nextPos < -1 && onExitAbove) {
         setEditingCell(null);
         onExitAbove();
       } else {
@@ -691,13 +1117,13 @@ export function DbTableGrid({
       }
       return;
     }
-    const nextRow = curRow + dRow;
-    if (nextRow >= -1 && nextRow < rowCount) {
-      setEditingCell({ row: nextRow, col: curCol });
-    } else if (nextRow >= rowCount && onExitBelow) {
+    const nextPos = posInList + dRow;
+    if (nextPos >= -1 && nextPos < totalPositions) {
+      setEditingCell({ row: toRow(nextPos), col: curCol });
+    } else if (nextPos >= totalPositions && onExitBelow) {
       setEditingCell(null);
       onExitBelow();
-    } else if (nextRow < -1 && onExitAbove) {
+    } else if (nextPos < -1 && onExitAbove) {
       setEditingCell(null);
       onExitAbove();
     } else {
@@ -757,7 +1183,7 @@ export function DbTableGrid({
       !revealHighlightSyntax && cellText
         ? renderCellInlineNodes(
             cellText,
-            parseInlineLiveTokens(cellText),
+            cellTokensCache?.get(`${ri}:${ci}`) ?? getCachedInlineLiveTokens(cellText),
             { onTagClick, onWikiLinkClick },
             `c-${ri}-${ci}`,
           )
@@ -777,6 +1203,13 @@ export function DbTableGrid({
         }}
         onKeyDown={(ev) => {
           if (readOnly) return;
+          if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+          if (
+            ev.target !== ev.currentTarget &&
+            (ev.target as HTMLElement | null)?.closest('a, button, [role="button"], [role="link"]')
+          ) {
+            return;
+          }
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             setEditingCell({ row: ri, col: ci });
@@ -849,6 +1282,7 @@ export function DbTableGrid({
                   type="text"
                   className="qe-db-mini-filter-input"
                   data-db-local-input=""
+                  aria-label="筛选值"
                   value={f.value ?? ''}
                   placeholder="值"
                   onChange={(ev) => updateFilter(idx, { value: ev.currentTarget.value })}
@@ -927,15 +1361,21 @@ export function DbTableGrid({
                         onClick={(ev) => ev.stopPropagation()}
                         onPointerDown={(ev) => handleColGripPointerDown(ci, ev)}
                         onKeyDown={(ev) => {
-                          if (ev.key === 'ArrowLeft' && ci > 0) {
+                          if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+                          if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+                            const rtl = isRtlEl(ev.currentTarget);
+                            const delta = ev.key === 'ArrowLeft' ? (rtl ? 1 : -1) : rtl ? -1 : 1;
+                            const targetCi = ci + delta;
+                            if (targetCi < 0 || targetCi >= colCount) return;
                             ev.preventDefault();
-                            onChange(serializePipeTable(moveTableColumn(table, ci, ci - 1)), {
+                            const hostEl = ev.currentTarget.closest('.qe-table-wrap');
+                            onChange(serializePipeTable(moveTableColumn(table, ci, targetCi)), {
                               undoKind: 'boundary',
                             });
-                          } else if (ev.key === 'ArrowRight' && ci < colCount - 1) {
-                            ev.preventDefault();
-                            onChange(serializePipeTable(moveTableColumn(table, ci, ci + 1)), {
-                              undoKind: 'boundary',
+                            window.requestAnimationFrame(() => {
+                              (hostEl?.querySelector(`[data-table-col-grip="${targetCi}"]`) as HTMLElement | null)?.focus({
+                                preventScroll: true,
+                              });
                             });
                           }
                         }}
@@ -1029,15 +1469,38 @@ export function DbTableGrid({
                             onClick={(ev) => ev.stopPropagation()}
                             onPointerDown={(ev) => handleRowGripPointerDown(ri, ev)}
                             onKeyDown={(ev) => {
-                              if (ev.key === 'ArrowUp' && ri > 0) {
+                              if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+                              if (ev.key === 'Enter' || ev.key === ' ') {
                                 ev.preventDefault();
-                                onChange(serializePipeTable(moveTableRow(table, ri, ri - 1)), {
+                                ev.stopPropagation();
+                                const rect = ev.currentTarget.getBoundingClientRect();
+                                const x = isRtlEl(ev.currentTarget)
+                                  ? Math.round(rect.left - 174)
+                                  : Math.round(rect.right + 6);
+                                openRowMenu(ri, x, Math.round(rect.top));
+                              } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+                                if (activeSort) return;
+                                const visPos = allRowIndices.indexOf(ri);
+                                if (visPos < 0) return;
+                                const delta = ev.key === 'ArrowUp' ? -1 : 1;
+                                const targetPos = visPos + delta;
+                                if (targetPos < 0 || targetPos >= allRowIndices.length) return;
+                                const targetRi = allRowIndices[targetPos]!;
+                                ev.preventDefault();
+                                const hostEl = ev.currentTarget.closest('.qe-table-wrap');
+                                const needsExpand = isTruncated && targetPos >= visibleRowIndices.length;
+                                if (needsExpand) setExpandedAll(true);
+                                onChange(serializePipeTable(moveTableRow(table, ri, targetRi)), {
                                   undoKind: 'boundary',
                                 });
-                              } else if (ev.key === 'ArrowDown' && ri < rowCount - 1) {
-                                ev.preventDefault();
-                                onChange(serializePipeTable(moveTableRow(table, ri, ri + 1)), {
-                                  undoKind: 'boundary',
+                                const focusTarget = () => {
+                                  (hostEl?.querySelector(`[data-table-row-grip="${targetRi}"]`) as HTMLElement | null)?.focus({
+                                    preventScroll: true,
+                                  });
+                                };
+                                window.requestAnimationFrame(() => {
+                                  if (needsExpand) window.requestAnimationFrame(focusTarget);
+                                  else focusTarget();
                                 });
                               }
                             }}
@@ -1079,17 +1542,7 @@ export function DbTableGrid({
               <tfoot>
                 <tr className="qe-db-summary-row">
                   {table.headers.map((_, ci) => {
-                    const colMeta = table.db?.columns?.[String(ci)];
-                    const sumType = colMeta?.summary ?? 'none';
-                    const text =
-                      sumType === 'none'
-                        ? ''
-                        : computeSummaryLabel(
-                            allRowIndices.map((ri) => table.rows[ri]?.[ci] ?? ''),
-                            colTypes[ci] ?? 'text',
-                            sumType,
-                            { unit: colMeta?.unit, decimals: colMeta?.decimals },
-                          );
+                    const text = summaryLabels[ci] ?? '';
                     return (
                       <td
                         key={ci}
@@ -1133,27 +1586,65 @@ export function DbTableGrid({
         </div>
       )}
 
-      {rowMenu !== null && !readOnly && (
+      {rowMenu !== null && !readOnly && typeof document !== 'undefined' && createPortal(
         <div
           ref={rowMenuRef}
-          className="qe-db-col-menu qe-db-row-menu"
+          className="qe-root qe-db-col-menu qe-db-row-menu"
+          data-color-scheme={rowMenu.scheme}
           data-db-ui=""
-          role="menu"
+          tabIndex={-1}
+          data-qpw-escape-guard=""
           aria-label={`第 ${rowMenu.row + 1} 行菜单`}
           style={{ left: `${rowMenu.left}px`, top: `${rowMenu.top}px` }}
+          onKeyDown={(ev) => {
+            if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+            if (ev.key === 'Tab') {
+              const prevRow = rowMenu.row;
+              setRowMenu(null);
+              scrollRef.current?.querySelector<HTMLElement>(`[data-table-row-grip="${prevRow}"]`)?.focus();
+              return;
+            }
+            const items = Array.from(
+              ev.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
+            );
+            if (items.length === 0) return;
+            const curIdx = items.indexOf(document.activeElement as HTMLElement);
+            if (ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              items[(curIdx + 1 + items.length) % items.length]?.focus();
+            } else if (ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              items[curIdx <= 0 ? items.length - 1 : curIdx - 1]?.focus();
+            } else if (ev.key === 'Home') {
+              ev.preventDefault();
+              items[0]?.focus();
+            } else if (ev.key === 'End') {
+              ev.preventDefault();
+              items[items.length - 1]?.focus();
+            }
+          }}
         >
-          <div className="qe-db-col-menu-title">第 {rowMenu.row + 1} 行</div>
-          <div className="qe-db-col-menu-sec">
+          <div id="qe-db-row-menu-title" className="qe-db-col-menu-title">第 {rowMenu.row + 1} 行</div>
+          <div role="menu" aria-labelledby="qe-db-row-menu-title">
+          <div className="qe-db-col-menu-sec" role="group">
             <button
               type="button"
               role="menuitem"
               className="qe-db-menu-item"
-              onClick={() => {
-                onChange(serializePipeTable(insertTableRowAt(table, rowMenu.row)), {
-                  undoKind: 'boundary',
-                });
-                setRowMenu(null);
-              }}
+                onClick={() => {
+                  const r = rowMenu.row;
+                  if (r < 0 || r >= table.rows.length) {
+                    setRowMenu(null);
+                    return;
+                  }
+                  onChange(serializePipeTable(insertTableRowAt(table, r)), {
+                    undoKind: 'boundary',
+                  });
+                  setRowMenu(null);
+                  requestAnimationFrame(() => {
+                    scrollRef.current?.querySelector<HTMLElement>(`[data-table-row-grip="${r}"]`)?.focus();
+                  });
+                }}
             >
               在上方插入行
             </button>
@@ -1162,10 +1653,18 @@ export function DbTableGrid({
               role="menuitem"
               className="qe-db-menu-item"
               onClick={() => {
-                onChange(serializePipeTable(insertTableRowAt(table, rowMenu.row + 1)), {
+                const r = rowMenu.row;
+                if (r < 0 || r >= table.rows.length) {
+                  setRowMenu(null);
+                  return;
+                }
+                onChange(serializePipeTable(insertTableRowAt(table, r + 1)), {
                   undoKind: 'boundary',
                 });
                 setRowMenu(null);
+                requestAnimationFrame(() => {
+                  scrollRef.current?.querySelector<HTMLElement>(`[data-table-row-grip="${r}"]`)?.focus();
+                });
               }}
             >
               在下方插入行
@@ -1175,53 +1674,145 @@ export function DbTableGrid({
               role="menuitem"
               className="qe-db-menu-item"
               onClick={() => {
+                const r = rowMenu.row;
+                if (r < 0 || r >= table.rows.length) {
+                  setRowMenu(null);
+                  return;
+                }
                 onChange(serializePipeTable(addTableRow(table)), { undoKind: 'boundary' });
                 setRowMenu(null);
+                requestAnimationFrame(() => {
+                  scrollRef.current?.querySelector<HTMLElement>(`[data-table-row-grip="${r}"]`)?.focus();
+                });
               }}
             >
               在末尾追加行
             </button>
           </div>
-          <div className="qe-db-col-menu-sec">
+          <div className="qe-db-col-menu-sec" role="group">
             <button
               type="button"
               role="menuitem"
               className="qe-db-menu-item is-danger"
               onClick={() => {
+                if (rowMenu.row < 0 || rowMenu.row >= table.rows.length) {
+                  setRowMenu(null);
+                  return;
+                }
+                const nextRow = Math.max(0, Math.min(rowMenu.row, table.rows.length - 2));
                 onChange(serializePipeTable(removeTableRow(table, rowMenu.row)), {
                   undoKind: 'boundary',
                 });
                 setRowMenu(null);
+                requestAnimationFrame(() => {
+                  const nextGrip = scrollRef.current?.querySelector<HTMLElement>(
+                    `[data-table-row-grip="${nextRow}"]`,
+                  );
+                  if (nextGrip) {
+                    nextGrip.focus();
+                    return;
+                  }
+                  scrollRef.current
+                    ?.querySelector<HTMLElement>('[data-table-col-menu-btn="0"], [role="textbox"]')
+                    ?.focus();
+                });
               }}
             >
               删除此行
             </button>
           </div>
-        </div>
+          </div>
+        </div>,
+        document.body,
       )}
 
-      {colMenu !== null && !readOnly && (
+      {colMenu !== null && !readOnly && typeof document !== 'undefined' && createPortal(
         <div
           ref={colMenuRef}
-          className="qe-db-col-menu"
+          className="qe-root qe-db-col-menu"
+          data-color-scheme={colMenu.scheme}
           data-db-ui=""
-          role="menu"
-          aria-label={`第 ${colMenu.col + 1} 列菜单`}
+          role="dialog"
+          tabIndex={-1}
+          data-qpw-escape-guard=""
+          aria-label={`第 ${colMenu.col + 1} 列设置`}
           style={{ left: `${colMenu.left}px`, top: `${colMenu.top}px` }}
+          onKeyDown={(ev) => {
+            if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+            if (ev.key === 'Tab') {
+              const focusables = Array.from(
+                ev.currentTarget.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                ),
+              );
+              if (focusables.length > 0) {
+                const first = focusables[0]!;
+                const last = focusables[focusables.length - 1]!;
+                const active = document.activeElement as HTMLElement | null;
+                const outsideOrContainer =
+                  !active || active === ev.currentTarget || !ev.currentTarget.contains(active);
+                if (ev.shiftKey && (outsideOrContainer || active === first)) {
+                  ev.preventDefault();
+                  last.focus();
+                } else if (!ev.shiftKey && (outsideOrContainer || active === last)) {
+                  ev.preventDefault();
+                  first.focus();
+                }
+              }
+              return;
+            }
+            if (ev.target instanceof HTMLSelectElement) return;
+            if (
+              ev.key !== 'ArrowDown' &&
+              ev.key !== 'ArrowUp' &&
+              ev.key !== 'Home' &&
+              ev.key !== 'End'
+            ) {
+              return;
+            }
+            const menuSec = (ev.target as Element | null)?.closest?.('[role="menu"]');
+            const scope = menuSec ?? ev.currentTarget;
+            const items = Array.from(
+              scope.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
+            );
+            if (items.length === 0) return;
+            const curIdx = items.indexOf(document.activeElement as HTMLElement);
+            if (ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              items[(curIdx + 1 + items.length) % items.length]?.focus();
+            } else if (ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              items[curIdx <= 0 ? items.length - 1 : curIdx - 1]?.focus();
+            } else if (ev.key === 'Home') {
+              ev.preventDefault();
+              items[0]?.focus();
+            } else if (ev.key === 'End') {
+              ev.preventDefault();
+              items[items.length - 1]?.focus();
+            }
+          }}
         >
           <div className="qe-db-col-menu-title">
             {table.headers[colMenu.col] || `列 ${colMenu.col + 1}`}
           </div>
 
           {onUpdateView && (
-            <div className="qe-db-col-menu-sec">
+            <div className="qe-db-col-menu-sec" role="menu" aria-label="排序操作">
               <button
                 type="button"
                 role="menuitem"
                 className={`qe-db-menu-item${activeSort?.col === colMenu.col && activeSort.dir === 'asc' ? ' is-active' : ''}`}
                 onClick={() => {
-                  onUpdateView({ sort: { col: colMenu.col, dir: 'asc' } });
+                  const c = colMenu.col;
+                  if (c < 0 || c >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
+                  onUpdateView({ sort: { col: c, dir: 'asc' } });
                   setColMenu(null);
+                  requestAnimationFrame(() => {
+                    scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c}"]`)?.focus();
+                  });
                 }}
               >
                 升序排列 ↑
@@ -1231,8 +1822,16 @@ export function DbTableGrid({
                 role="menuitem"
                 className={`qe-db-menu-item${activeSort?.col === colMenu.col && activeSort.dir === 'desc' ? ' is-active' : ''}`}
                 onClick={() => {
-                  onUpdateView({ sort: { col: colMenu.col, dir: 'desc' } });
+                  const c = colMenu.col;
+                  if (c < 0 || c >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
+                  onUpdateView({ sort: { col: c, dir: 'desc' } });
                   setColMenu(null);
+                  requestAnimationFrame(() => {
+                    scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c}"]`)?.focus();
+                  });
                 }}
               >
                 降序排列 ↓
@@ -1243,8 +1842,16 @@ export function DbTableGrid({
                   role="menuitem"
                   className="qe-db-menu-item"
                   onClick={() => {
+                    const c = colMenu.col;
+                    if (c < 0 || c >= table.headers.length) {
+                      setColMenu(null);
+                      return;
+                    }
                     onUpdateView({ sort: null });
                     setColMenu(null);
+                    requestAnimationFrame(() => {
+                      scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c}"]`)?.focus();
+                    });
                   }}
                 >
                   清除排序
@@ -1260,9 +1867,13 @@ export function DbTableGrid({
                 className="qe-db-mini-type-select"
                 aria-label={`第 ${colMenu.col + 1} 列类型`}
                 value={colTypes[colMenu.col] ?? 'text'}
-                onChange={(ev) =>
-                  updateColMeta(colMenu.col, { type: ev.currentTarget.value as DbColumnType })
-                }
+                onChange={(ev) => {
+                  if (colMenu.col < 0 || colMenu.col >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
+                  updateColMeta(colMenu.col, { type: ev.currentTarget.value as DbColumnType });
+                }}
               >
                 {DB_COLUMN_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -1277,9 +1888,13 @@ export function DbTableGrid({
                 className="qe-db-mini-type-select"
                 aria-label={`第 ${colMenu.col + 1} 列汇总`}
                 value={table.db?.columns?.[String(colMenu.col)]?.summary ?? 'none'}
-                onChange={(ev) =>
-                  updateColMeta(colMenu.col, { summary: ev.currentTarget.value as DbSummaryType })
-                }
+                onChange={(ev) => {
+                  if (colMenu.col < 0 || colMenu.col >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
+                  updateColMeta(colMenu.col, { summary: ev.currentTarget.value as DbSummaryType });
+                }}
               >
                 {(Object.keys(SUMMARY_LABELS) as DbSummaryType[]).map((s) => (
                   <option key={s} value={s}>
@@ -1290,19 +1905,27 @@ export function DbTableGrid({
             </label>
           </div>
 
-          <div className="qe-db-col-menu-sec">
+          <div className="qe-db-col-menu-sec" role="menu" aria-label="列操作">
             <button
               type="button"
               role="menuitem"
               className="qe-db-menu-item"
               onClick={() => {
+                const c = colMenu.col;
+                if (c < 0 || c >= table.headers.length) {
+                  setColMenu(null);
+                  return;
+                }
                 onChange(
                   serializePipeTable(
-                    insertTableColumnAt(table, colMenu.col, `列 ${table.headers.length + 1}`),
+                    insertTableColumnAt(table, c, `列 ${table.headers.length + 1}`),
                   ),
                   { undoKind: 'boundary' },
                 );
                 setColMenu(null);
+                requestAnimationFrame(() => {
+                  scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c + 1}"]`)?.focus();
+                });
               }}
             >
               在左侧插入列
@@ -1312,13 +1935,21 @@ export function DbTableGrid({
               role="menuitem"
               className="qe-db-menu-item"
               onClick={() => {
+                const c = colMenu.col;
+                if (c < 0 || c >= table.headers.length) {
+                  setColMenu(null);
+                  return;
+                }
                 onChange(
                   serializePipeTable(
-                    insertTableColumnAt(table, colMenu.col + 1, `列 ${table.headers.length + 1}`),
+                    insertTableColumnAt(table, c + 1, `列 ${table.headers.length + 1}`),
                   ),
                   { undoKind: 'boundary' },
                 );
                 setColMenu(null);
+                requestAnimationFrame(() => {
+                  scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c}"]`)?.focus();
+                });
               }}
             >
               在右侧插入列
@@ -1329,10 +1960,18 @@ export function DbTableGrid({
                 role="menuitem"
                 className="qe-db-menu-item"
                 onClick={() => {
+                  const c = colMenu.col;
+                  if (c < 0 || c >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
                   onChange(serializePipeTable(setTableColumnWidths(table, null)), {
                     undoKind: 'boundary',
                   });
                   setColMenu(null);
+                  requestAnimationFrame(() => {
+                    scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${c}"]`)?.focus();
+                  });
                 }}
               >
                 恢复自适应列宽
@@ -1344,17 +1983,26 @@ export function DbTableGrid({
                 role="menuitem"
                 className="qe-db-menu-item is-danger"
                 onClick={() => {
+                  if (colMenu.col < 0 || colMenu.col >= table.headers.length) {
+                    setColMenu(null);
+                    return;
+                  }
+                  const nextCol = Math.max(0, Math.min(colMenu.col, table.headers.length - 2));
                   onChange(serializePipeTable(removeTableColumn(table, colMenu.col)), {
                     undoKind: 'boundary',
                   });
                   setColMenu(null);
+                  requestAnimationFrame(() => {
+                    scrollRef.current?.querySelector<HTMLElement>(`[data-table-col-menu-btn="${nextCol}"]`)?.focus();
+                  });
                 }}
               >
                 删除此列
               </button>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

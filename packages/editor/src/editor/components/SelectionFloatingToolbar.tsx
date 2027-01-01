@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { AnnotationAnchorRect, AnnotationDraft, EditorAnnotation } from '../../types.ts';
 import type { EditorSession } from '../model/session-store.ts';
 import {
@@ -26,6 +27,10 @@ import {
   extractSelectionMarkdownFromDom,
   isInsideEmbeddedNonMarkdownControl,
 } from '../dom/clipboard-selection.ts';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from '../../elements/useElementSurfacePortal.ts';
 
 interface SelectionFabState {
   top: number;
@@ -51,6 +56,7 @@ export interface SelectionFloatingToolbarProps {
   onRequestTagSelection?: (draft: AnnotationDraft, anchorRect: AnnotationAnchorRect) => void;
   annotations?: ReadonlyArray<EditorAnnotation>;
   onAnnotationClick?: (annotation: EditorAnnotation, anchorRect: AnnotationAnchorRect) => void;
+  colorScheme?: 'dark' | 'light';
 }
 
 const FORMAT_BUTTONS = [
@@ -105,6 +111,7 @@ export function SelectionFloatingToolbar({
   onRequestTagSelection,
   annotations,
   onAnnotationClick,
+  colorScheme,
 }: SelectionFloatingToolbarProps) {
   const { doc, blockOffsets, mode, readOnly, getLatestValue } = session;
   const [selectionFab, setSelectionFab] = useState<SelectionFabState | null>(null);
@@ -113,6 +120,7 @@ export function SelectionFloatingToolbar({
   const prevTextRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const hasFabRef = useRef(false);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
   const rangeMetaCacheRef = useRef<{
     blocks: typeof doc.blocks;
     sc: Node;
@@ -146,7 +154,15 @@ export function SelectionFloatingToolbar({
   useEffect(() => {
     if (!openColorMenu) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') { ev.stopPropagation(); setOpenColorMenu(null); }
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        const el = toolbarRef.current;
+        const myZ = el ? getOverlayNodeTopStackZ(el) : 10115;
+        if (isSurfaceOverlayOccluded(el, myZ, { ignoreTransientMenus: true })) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        setOpenColorMenu(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
@@ -173,15 +189,6 @@ export function SelectionFloatingToolbar({
       }
     };
   }, [dismissRef]);
-
-  useEffect(() => {
-    if (!openColorMenu) return;
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') { ev.stopPropagation(); setOpenColorMenu(null); }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [openColorMenu]);
 
   useEffect(() => {
     if (!toolbarActive) {
@@ -340,11 +347,13 @@ export function SelectionFloatingToolbar({
   const spaceBelow = selectionFab.below ? vh - selectionFab.top - 60 : vh - selectionFab.top - 24;
   const colorMenuBelow = selectionFab.below || (spaceAbove < 350 && spaceBelow > spaceAbove);
   const colorMenuStyle = { maxHeight: `${Math.max(120, Math.min(360, Math.floor((colorMenuBelow ? spaceBelow : spaceAbove) - 8)))}px` };
-  return (
+  const toolbarNode = (
     <div
+      ref={toolbarRef}
       role="toolbar"
       aria-label="选区操作工具栏"
-      className={`qe-selection-toolbar${selectionFab.below ? ' is-below' : ''}`}
+      className={`qe-root qe-selection-toolbar${selectionFab.below ? ' is-below' : ''}`}
+      data-color-scheme={colorScheme}
       data-md-selection-toolbar=""
       style={{ top: `${selectionFab.top}px`, left: `${selectionFab.left}px` }}
       onMouseDown={(ev) => ev.preventDefault()}
@@ -511,4 +520,5 @@ export function SelectionFloatingToolbar({
       })()}
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(toolbarNode, document.body) : toolbarNode;
 }

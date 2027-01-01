@@ -3,6 +3,7 @@
  * HR, Comment, Attachment, Image Row, Image) routed through lazy three-gate `ElementBlockSlot`.
  */
 
+import { memo, Suspense, useCallback } from 'react';
 import {
   isRawPhotoUrl,
   isSafeLiveUrl,
@@ -10,19 +11,32 @@ import {
   type LiveInlineNode,
 } from '@qipao/markdown';
 import {
+  getMermaidCoreEngine,
   parseElementAttachmentLine,
   parseElementFencedBlock,
   type ElementViewMode,
 } from '@qipao/element-sdk';
 import { ImageBlock, type ImageDimMap } from '../../ImageBlock.tsx';
 import { AttachmentBlock } from '../../AttachmentBlock.tsx';
-import { isVideoMediaUrl, isWhiteboardCodeBlock } from '../../elements/element-media-utils.ts';
-import { ElementBlockSlot } from '../../elements/ElementBlockSlot.tsx';
+import { isElementEnabledInHost, useElementHost } from '../../elements/element-host-context.tsx';
+import {
+  isMermaidCodeBlock,
+  isVideoMediaUrl,
+  isWhiteboardCodeBlock,
+  parseMermaidFence,
+} from '../../elements/element-media-utils.ts';
+import {
+  readMermaidMirrorSync,
+  readMermaidUiPrefs,
+} from '../../elements/mermaid-cache.ts';
+import { ElementBlockSlot, ElementErrorBoundary } from '../../elements/ElementBlockSlot.tsx';
 import { Tier2SandboxWidget } from '../../elements/Tier2SandboxWidget.tsx';
 import {
+  Tier1Mermaid,
   Tier1TableEditor,
   Tier1Whiteboard,
 } from '../../elements/tier1-loaders.tsx';
+import { CodeBlockView } from './BlockSubViews.tsx';
 import type { ImageExportMetadata } from '../../whiteboard-export.ts';
 import type { DbFloatingPanelParams, EditorLabels } from '../../types.ts';
 import {
@@ -119,35 +133,146 @@ function makeImageProps(
 }
 
 /**
+ * Local host-context subscriber so plain-paragraph `EditorBlockRow` `React.memo` stays untouched.
+ * Degrades cleanly to highlighted `CodeBlockView` when `qipao.mermaid` is disabled or no
+ * sandbox bridge is mounted (e.g. `guide.qipao.world`).
+ */
+function MermaidSuspenseFallback({
+  raw,
+  blockKey,
+  isProtected,
+}: {
+  raw: string;
+  blockKey: string;
+  isProtected: boolean;
+}) {
+  const prefs = readMermaidUiPrefs(blockKey, isProtected);
+  const body = parseMermaidFence(raw)?.body ?? '';
+  const expectedFp = body.trim() ? getMermaidCoreEngine().fingerprint(body).fp : undefined;
+  const mirror = expectedFp ? readMermaidMirrorSync(blockKey, expectedFp, isProtected) : null;
+  return (
+    <div
+      className="qe-el-frame"
+      style={{ height: `${prefs.noteHeight}px` }}
+      aria-busy={mirror ? undefined : 'true'}
+    >
+      <div className="qe-mermaid-stage" data-mermaid-ready="0">
+        {mirror ? (
+          <img
+            data-mermaid-mirror="1"
+            src={mirror}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MermaidBlockSwitch({
+  p,
+  blockKey,
+}: {
+  p: TryRenderWidgetProps;
+  blockKey: string;
+}) {
+  const host = useElementHost();
+  const enabled = isElementEnabledInHost(host, 'qipao.mermaid') && Boolean(host?.renderSandboxElement);
+  if (!enabled) {
+    return (
+      <div
+        className={`qe-block-row${p.flashCls}`}
+        data-kind="code"
+        data-block-index={p.index}
+        data-md-flash={p.flashAttr}
+      >
+        <CodeBlockView
+          raw={p.block.raw}
+          labels={p.labels}
+          onClick={(ev) => p.callbacks.enterBlock(p.index, ev)}
+          onDelete={!p.readOnly ? () => p.callbacks.deleteBlock(p.index) : undefined}
+        />
+      </div>
+    );
+  }
+  const skipDiskCache = Boolean(host?.isProtected || host?.isGuest);
+  return (
+    <div
+      className={`qe-block-row${p.flashCls}`}
+      data-kind="mermaid"
+      data-block-index={p.index}
+      data-md-flash={p.flashAttr}
+    >
+      <ElementErrorBoundary fallbackTitle="Mermaid 图表">
+        <Suspense
+          fallback={
+            <MermaidSuspenseFallback
+              raw={p.block.raw}
+              blockKey={blockKey}
+              isProtected={skipDiskCache}
+            />
+          }
+        >
+          <Tier1Mermaid
+            raw={p.block.raw}
+            blockIndex={p.index}
+            blockKey={blockKey}
+            readOnly={p.readOnly}
+            colorScheme={p.colorScheme}
+            themePalette={p.themePalette}
+            editorStyle={p.editorStyle}
+            tagCount={p.standaloneImageMeta?.tagCount ?? 0}
+            onTag={
+              !p.readOnly && (p.hasRequestTag || p.hasAnnotationClick)
+                ? (el) =>
+                    p.callbacks.onImageOpenOrTag(
+                      p.index,
+                      undefined,
+                      'Mermaid 图表',
+                      p.block.raw,
+                      0,
+                      p.block.raw.length,
+                      el,
+                    )
+                : undefined
+            }
+            onChange={(nextRaw, undoKind, coalesceKey) =>
+              p.callbacks.commitBlock(p.index, nextRaw, undoKind, coalesceKey)
+            }
+            onDelete={!p.readOnly ? () => p.callbacks.deleteBlock(p.index) : undefined}
+          />
+        </Suspense>
+      </ElementErrorBoundary>
+    </div>
+  );
+}
+
+/**
  * Returns rendered JSX if `block` is a widget row (or `null` for hidden comments),
  * or `undefined` if `block` should fall through to prose/code/math/heading/list rendering.
  */
 export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | undefined {
   const { block, index, readOnly, revealHighlightSyntax, flashCls, flashAttr, labels, callbacks } = p;
 
+  if (block.kind === 'code' && isMermaidCodeBlock(block.raw)) {
+    return <MermaidBlockSwitch p={p} blockKey={p.wbKey || `mermaid:${index}`} />;
+  }
+
   if (block.kind === 'code' && isWhiteboardCodeBlock(block.raw)) {
     return (
-      <div className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
-        <ElementBlockSlot
-          elementId="qipao.whiteboard"
-          minHeight={240}
-          readOnly={readOnly}
-          onDelete={() => callbacks.deleteBlock(index)}
-        >
-          <Tier1Whiteboard
-            raw={block.raw}
-            readOnly={readOnly}
-            colorScheme={p.colorScheme}
-            storageKey={p.wbKey}
-            initialViewMode={p.whiteboardViewMode}
-            onViewModeChange={(mode) => callbacks.onWhiteboardModeChange(p.wbKey, mode)}
-            exportMetaDefaults={p.exportMetaDefaults}
-            onUploadImage={p.hasUploadImage ? callbacks.onUploadImage : undefined}
-            onChange={(nextRaw) => callbacks.commitBlock(index, nextRaw, 'boundary')}
-            onDelete={() => callbacks.deleteBlock(index)}
-          />
-        </ElementBlockSlot>
-      </div>
+      <MemoWhiteboardRow
+        index={index}
+        raw={block.raw}
+        flashCls={flashCls}
+        readOnly={readOnly}
+        colorScheme={p.colorScheme}
+        wbKey={p.wbKey}
+        whiteboardViewMode={p.whiteboardViewMode}
+        exportMetaDefaults={p.exportMetaDefaults}
+        hasUploadImage={p.hasUploadImage}
+        callbacks={callbacks}
+      />
     );
   }
 
@@ -201,7 +326,16 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
       <div className={`qe-block-row${flashCls}`} data-kind="table" data-block-index={index} data-md-flash={flashAttr}>
         <ElementBlockSlot
           elementId="qipao.table"
-          minHeight={96}
+          minHeight={
+            block.raw.includes('"view":"line"') ||
+            block.raw.includes('"view":"bar"') ||
+            block.raw.includes('"view":"area"') ||
+            block.raw.includes('"view": "line"') ||
+            block.raw.includes('"view": "bar"') ||
+            block.raw.includes('"view": "area"')
+              ? 340
+              : 96
+          }
           readOnly={readOnly}
           onDelete={() => callbacks.deleteBlock(index)}
         >
@@ -426,3 +560,60 @@ export function tryRenderWidgetRow(p: TryRenderWidgetProps): React.ReactNode | u
 
   return undefined;
 }
+
+const MemoWhiteboardRow = memo(function MemoWhiteboardRow({
+  index,
+  raw,
+  flashCls,
+  readOnly,
+  colorScheme,
+  wbKey,
+  whiteboardViewMode,
+  exportMetaDefaults,
+  hasUploadImage,
+  callbacks,
+}: {
+  index: number;
+  raw: string;
+  flashCls: string;
+  readOnly: boolean;
+  colorScheme?: 'dark' | 'light';
+  wbKey: string;
+  whiteboardViewMode?: ElementViewMode;
+  exportMetaDefaults?: ImageExportMetadata;
+  hasUploadImage: boolean;
+  callbacks: EditorRowCallbacks;
+}) {
+  const handleModeChange = useCallback(
+    (mode: ElementViewMode) => callbacks.onWhiteboardModeChange(wbKey, mode),
+    [callbacks, wbKey],
+  );
+  const handleChange = useCallback(
+    (nextRaw: string) => callbacks.commitBlock(index, nextRaw, 'boundary'),
+    [callbacks, index],
+  );
+  const handleDelete = useCallback(() => callbacks.deleteBlock(index), [callbacks, index]);
+  return (
+    <div className={`qe-block-row${flashCls}`} data-kind="whiteboard" data-block-index={index}>
+      <ElementBlockSlot
+        elementId="qipao.whiteboard"
+        minHeight={240}
+        readOnly={readOnly}
+        onDelete={handleDelete}
+      >
+        <Tier1Whiteboard
+          raw={raw}
+          readOnly={readOnly}
+          colorScheme={colorScheme}
+          storageKey={wbKey}
+          initialViewMode={whiteboardViewMode}
+          onViewModeChange={handleModeChange}
+          exportMetaDefaults={exportMetaDefaults}
+          onUploadImage={hasUploadImage ? callbacks.onUploadImage : undefined}
+          onChange={handleChange}
+          onDelete={handleDelete}
+        />
+      </ElementBlockSlot>
+    </div>
+  );
+});

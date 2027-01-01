@@ -1,6 +1,8 @@
 import { createDbTableTemplate } from '@qipao/markdown';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { EditorMode } from './types.ts';
+import { isSurfaceOverlayOccluded } from './elements/useElementSurfacePortal.ts';
 import {
   BEAR_HIGHLIGHT_SWATCHES,
   BEAR_TEXT_COLOR_SWATCHES,
@@ -27,6 +29,7 @@ export interface EditorFormatBarProps {
   onInsertSnippet: (snippet: string, kind?: 'block' | 'inline') => void;
   onInsertMedia?: () => void;
   onInsertWhiteboard?: () => void;
+  onInsertMermaid?: () => void;
   onInsertModel3d?: () => void;
   enabledElements?: ReadonlySet<string>;
   onToggleSourceMode?: () => void;
@@ -99,6 +102,7 @@ export function EditorFormatBar({
   onInsertSnippet,
   onInsertMedia,
   onInsertWhiteboard,
+  onInsertMermaid,
   onInsertModel3d,
   enabledElements,
   onToggleSourceMode,
@@ -106,6 +110,8 @@ export function EditorFormatBar({
   onClose,
 }: EditorFormatBarProps) {
   const [menu, setMenu] = useState<FormatMenuKind>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const openedByKeyboardRef = useRef(false);
   const [pos, setPos] = useState<FormatBarPos | null>(initialPos ?? null);
   const [dragging, setDragging] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -169,24 +175,146 @@ export function EditorFormatBar({
 
   useEffect(() => {
     if (!menu) return;
+    const activeMenuId = menu;
+    const getMenuEl = () => menuRef.current;
+    const getMenuItems = () =>
+      Array.from(getMenuEl()?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? []);
+    const focusFirst = () => {
+      if (!openedByKeyboardRef.current) return;
+      const el = getMenuEl();
+      if (el && !el.contains(document.activeElement)) {
+        getMenuItems()[0]?.focus({ preventScroll: true });
+      }
+    };
+    const raf = window.requestAnimationFrame(focusFirst);
     const onDown = (ev: MouseEvent) => {
-      if (rootRef.current?.contains(ev.target as Node)) return;
+      const target = ev.target as Element | null;
+      if (rootRef.current?.contains(target as Node)) return;
+      if (target?.closest('[data-qe-fmt-menu]')) return;
       setMenu(null);
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setMenu(null);
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      const menuEl = getMenuEl();
+      if (ev.key === 'Escape') {
+        if (isSurfaceOverlayOccluded(menuEl, 10120, { ignoreTransientMenus: true })) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        setMenu(null);
+        menuBtnRefs.current[activeMenuId]?.focus();
+        return;
+      }
+      if (isSurfaceOverlayOccluded(menuEl, 10120, { ignoreTransientMenus: true })) return;
+      const items = getMenuItems();
+      if (ev.key === 'Tab') {
+        if (items.length === 0) {
+          setMenu(null);
+          menuBtnRefs.current[activeMenuId]?.focus();
+          return;
+        }
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        if (curIdx === -1) {
+          if (openedByKeyboardRef.current) {
+            ev.preventDefault();
+            items[ev.shiftKey ? items.length - 1 : 0]?.focus({ preventScroll: true });
+          } else {
+            setMenu(null);
+          }
+          return;
+        }
+        const atBoundary = ev.shiftKey ? curIdx === 0 : curIdx === items.length - 1;
+        if (atBoundary) {
+          setMenu(null);
+          menuBtnRefs.current[activeMenuId]?.focus();
+        }
+        return;
+      }
+      if (items.length === 0) return;
+      const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (
+        curIdx === -1 &&
+        !openedByKeyboardRef.current &&
+        (ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowUp' ||
+          ev.key === 'Home' ||
+          ev.key === 'End')
+      ) {
+        return;
+      }
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[(curIdx + 1) % items.length]?.focus({ preventScroll: true });
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[(curIdx - 1 + items.length) % items.length]?.focus({ preventScroll: true });
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[0]?.focus({ preventScroll: true });
+      } else if (ev.key === 'End') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[items.length - 1]?.focus({ preventScroll: true });
+      }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
+      window.cancelAnimationFrame(raf);
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [menu]);
+
+  const menuBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [menuPortalStyle, setMenuPortalStyle] = useState<React.CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    if (!menu || typeof window === 'undefined') {
+      setMenuPortalStyle(null);
+      return;
+    }
+    const updateMenuPos = () => {
+      const btn = menuBtnRefs.current[menu];
+      if (!btn) {
+        setMenuPortalStyle(null);
+        return;
+      }
+      const r = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const estW = menu === 'inline' ? 196 : 188;
+      const alignEnd = menu === 'more' || menu === 'inline' || r.left + estW > vw - 8;
+      const left = Math.max(8, Math.min(vw - estW - 8, alignEnd ? r.right - estW : r.left));
+      if (r.top < Math.min(280, vh * 0.4)) {
+        setMenuPortalStyle({
+          top: `${Math.round(Math.min(vh - 80, r.bottom + 8))}px`,
+          left: `${Math.round(left)}px`,
+        });
+      } else {
+        setMenuPortalStyle({
+          bottom: `${Math.round(Math.max(8, vh - r.top + 8))}px`,
+          left: `${Math.round(left)}px`,
+        });
+      }
+    };
+    updateMenuPos();
+    window.addEventListener('resize', updateMenuPos);
+    window.addEventListener('scroll', updateMenuPos, true);
+    return () => {
+      window.removeEventListener('resize', updateMenuPos);
+      window.removeEventListener('scroll', updateMenuPos, true);
+    };
+  }, [menu, pos]);
 
   useEffect(() => {
     if (!open) setMenu(null);
   }, [open]);
+
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   const startDrag = useCallback(
     (ev: React.PointerEvent<HTMLElement>) => {
@@ -196,8 +324,16 @@ export function EditorFormatBar({
       const rect = el.getBoundingClientRect();
       ev.preventDefault();
       ev.stopPropagation();
+      const pointerId = ev.pointerId;
+      const handle = ev.currentTarget;
+      const prevPos = posRef.current;
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
       dragRef.current = {
-        pointerId: ev.pointerId,
+        pointerId,
         startX: ev.clientX,
         startY: ev.clientY,
         origX: rect.left,
@@ -218,23 +354,43 @@ export function EditorFormatBar({
         setPos(next);
       };
 
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onCancel);
+        try {
+          if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+        } catch {
+          // ignore synthetic events
+        }
+        if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+      };
+      const onCancel = (cancelEv: PointerEvent) => {
+        const d = dragRef.current;
+        if (!d || cancelEv.pointerId !== d.pointerId) return;
+        dragRef.current = null;
+        setDragging(false);
+        cleanup();
+        posRef.current = prevPos;
+        setPos(prevPos);
+      };
       const onEnd = (endEv: PointerEvent) => {
         const d = dragRef.current;
         if (!d || endEv.pointerId !== d.pointerId) return;
         dragRef.current = null;
         setDragging(false);
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onEnd);
-        window.removeEventListener('pointercancel', onEnd);
+        cleanup();
         if (d.moved && posRef.current) {
           writeStoredPos(storageKey, posRef.current);
           onPosChange?.(posRef.current);
         }
       };
 
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onEnd);
-      window.addEventListener('pointercancel', onEnd);
+      window.addEventListener('pointercancel', onCancel);
     },
     [onPosChange, storageKey],
   );
@@ -253,9 +409,6 @@ export function EditorFormatBar({
     onApplyFormat(cmd, highlightColor);
     setMenu(null);
   };
-  const openMenuDown = Boolean(
-    pos && (typeof window === 'undefined' ? pos.y < 320 : pos.y < 340 && window.innerHeight - pos.y > pos.y),
-  );
   const renderDropdown = (cfg: {
     id: 'heading' | 'list' | 'inline' | 'more';
     ariaLabel: string;
@@ -268,6 +421,9 @@ export function EditorFormatBar({
   }) => (
     <div className="qe-fmt-anchor">
       <button
+        ref={(el) => {
+          menuBtnRefs.current[cfg.id] = el;
+        }}
         type="button"
         className={`qe-fmt-btn${cfg.wide ? ' qe-fmt-btn--wide' : ''}${menu === cfg.id ? ' is-active' : ''}`}
         aria-label={cfg.ariaLabel}
@@ -275,7 +431,10 @@ export function EditorFormatBar({
         aria-expanded={menu === cfg.id}
         title={cfg.title}
         onMouseDown={keepFocus}
-        onClick={() => setMenu((cur) => (cur === cfg.id ? null : cfg.id))}
+        onClick={(ev) => {
+          openedByKeyboardRef.current = ev.detail === 0;
+          setMenu((cur) => (cur === cfg.id ? null : cfg.id));
+        }}
       >
         {cfg.trigger}
         {cfg.wide && (
@@ -284,25 +443,37 @@ export function EditorFormatBar({
           </svg>
         )}
       </button>
-      {menu === cfg.id && (
-        <div className={`qe-fmt-menu${cfg.menuEnd ? ' qe-fmt-menu--end' : ''}`} role="menu">
-          {cfg.items.map(([cmd, tag, label, kbd]) => (
-            <button key={cmd} type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd(cmd)}>
-              <span className="qe-fmt-menu-tag">{tag}</span>
-              <span className="qe-fmt-menu-label">{label}</span>
-              {kbd && <kbd className="qe-fmt-menu-kbd">{kbd}</kbd>}
-            </button>
-          ))}
-          {cfg.footer}
-        </div>
-      )}
+      {menu === cfg.id &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className={`qe-fmt-menu qe-fmt-menu--portal qe-root${cfg.menuEnd ? ' qe-fmt-menu--end' : ''}`}
+            data-color-scheme={colorScheme}
+            data-qe-fmt-menu=""
+            data-qpw-escape-guard=""
+            role="menu"
+            aria-label={cfg.ariaLabel}
+            style={menuPortalStyle ?? { visibility: 'hidden' }}
+          >
+            {cfg.items.map(([cmd, tag, label, kbd]) => (
+              <button key={cmd} type="button" role="menuitem" className="qe-fmt-menu-item" onMouseDown={keepFocus} onClick={() => runCmd(cmd)}>
+                <span className="qe-fmt-menu-tag">{tag}</span>
+                <span className="qe-fmt-menu-label">{label}</span>
+                {kbd && <kbd className="qe-fmt-menu-kbd">{kbd}</kbd>}
+              </button>
+            ))}
+            {cfg.footer}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 
   return (
     <div
       ref={rootRef}
-      className={`qe-format-bar qe-root${pos ? ' is-custom-pos' : ''}${dragging ? ' is-dragging' : ''}${openMenuDown ? ' is-menu-down' : ''}`}
+      className={`qe-format-bar qe-root${pos ? ' is-custom-pos' : ''}${dragging ? ' is-dragging' : ''}`}
       data-color-scheme={colorScheme}
       data-qe-format-bar=""
       role="toolbar"
@@ -513,8 +684,12 @@ export function EditorFormatBar({
             </svg>
           </button>
 
+          {(!enabledElements || enabledElements.has('qipao.table')) && (
           <div className="qe-fmt-anchor">
             <button
+              ref={(el) => {
+                menuBtnRefs.current['table'] = el;
+              }}
               type="button"
               className={`qe-fmt-btn qe-fmt-btn--wide${menu === 'table' ? ' is-active' : ''}`}
               aria-label="插入数据图表"
@@ -522,7 +697,10 @@ export function EditorFormatBar({
               aria-expanded={menu === 'table'}
               title="插入数据图表"
               onMouseDown={keepFocus}
-              onClick={() => setMenu((cur) => (cur === 'table' ? null : 'table'))}
+              onClick={(ev) => {
+                openedByKeyboardRef.current = ev.detail === 0;
+                setMenu((cur) => (cur === 'table' ? null : 'table'));
+              }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4 19h16M7 15l4-4 3 3 5-6" />
@@ -531,63 +709,76 @@ export function EditorFormatBar({
                 <path d="m3 4.5 3 3 3-3" />
               </svg>
             </button>
-            {menu === 'table' && (
-              <div className="qe-fmt-menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="qe-fmt-menu-item"
-                  onMouseDown={keepFocus}
-                  onClick={() => {
-                    onInsertSnippet(createDbTableTemplate('line'), 'block');
-                    setMenu(null);
-                  }}
+            {menu === 'table' &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={menuRef}
+                  className="qe-fmt-menu qe-fmt-menu--portal qe-root"
+                  data-color-scheme={colorScheme}
+                  data-qe-fmt-menu=""
+                  data-qpw-escape-guard=""
+                  role="menu"
+                  aria-label="表格与图表"
+                  style={menuPortalStyle ?? { visibility: 'hidden' }}
                 >
-                  <span className="qe-fmt-menu-tag">折</span>
-                  <span className="qe-fmt-menu-label">折线走势图</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="qe-fmt-menu-item"
-                  onMouseDown={keepFocus}
-                  onClick={() => {
-                    onInsertSnippet(createDbTableTemplate('kpi'), 'block');
-                    setMenu(null);
-                  }}
-                >
-                  <span className="qe-fmt-menu-tag">卡</span>
-                  <span className="qe-fmt-menu-label">指标卡</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="qe-fmt-menu-item"
-                  onMouseDown={keepFocus}
-                  onClick={() => {
-                    onInsertSnippet(createDbTableTemplate('kanban'), 'block');
-                    setMenu(null);
-                  }}
-                >
-                  <span className="qe-fmt-menu-tag">板</span>
-                  <span className="qe-fmt-menu-label">状态看板</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="qe-fmt-menu-item"
-                  onMouseDown={keepFocus}
-                  onClick={() => {
-                    onInsertSnippet(TABLE_SNIPPET, 'block');
-                    setMenu(null);
-                  }}
-                >
-                  <span className="qe-fmt-menu-tag">表</span>
-                  <span className="qe-fmt-menu-label">空白表格</span>
-                </button>
-              </div>
-            )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-fmt-menu-item"
+                    onMouseDown={keepFocus}
+                    onClick={() => {
+                      onInsertSnippet(createDbTableTemplate('line'), 'block');
+                      setMenu(null);
+                    }}
+                  >
+                    <span className="qe-fmt-menu-tag">折</span>
+                    <span className="qe-fmt-menu-label">折线走势图</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-fmt-menu-item"
+                    onMouseDown={keepFocus}
+                    onClick={() => {
+                      onInsertSnippet(createDbTableTemplate('kpi'), 'block');
+                      setMenu(null);
+                    }}
+                  >
+                    <span className="qe-fmt-menu-tag">卡</span>
+                    <span className="qe-fmt-menu-label">指标卡</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-fmt-menu-item"
+                    onMouseDown={keepFocus}
+                    onClick={() => {
+                      onInsertSnippet(createDbTableTemplate('kanban'), 'block');
+                      setMenu(null);
+                    }}
+                  >
+                    <span className="qe-fmt-menu-tag">板</span>
+                    <span className="qe-fmt-menu-label">状态看板</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="qe-fmt-menu-item"
+                    onMouseDown={keepFocus}
+                    onClick={() => {
+                      onInsertSnippet(TABLE_SNIPPET, 'block');
+                      setMenu(null);
+                    }}
+                  >
+                    <span className="qe-fmt-menu-tag">表</span>
+                    <span className="qe-fmt-menu-label">空白表格</span>
+                  </button>
+                </div>,
+                document.body,
+              )}
           </div>
+          )}
 
           {onInsertMedia && (
             <button
@@ -620,6 +811,25 @@ export function EditorFormatBar({
                 <path d="M12 19l7-7 3 3-7 7-3-3z" />
                 <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
                 <path d="M2 2l7.586 7.586" />
+              </svg>
+            </button>
+          )}
+
+          {onInsertMermaid && (!enabledElements || enabledElements.has('qipao.mermaid')) && (
+            <button
+              type="button"
+              className="qe-fmt-btn"
+              data-fmt-action="mermaid"
+              aria-label="插入 Mermaid 图表"
+              title="插入 Mermaid 流程图 / 时序图 / 架构图"
+              onMouseDown={keepFocus}
+              onClick={onInsertMermaid}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="6" height="5" rx="1.2" />
+                <rect x="15" y="4" width="6" height="5" rx="1.2" />
+                <rect x="9" y="15" width="6" height="5" rx="1.2" />
+                <path d="M6 9v3a2 2 0 0 0 2 2h4m6-5v3a2 2 0 0 1-2 2h-4m0 0v1" />
               </svg>
             </button>
           )}

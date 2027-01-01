@@ -20,6 +20,10 @@ import {
   matchExistingAnnotationForDraft,
 } from '../dom/annotation-locator.ts';
 import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from '../../elements/useElementSurfacePortal.ts';
+import {
   extractSelectionMarkdownFromDom,
   isInsideEmbeddedNonMarkdownControl,
   writeMarkdownToClipboardData,
@@ -100,12 +104,24 @@ export function useGlobalEditorShortcuts({
   useEffect(() => {
     if (readOnly) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.isComposing) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (isInsideEmbeddedNonMarkdownControl(ev.target)) return;
+      const edEl = editorRef.current;
+      if (
+        isSurfaceOverlayOccluded(edEl, edEl ? getOverlayNodeTopStackZ(edEl) : 0, {
+          ignoreTransientMenus: true,
+        })
+      ) {
+        return;
+      }
       const cur = latestRef.current;
       const target = ev.target as HTMLElement | null;
       const isExternalField =
         Boolean(target) &&
-        (target!.tagName === 'INPUT' || target!.tagName === 'TEXTAREA' || target!.tagName === 'SELECT') &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable) &&
         !editorRef.current?.contains(target);
       if (isExternalField) return;
 
@@ -175,6 +191,14 @@ export function useGlobalEditorShortcuts({
     const onCut = (ev: ClipboardEvent) => {
       if (ev.defaultPrevented || mode !== 'live') return;
       if (isInsideEmbeddedNonMarkdownControl(ev.target)) return;
+      const edEl = editorRef.current;
+      if (
+        isSurfaceOverlayOccluded(edEl, edEl ? getOverlayNodeTopStackZ(edEl) : 0, {
+          ignoreTransientMenus: true,
+        })
+      ) {
+        return;
+      }
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
       const cur = latestRef.current;

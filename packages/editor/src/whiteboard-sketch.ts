@@ -315,10 +315,20 @@ export function drawMosaicOverlay(
 
   let pixelated = false;
   if (typeof document !== 'undefined' && w > 4 && h > 4) {
+    let off: HTMLCanvasElement | null = null;
     try {
-      const tinyW = Math.max(1, Math.ceil(w / bs));
-      const tinyH = Math.max(1, Math.ceil(h / bs));
-      const off = document.createElement('canvas');
+      const MAX_MOSAIC_EDGE = 1024;
+      const MAX_MOSAIC_PIXELS = 524_288;
+      let tinyW = Math.max(1, Math.ceil(w / bs));
+      let tinyH = Math.max(1, Math.ceil(h / bs));
+      const edgeScale = Math.min(1, MAX_MOSAIC_EDGE / Math.max(tinyW, tinyH));
+      const areaScale = Math.min(1, Math.sqrt(MAX_MOSAIC_PIXELS / Math.max(1, tinyW * tinyH)));
+      const capScale = Math.min(edgeScale, areaScale);
+      if (capScale < 1) {
+        tinyW = Math.max(1, Math.floor(tinyW * capScale));
+        tinyH = Math.max(1, Math.floor(tinyH * capScale));
+      }
+      off = document.createElement('canvas');
       off.width = tinyW;
       off.height = tinyH;
       const octx = off.getContext('2d');
@@ -332,6 +342,11 @@ export function drawMosaicOverlay(
       }
     } catch {
       pixelated = false;
+    } finally {
+      if (off) {
+        off.width = 0;
+        off.height = 0;
+      }
     }
   }
 

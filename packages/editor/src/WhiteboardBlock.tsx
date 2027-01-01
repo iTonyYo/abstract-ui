@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useElementHost } from './elements/element-host-context.tsx';
+import { registerElementSessionCacheClearer } from './elements/mermaid-cache.ts';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+  useElementSurfacePortal,
+} from './elements/useElementSurfacePortal.ts';
 import './elements/whiteboard.css';
 import { useAssetUrlResolver } from './asset-url-resolver.ts';
 import { isSafeLiveUrl } from '@qipao/markdown';
@@ -178,13 +185,17 @@ type DragAction =
   | { kind: 'mosaic'; startX: number; startY: number; x: number; y: number; w: number; h: number }
   | { kind: 'erase'; dirty: boolean }
   | { kind: 'move-multi'; startX: number; startY: number; origScene: WhiteboardScene; items: NonNullSelectedItem[]; moved: boolean }
-  | { kind: 'resize-shape'; id: number; corner: ShapeCorner; anchorX: number; anchorY: number; orig: WhiteboardShape; moved: boolean }
-  | { kind: 'drag-arrow-handle'; id: number; handle: ArrowHandle; orig: WhiteboardShape; moved: boolean }
-  | { kind: 'resize-image'; id: number; startX: number; orig: WhiteboardImage; ratio: number; moved: boolean };
+  | { kind: 'resize-shape'; id: number; corner: ShapeCorner; anchorX: number; anchorY: number; orig: WhiteboardShape; origScene: WhiteboardScene; moved: boolean }
+  | { kind: 'drag-arrow-handle'; id: number; handle: ArrowHandle; orig: WhiteboardShape; origScene: WhiteboardScene; moved: boolean }
+  | { kind: 'resize-image'; id: number; startX: number; orig: WhiteboardImage; origScene: WhiteboardScene; ratio: number; moved: boolean };
 
-export const EMPTY_WHITEBOARD_BLOCK = '```whiteboard\n{"v":1,"h":300,"strokes":[]}\n```';
+import {
+  EMPTY_WHITEBOARD_BLOCK,
+  extractWhiteboardFenceBody,
+  isWhiteboardCodeBlock,
+} from './elements/element-media-utils.ts';
+export { EMPTY_WHITEBOARD_BLOCK, isWhiteboardCodeBlock };
 
-const WHITEBOARD_FENCE_RE = /^```whiteboard[ \t]*\n([\s\S]*?)\n?```[ \t]*$/;
 const SAFE_COLOR_RE = /^(?:ink|#[0-9a-fA-F]{3,8})$/;
 const MAX_STROKES = 2000;
 const MAX_SHAPES = 500;
@@ -195,8 +206,26 @@ const MIN_HEIGHT = 200;
 const MAX_HEIGHT = 760;
 const CULL_PAD = 48;
 const IMAGE_PREFETCH_PAD = 320;
-const MAX_CACHED_IMAGES = 24;
+const MAX_CACHED_IMAGES = 48;
 const globalWhiteboardImgCache = new Map<string, HTMLImageElement>();
+type WhiteboardImgWaiter = { onSettled: () => void; onEvict: () => void };
+const globalWhiteboardImgWaiters = new WeakMap<HTMLImageElement, Set<WhiteboardImgWaiter>>();
+function clearWhiteboardImageEntry(el: HTMLImageElement | undefined): void {
+  if (!el) return;
+  const waiters = globalWhiteboardImgWaiters.get(el);
+  el.onload = null;
+  el.onerror = null;
+  globalWhiteboardImgWaiters.delete(el);
+  if (waiters) {
+    for (const w of waiters) w.onEvict();
+  }
+}
+registerElementSessionCacheClearer(() => {
+  for (const el of globalWhiteboardImgCache.values()) {
+    clearWhiteboardImageEntry(el);
+  }
+  globalWhiteboardImgCache.clear();
+});
 const GRID_STEP = 28;
 const MAX_CAM_COORD = 100_000;
 
@@ -269,14 +298,11 @@ function isImageFrame(v: unknown): v is WhiteboardImageFrame {
   );
 }
 
-export function isWhiteboardCodeBlock(raw: string): boolean {
-  return WHITEBOARD_FENCE_RE.test((raw ?? '').trim());
-}
-
 export function parseWhiteboardBlock(raw: string): WhiteboardData {
-  const m = WHITEBOARD_FENCE_RE.exec((raw ?? '').trim());
-  const body = m?.[1]?.trim() ?? '';
-  if (!body) return { v: 1, h: 300, strokes: [] };
+  const body = extractWhiteboardFenceBody(raw ?? '')?.trim() ?? '';
+  if (!body || new TextEncoder().encode(body).byteLength > 256 * 1024) {
+    return { v: 1, h: 300, strokes: [] };
+  }
   try {
     const parsed = JSON.parse(body) as {
       v?: unknown;
@@ -284,6 +310,7 @@ export function parseWhiteboardBlock(raw: string): WhiteboardData {
       vx?: unknown;
       vy?: unknown;
       strokes?: unknown;
+      s?: unknown;
       shapes?: unknown;
       images?: unknown;
       counters?: unknown;
@@ -297,8 +324,13 @@ export function parseWhiteboardBlock(raw: string): WhiteboardData {
     const vx = typeof parsed.vx === 'number' ? clampCam(parsed.vx) : 0;
     const vy = typeof parsed.vy === 'number' ? clampCam(parsed.vy) : 0;
     const strokes: WhiteboardStroke[] = [];
-    if (Array.isArray(parsed.strokes)) {
-      for (const s of parsed.strokes.slice(0, MAX_STROKES)) {
+    const rawStrokes = Array.isArray(parsed.strokes)
+      ? parsed.strokes
+      : Array.isArray(parsed.s)
+        ? parsed.s
+        : null;
+    if (rawStrokes) {
+      for (const s of rawStrokes.slice(0, MAX_STROKES)) {
         if (!s || typeof s !== 'object') continue;
         const rec = s as { c?: unknown; w?: unknown; t?: unknown; p?: unknown };
         if (!Array.isArray(rec.p) || rec.p.length < 2) continue;
@@ -1498,12 +1530,42 @@ function computeMultiBBox(
   strokeCache: WeakMap<WhiteboardStroke, BBox>,
   textCache: Map<number, { w: number; h: number }>,
 ): BBox | null {
+  const shapesById = new Map(scene.shapes.map((s) => [s.id, s]));
+  const imagesById = new Map(scene.images.map((x) => [x.id, x]));
+  const countersById = new Map(scene.counters.map((x) => [x.id, x]));
+  const textsById = new Map(scene.texts.map((x) => [x.id, x]));
+  const mosaicsById = new Map(scene.mosaics.map((x) => [x.id, x]));
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const it of items) {
-    const b = getSelectedItemBBox(scene, it, strokeCache, textCache);
+  for (const item of items) {
+    let b: BBox | null = null;
+    if (item.kind === 'shape') {
+      const sh = shapesById.get(item.id);
+      b = sh ? getTightShapeBBox(sh) : null;
+    } else if (item.kind === 'stroke') {
+      const st = scene.strokes[item.index];
+      b = st ? getStrokeBBox(st, strokeCache) : null;
+    } else if (item.kind === 'image') {
+      const im = imagesById.get(item.id);
+      b = im ? getTightImageBBox(im) : null;
+    } else if (item.kind === 'counter') {
+      const ct = countersById.get(item.id);
+      if (ct) {
+        const r = (ct.r ?? 15) + 3;
+        b = [ct.x - r, ct.y - r, ct.x + r, ct.y + r];
+      }
+    } else if (item.kind === 'text') {
+      const t = textsById.get(item.id);
+      if (t) {
+        const dims = getTextDims(t, textCache);
+        b = [t.x - 4, t.y - 3, t.x + dims.w + 4, t.y + dims.h + 3];
+      }
+    } else {
+      const m = mosaicsById.get(item.id);
+      b = m ? [m.x, m.y, m.x + m.w, m.y + m.h] : null;
+    }
     if (!b) continue;
     if (b[0] < minX) minX = b[0];
     if (b[1] < minY) minY = b[1];
@@ -1526,10 +1588,49 @@ function collectItemsInRect(
   const minY = Math.min(ry1, ry2);
   const maxX = Math.max(rx1, rx2);
   const maxY = Math.max(ry1, ry2);
-  return collectAllSceneItems(scene).filter((it) => {
-    const b = getSelectedItemBBox(scene, it, strokeCache, textCache);
-    return b !== null && bboxIntersects(b, minX, minY, maxX, maxY);
-  });
+  const out: NonNullSelectedItem[] = [];
+  for (const sh of scene.shapes) {
+    if (bboxIntersects(getTightShapeBBox(sh), minX, minY, maxX, maxY)) {
+      out.push({ kind: 'shape', id: sh.id });
+    }
+  }
+  for (let i = 0; i < scene.strokes.length; i += 1) {
+    const st = scene.strokes[i]!;
+    if (bboxIntersects(getStrokeBBox(st, strokeCache), minX, minY, maxX, maxY)) {
+      out.push({ kind: 'stroke', index: i });
+    }
+  }
+  for (const im of scene.images) {
+    if (bboxIntersects(getTightImageBBox(im), minX, minY, maxX, maxY)) {
+      out.push({ kind: 'image', id: im.id });
+    }
+  }
+  for (const ct of scene.counters) {
+    const r = (ct.r ?? 15) + 3;
+    if (bboxIntersects([ct.x - r, ct.y - r, ct.x + r, ct.y + r], minX, minY, maxX, maxY)) {
+      out.push({ kind: 'counter', id: ct.id });
+    }
+  }
+  for (const t of scene.texts) {
+    const dims = getTextDims(t, textCache);
+    if (
+      bboxIntersects(
+        [t.x - 4, t.y - 3, t.x + dims.w + 4, t.y + dims.h + 3],
+        minX,
+        minY,
+        maxX,
+        maxY,
+      )
+    ) {
+      out.push({ kind: 'text', id: t.id });
+    }
+  }
+  for (const m of scene.mosaics) {
+    if (bboxIntersects([m.x, m.y, m.x + m.w, m.y + m.h], minX, minY, maxX, maxY)) {
+      out.push({ kind: 'mosaic', id: m.id });
+    }
+  }
+  return out;
 }
 
 function collectAllSceneItems(scene: WhiteboardScene): NonNullSelectedItem[] {
@@ -1684,13 +1785,15 @@ function constrainShapePoint(
   return [round1(x1 + Math.sign(dx || 1) * side), round1(y1 + Math.sign(dy || 1) * side)];
 }
 
+const SAFE_RASTER_IMAGE_MIME_RE = /^image\/(png|jpe?g|gif|webp)$/i;
+
 function extractImageFilesFromDataTransfer(dt: DataTransfer | null): File[] {
   if (!dt) return [];
   const out: File[] = [];
   if (dt.items && dt.items.length > 0) {
     for (let i = 0; i < dt.items.length; i += 1) {
       const it = dt.items[i]!;
-      if (it.kind === 'file' && it.type.startsWith('image/')) {
+      if (it.kind === 'file' && SAFE_RASTER_IMAGE_MIME_RE.test(it.type)) {
         const f = it.getAsFile();
         if (f) out.push(f);
       }
@@ -1700,7 +1803,10 @@ function extractImageFilesFromDataTransfer(dt: DataTransfer | null): File[] {
   if (dt.files && dt.files.length > 0) {
     for (let i = 0; i < dt.files.length; i += 1) {
       const f = dt.files[i]!;
-      if (f.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp)$/i.test(f.name)) {
+      if (
+        SAFE_RASTER_IMAGE_MIME_RE.test(f.type) ||
+        (!f.type && /\.(?:png|jpe?g|gif|webp)$/i.test(f.name))
+      ) {
         out.push(f);
       }
     }
@@ -1715,10 +1821,12 @@ function measureImageDimensions(src: string): Promise<{ w: number; h: number }> 
       if (done) return;
       done = true;
       window.clearTimeout(timer);
+      el.onload = null;
+      el.onerror = null;
       resolve(dim);
     };
-    const timer = window.setTimeout(() => finish({ w: 240, h: 180 }), 2500);
     const el = new Image();
+    const timer = window.setTimeout(() => finish({ w: 240, h: 180 }), 2500);
     el.onload = () => finish({ w: el.naturalWidth || 320, h: el.naturalHeight || 220 });
     el.onerror = () => finish({ w: 240, h: 180 });
     el.src = src;
@@ -1764,7 +1872,7 @@ function writeStoredWhiteboardMode(storageKey: string | undefined, mode: Whitebo
   }
 }
 
-export function WhiteboardBlock({
+function WhiteboardBlockImpl({
   raw,
   readOnly = false,
   colorScheme = 'dark',
@@ -1776,7 +1884,9 @@ export function WhiteboardBlock({
   onChange,
   onDelete,
 }: WhiteboardBlockProps) {
-  const parsed = parseWhiteboardBlock(raw);
+  const elementHost = useElementHost();
+  const wbProtected = Boolean(elementHost?.isProtected);
+  const parsed = useMemo(() => parseWhiteboardBlock(raw), [raw]);
   const [tool, setTool] = useState<WhiteboardTool>(() => {
     const hasExisting =
       parsed.strokes.length > 0 ||
@@ -1828,38 +1938,61 @@ export function WhiteboardBlock({
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [viewMode, setViewModeState] = useState<WhiteboardViewMode>(
-    () => initialViewMode ?? readStoredWhiteboardMode(storageKey) ?? 'note',
+    () => (wbProtected ? 'note' : (initialViewMode ?? readStoredWhiteboardMode(storageKey) ?? 'note')),
   );
   const setViewMode = useCallback(
     (action: WhiteboardViewMode | ((prev: WhiteboardViewMode) => WhiteboardViewMode)) => {
       setViewModeState((prev) => {
         const next = typeof action === 'function' ? action(prev) : action;
         if (next === prev) return prev;
-        writeStoredWhiteboardMode(storageKey, next);
-        onViewModeChange?.(next);
+        if (!wbProtected) {
+          writeStoredWhiteboardMode(storageKey, next);
+          onViewModeChange?.(next);
+        }
         return next;
       });
     },
-    [onViewModeChange, storageKey],
+    [onViewModeChange, storageKey, wbProtected],
   );
   useEffect(() => {
+    if (!wbProtected || !storageKey || typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(`qipao-wb-mode:${storageKey}`);
+    } catch {
+      // ignore storage errors
+    }
+  }, [storageKey, wbProtected]);
+  const prevInitialViewModeRef = useRef(initialViewMode);
+  const prevStorageKeyRef = useRef(storageKey);
+  useEffect(() => {
+    const prev = prevInitialViewModeRef.current;
+    const prevKey = prevStorageKeyRef.current;
+    prevInitialViewModeRef.current = initialViewMode;
+    prevStorageKeyRef.current = storageKey;
+    if (wbProtected) return;
     if (initialViewMode && initialViewMode !== viewMode) {
       setViewModeState(initialViewMode);
       writeStoredWhiteboardMode(storageKey, initialViewMode);
+    } else if (prevKey !== storageKey && !initialViewMode) {
+      setViewModeState(readStoredWhiteboardMode(storageKey) ?? 'note');
+    } else if (
+      prevKey === storageKey &&
+      !initialViewMode &&
+      prev &&
+      onViewModeChange &&
+      viewMode !== 'note'
+    ) {
+      // Host deleted the mode entry (remote SSE flip back to `'note'`) — exit expanded overlay.
+      setViewModeState('note');
+      writeStoredWhiteboardMode(storageKey, 'note');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialViewMode, storageKey]);
+  }, [initialViewMode, storageKey, wbProtected]);
   const [camera, setCamera] = useState<{ vx: number; vy: number }>({
     vx: parsed.vx ?? 0,
     vy: parsed.vy ?? 0,
   });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 640, h: parsed.h });
-  const [editorPaneRect, setEditorPaneRect] = useState<{
-    top: number;
-    left: number;
-    width: number;
-    height: number;
-  } | null>(null);
   const [textDraft, setTextDraft] = useState<{
     id?: number;
     wx: number;
@@ -1879,6 +2012,51 @@ export function WhiteboardBlock({
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState('');
 
+  const wbFocusRestoreRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!exportOpen) return;
+    window.requestAnimationFrame(() => {
+      const host = wbOverlayRef.current ?? rootAnchorRef.current;
+      host?.querySelector<HTMLElement>('[data-wb-export-popover]')?.focus();
+    });
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented) return;
+      if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) {
+        const host = wbOverlayRef.current ?? rootAnchorRef.current;
+        const ownOverlay = host?.closest<HTMLElement>('.qpw-window') ?? wbOverlayRef.current;
+        const parsedZ = ownOverlay ? Number.parseInt(window.getComputedStyle(ownOverlay).zIndex, 10) : NaN;
+        const exportZ = Number.isFinite(parsedZ)
+          ? parsedZ
+          : viewMode === 'fullscreen'
+            ? 10080
+            : viewMode === 'editor'
+              ? 65
+              : 0;
+        if (isSurfaceOverlayOccluded(exportPopoverRef.current ?? host, exportZ, { ignoreTransientMenus: true })) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        setExportOpen(false);
+        host?.querySelector<HTMLElement>('[data-wb-export-toggle]')?.focus();
+      }
+    };
+    const onDown = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      if (
+        target?.closest('[data-wb-export-popover]') ||
+        target?.closest('[data-wb-export-toggle]')
+      ) {
+        return;
+      }
+      setExportOpen(false);
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onDown, true);
+    };
+  }, [exportOpen, viewMode]);
+
   useEffect(() => {
     if (exportMetaDefaults?.format) setExportFormat(exportMetaDefaults.format);
     if (exportMetaDefaults?.scale) setExportScale(exportMetaDefaults.scale);
@@ -1886,34 +2064,140 @@ export function WhiteboardBlock({
   }, [exportMetaDefaults?.background, exportMetaDefaults?.format, exportMetaDefaults?.scale]);
 
   const rootAnchorRef = useRef<HTMLDivElement | null>(null);
+  const exportPopoverRef = useRef<HTMLDivElement | null>(null);
+  const activeImgWaitersRef = useRef<Map<HTMLImageElement, WhiteboardImgWaiter>>(new Map());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const skipTextBlurRef = useRef(false);
   const textInputRef = useRef<HTMLInputElement | null>(null);
   const actionRef = useRef<DragAction>({ kind: 'none' });
   const snapIndicatorRef = useRef<{ x: number; y: number } | null>(null);
   const viewRef = useRef<{ vx: number; vy: number }>({ vx: parsed.vx ?? 0, vy: parsed.vy ?? 0 });
   const [canvasReady, setCanvasReady] = useState(false);
-  const [portalReady, setPortalReady] = useState(false);
-  const ssrGridId = `qe-wb-grid-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const wbOverlayRef = useRef<HTMLDivElement | null>(null);
+  const {
+    editorRect: editorPaneRect,
+    overlayStyle: wbOverlayStyle,
+    overlayScope: wbOverlayScope,
+    portalReady,
+  } = useElementSurfacePortal({
+    anchorRef: rootAnchorRef,
+    overlayRef: wbOverlayRef,
+    viewMode,
+    onExit: () => setViewMode('note'),
+    escapeDisabled: Boolean(textDraft || exportOpen),
+  });
+  const wbExpanded = viewMode === 'fullscreen' || viewMode === 'editor';
+  const wbOverlayZ =
+    viewMode === 'fullscreen'
+      ? 10080
+      : typeof wbOverlayStyle?.zIndex === 'number' && Number.isFinite(wbOverlayStyle.zIndex)
+        ? wbOverlayStyle.zIndex
+        : typeof wbOverlayStyle?.zIndex === 'string'
+          ? Number.parseInt(wbOverlayStyle.zIndex, 10) || 65
+          : 65;
+  const wbOverlayZRef = useRef(wbOverlayZ);
   useLayoutEffect(() => {
-    if (viewMode === 'editor') {
-      const anchor = rootAnchorRef.current;
-      const host =
-        (anchor?.closest('.ed-main-pane') as HTMLElement | null) ??
-        (anchor?.closest('.qe-root') as HTMLElement | null);
-      if (host) {
-        const r = host.getBoundingClientRect();
-        setEditorPaneRect({
-          top: Math.round(r.top),
-          left: Math.round(r.left),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
-        });
-      }
+    wbOverlayZRef.current = wbOverlayZ;
+  }, [wbOverlayZ]);
+  useEffect(() => {
+    if (wbExpanded && wbFocusRestoreRafRef.current !== null) {
+      window.cancelAnimationFrame(wbFocusRestoreRafRef.current);
+      wbFocusRestoreRafRef.current = null;
     }
-    setPortalReady(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [wbExpanded]);
+  useEffect(() => {
+    if (!wbExpanded || !portalReady) return;
+    if (wbFocusRestoreRafRef.current !== null) {
+      window.cancelAnimationFrame(wbFocusRestoreRafRef.current);
+      wbFocusRestoreRafRef.current = null;
+    }
+    const dialogEl = wbOverlayRef.current;
+    if (!dialogEl) return;
+    const prevFocused =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const getFocusable = () =>
+      Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (el) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden',
+      );
+    let openFocusRaf: number | null = null;
+    if (
+      !dialogEl.contains(document.activeElement) &&
+      !isSurfaceOverlayOccluded(dialogEl, wbOverlayZRef.current, { ignoreTransientMenus: true })
+    ) {
+      const first = getFocusable()[0] ?? dialogEl;
+      openFocusRaf = window.requestAnimationFrame(() => {
+        openFocusRaf = null;
+        if (
+          dialogEl.isConnected &&
+          !dialogEl.contains(document.activeElement) &&
+          !isSurfaceOverlayOccluded(dialogEl, wbOverlayZRef.current, { ignoreTransientMenus: true })
+        ) {
+          first.focus();
+        }
+      });
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Tab' || ev.isComposing || ev.keyCode === 229) return;
+      if (isSurfaceOverlayOccluded(dialogEl, wbOverlayZRef.current, { ignoreTransientMenus: true })) {
+        return;
+      }
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        ev.preventDefault();
+        dialogEl.focus();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (ev.shiftKey) {
+        if (!active || !dialogEl.contains(active) || active === first) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (!active || !dialogEl.contains(active) || active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      if (openFocusRaf !== null) {
+        window.cancelAnimationFrame(openFocusRaf);
+        openFocusRaf = null;
+      }
+      window.removeEventListener('keydown', onKey);
+      if (wbFocusRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(wbFocusRestoreRafRef.current);
+        wbFocusRestoreRafRef.current = null;
+      }
+      const rafId = window.requestAnimationFrame(() => {
+        if (wbFocusRestoreRafRef.current !== rafId) return;
+        wbFocusRestoreRafRef.current = null;
+        if (
+          prevFocused &&
+          prevFocused !== document.body &&
+          prevFocused.isConnected &&
+          prevFocused.getClientRects().length > 0 &&
+          !isSurfaceOverlayOccluded(prevFocused, getOverlayNodeTopStackZ(prevFocused), {
+            ignoreTransientMenus: true,
+            includeFloatingWindows: true,
+          })
+        ) {
+          prevFocused.focus();
+        }
+      });
+      wbFocusRestoreRafRef.current = rafId;
+    };
+  }, [wbExpanded, portalReady]);
+  const ssrGridId = `qe-wb-grid-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const strokeBBoxCacheRef = useRef<WeakMap<WhiteboardStroke, BBox>>(new WeakMap());
   const textBoxCacheRef = useRef<Map<number, { w: number; h: number }>>(new Map());
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(globalWhiteboardImgCache);
@@ -1939,9 +2223,25 @@ export function WhiteboardBlock({
     mountedRef.current = true;
     const map = resolvedBlobMapRef.current;
     const pending = pendingResolveRef.current;
+    const waiters = activeImgWaitersRef.current;
     return () => {
       mountedRef.current = false;
-      for (const entry of map.values()) {
+      for (const [el, waiter] of waiters.entries()) {
+        const set = globalWhiteboardImgWaiters.get(el);
+        if (set) {
+          set.delete(waiter);
+          if (set.size === 0) {
+            globalWhiteboardImgWaiters.delete(el);
+            el.onload = null;
+            el.onerror = null;
+          }
+        }
+      }
+      waiters.clear();
+      for (const [src, entry] of map.entries()) {
+        const cacheKey = `${src}::${entry.url}`;
+        clearWhiteboardImageEntry(globalWhiteboardImgCache.get(cacheKey));
+        globalWhiteboardImgCache.delete(cacheKey);
         entry.revoke?.();
       }
       map.clear();
@@ -2025,11 +2325,20 @@ export function WhiteboardBlock({
     },
     [onChange],
   );
+  const emitDataRef = useRef(emitData);
+  const readOnlyRef = useRef(readOnly);
+  useLayoutEffect(() => {
+    emitDataRef.current = emitData;
+    readOnlyRef.current = readOnly;
+  }, [emitData, readOnly]);
 
   const commitScene = useCallback(
-    (next: WhiteboardScene, pushUndo = true) => {
+    (next: WhiteboardScene, pushUndo = true, undoSnapshot?: WhiteboardScene) => {
       if (pushUndo) {
-        undoRef.current = [...undoRef.current.slice(-(MAX_UNDO - 1)), latestSceneRef.current];
+        undoRef.current = [
+          ...undoRef.current.slice(-(MAX_UNDO - 1)),
+          undoSnapshot ?? latestSceneRef.current,
+        ];
       }
       latestSceneRef.current = next;
       setLocalScene(null);
@@ -2042,6 +2351,7 @@ export function WhiteboardBlock({
     while (cache.size > MAX_CACHED_IMAGES) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
+      clearWhiteboardImageEntry(cache.get(oldestKey));
       cache.delete(oldestKey);
     }
   }, []);
@@ -2054,8 +2364,15 @@ export function WhiteboardBlock({
       hov: SelectedItem = hovered,
       multiSel: NonNullSelectedItem[] = multiSelected,
     ) => {
-      const hasMulti = (kind: NonNullSelectedItem['kind'], key: number) =>
-        multiSel.some((it) => it.kind === kind && (it.kind === 'stroke' ? it.index === key : it.id === key));
+      const multiParts = partitionSelectedItems(multiSel);
+      const hasMulti = (kind: NonNullSelectedItem['kind'], key: number) => {
+        if (kind === 'shape') return multiParts.shapeIds.has(key);
+        if (kind === 'stroke') return multiParts.strokeIdxs.has(key);
+        if (kind === 'image') return multiParts.imageIds.has(key);
+        if (kind === 'counter') return multiParts.counterIds.has(key);
+        if (kind === 'text') return multiParts.textIds.has(key);
+        return multiParts.mosaicIds.has(key);
+      };
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
@@ -2121,7 +2438,7 @@ export function WhiteboardBlock({
             if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
               rafRef.current = requestAnimationFrame(() => {
                 rafRef.current = null;
-                paintAll(latestSceneRef.current, actionRef.current);
+                paintAllRef.current?.(latestSceneRef.current, actionRef.current);
               });
             }
           }).catch(() => {
@@ -2131,24 +2448,57 @@ export function WhiteboardBlock({
 
         const cacheKey = effectiveSrc ? (needsResolver ? `${img.src}::${effectiveSrc}` : img.src) : null;
         let el = cacheKey ? imgCacheRef.current.get(cacheKey) : undefined;
+        const subscribeImageLoad = (imgEl: HTMLImageElement) => {
+          if (imgEl.complete || activeImgWaitersRef.current.has(imgEl)) return;
+          const onEvict = () => {
+            activeImgWaitersRef.current.delete(imgEl);
+          };
+          const onSettled = () => {
+            activeImgWaitersRef.current.delete(imgEl);
+            if (!mountedRef.current) return;
+            if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
+              rafRef.current = requestAnimationFrame(() => {
+                rafRef.current = null;
+                if (mountedRef.current) {
+                  paintAllRef.current?.(latestSceneRef.current, actionRef.current);
+                }
+              });
+            }
+          };
+          const waiter: WhiteboardImgWaiter = { onSettled, onEvict };
+          let set = globalWhiteboardImgWaiters.get(imgEl);
+          if (!set) {
+            set = new Set<WhiteboardImgWaiter>();
+            globalWhiteboardImgWaiters.set(imgEl, set);
+          }
+          set.add(waiter);
+          activeImgWaitersRef.current.set(imgEl, waiter);
+          if (!imgEl.onload) {
+            const flush = () => {
+              imgEl.onload = null;
+              imgEl.onerror = null;
+              const waiters = globalWhiteboardImgWaiters.get(imgEl);
+              globalWhiteboardImgWaiters.delete(imgEl);
+              if (waiters) {
+                for (const w of waiters) w.onSettled();
+              }
+            };
+            imgEl.onload = flush;
+            imgEl.onerror = flush;
+          }
+        };
         if (el && cacheKey) {
           // Refresh LRU position
           imgCacheRef.current.delete(cacheKey);
           imgCacheRef.current.set(cacheKey, el);
+          if (!el.complete) subscribeImageLoad(el);
         } else if (effectiveSrc && cacheKey && typeof Image !== 'undefined') {
           el = new Image();
           el.decoding = 'async';
           if (!effectiveSrc.startsWith('blob:') && !effectiveSrc.startsWith('data:')) {
             el.crossOrigin = 'anonymous';
           }
-          el.onload = () => {
-            if (rafRef.current === null && typeof requestAnimationFrame !== 'undefined') {
-              rafRef.current = requestAnimationFrame(() => {
-                rafRef.current = null;
-                paintAll(latestSceneRef.current, actionRef.current);
-              });
-            }
-          };
+          subscribeImageLoad(el);
           el.src = effectiveSrc;
           imgCacheRef.current.set(cacheKey, el);
           evictImageLru(imgCacheRef.current);
@@ -2375,10 +2725,12 @@ export function WhiteboardBlock({
   paintAllRef.current = paintAll;
 
   // Synchronous pre-paint redraw eliminates single-frame white/blank flash on width slider resize, refresh, or mode switch.
+  const editorPaneW = editorPaneRect?.width ?? 0;
+  const editorPaneH = editorPaneRect?.height ?? 0;
   useLayoutEffect(() => {
     paintAll(scene, actionRef.current, selected, hovered, multiSelected);
     if (!canvasReady) setCanvasReady(true);
-  }, [scene, height, camera, colorScheme, selected, multiSelected, hovered, viewMode, editorPaneRect, portalReady, paintAll, canvasReady]);
+  }, [scene, height, camera, colorScheme, selected, multiSelected, hovered, viewMode, editorPaneW, editorPaneH, portalReady, paintAll, canvasReady]);
 
   // Decouple ResizeObserver from `hovered`/`selected` so mouse moves never tear down & recreate observer.
   useEffect(() => {
@@ -2416,8 +2768,12 @@ export function WhiteboardBlock({
       if (!allowPan) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const nextVx = clampCam(viewRef.current.vx + ev.deltaX);
-      const nextVy = clampCam(viewRef.current.vy + ev.deltaY);
+      const scale =
+        ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? Math.max(window.innerHeight, 320) : 1;
+      const dx = ev.deltaX * scale;
+      const dy = ev.deltaY * scale;
+      const nextVx = clampCam(viewRef.current.vx + dx);
+      const nextVy = clampCam(viewRef.current.vy + dy);
       if (nextVx === viewRef.current.vx && nextVy === viewRef.current.vy) return;
       viewRef.current = { vx: nextVx, vy: nextVy };
       schedulePaint();
@@ -2434,72 +2790,9 @@ export function WhiteboardBlock({
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [emitData, schedulePaint, viewMode, portalReady]);
 
-  // Track `.ed-main-pane` geometry synchronously before paint for `'editor'` view mode so refresh never flashes fullscreen.
-  useLayoutEffect(() => {
-    if (viewMode !== 'editor') {
-      setEditorPaneRect(null);
-      return;
-    }
-    const anchor = rootAnchorRef.current;
-    const host =
-      (anchor?.closest('.ed-main-pane') as HTMLElement | null) ??
-      (anchor?.closest('.qe-root') as HTMLElement | null);
-    if (!host) {
-      setEditorPaneRect({
-        top: 0,
-        left: 0,
-        width: typeof window !== 'undefined' ? window.innerWidth : 1024,
-        height: typeof window !== 'undefined' ? window.innerHeight : 768,
-      });
-      return;
-    }
-    const sync = () => {
-      const r = host.getBoundingClientRect();
-      const next = {
-        top: Math.round(r.top),
-        left: Math.round(r.left),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
-      };
-      setEditorPaneRect((prev) =>
-        prev &&
-        prev.top === next.top &&
-        prev.left === next.left &&
-        prev.width === next.width &&
-        prev.height === next.height
-          ? prev
-          : next,
-      );
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
-    ro?.observe(host);
-    return () => {
-      window.removeEventListener('resize', sync);
-      ro?.disconnect();
-    };
-  }, [viewMode]);
-
-  // Escape exits expanded/fullscreen whiteboard cleanly without closing parent windows (IME-safe).
-  useEffect(() => {
-    if (!expanded) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
-      const native = ev as KeyboardEvent & { isComposing?: boolean; keyCode?: number };
-      if (native.isComposing || native.keyCode === 229) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      ev.stopImmediatePropagation?.();
-      setViewMode('note');
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [expanded, setViewMode]);
-
   const insertImageFiles = useCallback(
     async (files: File[], dropScreenPoint?: { x: number; y: number }) => {
-      if (readOnly || !onUploadImage || files.length === 0) return;
+      if (readOnlyRef.current || !onUploadImage || files.length === 0) return;
       setUploading(true);
       const canvasRect = canvasRef.current?.getBoundingClientRect();
       const stageW = canvasRect?.width || 600;
@@ -2511,6 +2804,7 @@ export function WhiteboardBlock({
         for (let i = 0; i < files.length; i += 1) {
           const file = files[i]!;
           const uploaded = await onUploadImage(file);
+          if (!mountedRef.current || readOnlyRef.current) return;
           if (!uploaded?.url || !isSafeLiveUrl(uploaded.url)) continue;
           let measureUrl = uploaded.url;
           if (
@@ -2519,12 +2813,14 @@ export function WhiteboardBlock({
               uploaded.url.startsWith('/api/public/share/'))
           ) {
             const res = await Promise.resolve(resolveAssetUrl(uploaded.url)).catch(() => null);
+            if (!mountedRef.current || readOnlyRef.current) return;
             if (res) {
               const entry = typeof res === 'string' ? { url: res } : res;
               if (storeResolvedBlob(uploaded.url, entry)) measureUrl = entry.url;
             }
           }
           const dim = await measureImageDimensions(measureUrl);
+          if (!mountedRef.current || readOnlyRef.current) return;
           const maxW = Math.min(260, stageW * 0.62);
           const scale = Math.min(1, maxW / Math.max(1, dim.w));
           const w = round1(Math.max(48, dim.w * scale));
@@ -2543,23 +2839,24 @@ export function WhiteboardBlock({
           added.push({ id: nextSeedId(), src: uploaded.url, x, y, w, h });
         }
       } finally {
-        setUploading(false);
+        if (mountedRef.current) setUploading(false);
       }
-      if (added.length === 0) return;
+      if (!mountedRef.current || readOnlyRef.current || added.length === 0) return;
       const cur = latestSceneRef.current;
       const nextScene: WhiteboardScene = {
         ...cur,
         images: [...cur.images, ...added].slice(-MAX_IMAGES),
       };
+      const finalH = Math.max(latestHeightRef.current, nextH);
       undoRef.current = [...undoRef.current.slice(-(MAX_UNDO - 1)), cur];
       latestSceneRef.current = nextScene;
-      latestHeightRef.current = nextH;
+      latestHeightRef.current = finalH;
       setLocalScene(null);
       setTool('select');
       setSingleSelected({ kind: 'image', id: added[added.length - 1]!.id });
-      emitData(nextScene, vx, vy, nextH);
+      emitDataRef.current(nextScene, viewRef.current.vx, viewRef.current.vy, finalH);
     },
-    [emitData, onUploadImage, readOnly, resolveAssetUrl, setSingleSelected, storeResolvedBlob, viewMode],
+    [onUploadImage, resolveAssetUrl, setSingleSelected, storeResolvedBlob, viewMode],
   );
 
   /** Returns world-space coordinates `(wx, wy)` by adding current camera origin `(vx, vy)`. */
@@ -2707,6 +3004,7 @@ export function WhiteboardBlock({
               id: selShape.id,
               handle: arrowHandle,
               orig: selShape,
+              origScene: cur,
               moved: false,
             };
             setCanvasCursor('grabbing');
@@ -2726,6 +3024,7 @@ export function WhiteboardBlock({
               anchorX: corner === 'nw' || corner === 'sw' ? right : left,
               anchorY: corner === 'nw' || corner === 'ne' ? bottom : top,
               orig: selShape,
+              origScene: cur,
               moved: false,
             };
             setCanvasCursor(corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize');
@@ -2742,6 +3041,7 @@ export function WhiteboardBlock({
             id: selImg.id,
             startX: x,
             orig: selImg,
+            origScene: cur,
             ratio: selImg.h / Math.max(1, selImg.w),
             moved: false,
           };
@@ -2766,6 +3066,7 @@ export function WhiteboardBlock({
             id: hitTarget.arrowCurveShape.id,
             handle: 'curve',
             orig: hitTarget.arrowCurveShape,
+            origScene: cur,
             moved: false,
           };
           setCanvasCursor('grabbing');
@@ -2815,6 +3116,7 @@ export function WhiteboardBlock({
       return;
     }
     if (tool === 'text') {
+      skipTextBlurRef.current = false;
       setTextDraft({ wx: x, wy: y, value: '', c: color, fs: 16 });
       window.setTimeout(() => textInputRef.current?.focus(), 0);
       return;
@@ -3126,7 +3428,7 @@ export function WhiteboardBlock({
       return;
     }
     if (act.kind === 'move-multi') {
-      if (act.moved) commitScene(latestSceneRef.current, true);
+      if (act.moved) commitScene(latestSceneRef.current, true, act.origScene);
       return;
     }
     if (act.kind === 'mosaic') {
@@ -3184,9 +3486,40 @@ export function WhiteboardBlock({
         act.kind === 'resize-image') &&
       act.moved
     ) {
-      commitScene(latestSceneRef.current, true);
+      commitScene(latestSceneRef.current, true, act.origScene);
     }
     if (act.kind === 'drag-arrow-handle') setCanvasCursor('grab');
+  };
+
+  const cancelPointer = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      ev.currentTarget.releasePointerCapture(ev.pointerId);
+    } catch {
+      // ignore if not captured
+    }
+    const act = actionRef.current;
+    actionRef.current = { kind: 'none' };
+    snapIndicatorRef.current = null;
+    setDragging(false);
+    if (act.kind === 'none') return;
+    if (act.kind === 'pan') {
+      viewRef.current = { vx: act.origVx, vy: act.origVy };
+      setCanvasCursor(spaceHeld || tool === 'pan' ? 'grab' : '');
+    } else if (
+      act.kind === 'move-multi' ||
+      act.kind === 'resize-shape' ||
+      act.kind === 'drag-arrow-handle' ||
+      act.kind === 'resize-image'
+    ) {
+      latestSceneRef.current = act.origScene;
+      if (act.kind === 'drag-arrow-handle') setCanvasCursor('grab');
+    } else if (act.kind === 'erase') {
+      const prevScene = undoRef.current.pop();
+      if (prevScene) latestSceneRef.current = prevScene;
+    } else if (act.kind === 'marquee') {
+      setCanvasCursor('');
+    }
+    paintAll(latestSceneRef.current, { kind: 'none' });
   };
 
   const handleCanvasDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
@@ -3200,6 +3533,7 @@ export function WhiteboardBlock({
       const dims = getTextDims(t, textBoxCacheRef.current);
       if (x >= t.x - 6 && x <= t.x + dims.w + 6 && y >= t.y - 4 && y <= t.y + dims.h + 4) {
         setSingleSelected({ kind: 'text', id: t.id });
+        skipTextBlurRef.current = false;
         setTextDraft({ id: t.id, wx: t.x, wy: t.y, value: t.text, c: t.c, fs: t.fs ?? 16 });
         window.setTimeout(() => textInputRef.current?.focus(), 0);
         return;
@@ -3251,7 +3585,12 @@ export function WhiteboardBlock({
       }
       return;
     }
-    if (ev.key === 'Escape' && (selectedRef.current || multiSelectedRef.current.length > 0)) {
+    if (
+      ev.key === 'Escape' &&
+      !ev.nativeEvent.isComposing &&
+      ev.nativeEvent.keyCode !== 229 &&
+      (selectedRef.current || multiSelectedRef.current.length > 0)
+    ) {
       ev.preventDefault();
       ev.stopPropagation();
       applySelection([]);
@@ -3440,26 +3779,61 @@ export function WhiteboardBlock({
     emitData(latestSceneRef.current, 0, 0);
   };
 
-  const startHeightResize = (ev: React.PointerEvent<HTMLButtonElement>) => {
-    if (readOnly) return;
+  const heightResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      heightResizeCleanupRef.current?.();
+      heightResizeCleanupRef.current = null;
+    };
+  }, []);
+
+  const startHeightResize = (ev: React.PointerEvent<HTMLElement>) => {
+    if (readOnly || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    heightResizeCleanupRef.current?.();
+    const pointerId = ev.pointerId;
+    const handle = ev.currentTarget;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // ignore synthetic events
+    }
     const startY = ev.clientY;
     const startH = height;
     let latestH = startH;
     setDragHeight(startH);
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       latestH = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(startH + (moveEv.clientY - startY))));
       setDragHeight(latestH);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
+      if (heightResizeCleanupRef.current === cleanup) heightResizeCleanupRef.current = null;
+    };
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      cleanup();
+      setDragHeight(null);
+    };
+    const onUp = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      cleanup();
       setDragHeight(null);
       emitData(latestSceneRef.current, viewRef.current.vx, viewRef.current.vy, latestH);
     };
+    heightResizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   // Screen-space anchor for element-side contextual micro-bar (snug 8px gap from tight visual edge)
@@ -3494,6 +3868,7 @@ export function WhiteboardBlock({
   const handleExportImage = async () => {
     setExportBusy(true);
     setExportError('');
+    let outCanvas: HTMLCanvasElement | null = null;
     try {
       const cur = latestSceneRef.current;
       let minX = Infinity;
@@ -3562,7 +3937,11 @@ export function WhiteboardBlock({
           await new Promise<void>((resolve) => {
             const el = new Image();
             if (!effectiveSrc.startsWith('blob:')) el.crossOrigin = 'anonymous';
-            const timer = window.setTimeout(() => resolve(), 2000);
+            const timer = window.setTimeout(() => {
+              el.onload = null;
+              el.onerror = null;
+              resolve();
+            }, 2000);
             el.onload = () => {
               window.clearTimeout(timer);
               loadedImgs.set(im.src, el);
@@ -3577,8 +3956,14 @@ export function WhiteboardBlock({
         }),
       );
 
-      const scale = exportScale;
-      const outCanvas = document.createElement('canvas');
+      const MAX_EXPORT_PIXELS = 16_777_216;
+      const scale = Math.min(
+        exportScale,
+        8192 / Math.max(1, logicalW),
+        8192 / Math.max(1, logicalH),
+        Math.sqrt(MAX_EXPORT_PIXELS / Math.max(1, logicalW * logicalH)),
+      );
+      outCanvas = document.createElement('canvas');
       outCanvas.width = Math.max(1, Math.min(8192, Math.round(logicalW * scale)));
       outCanvas.height = Math.max(1, Math.min(8192, Math.round(logicalH * scale)));
       const ctx = outCanvas.getContext('2d');
@@ -3638,6 +4023,10 @@ export function WhiteboardBlock({
     } catch (err) {
       setExportError(err instanceof Error ? err.message : '导出图片失败');
     } finally {
+      if (outCanvas) {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
       setExportBusy(false);
     }
   };
@@ -3832,7 +4221,11 @@ export function WhiteboardBlock({
                 accept="image/png,image/jpeg,image/gif,image/webp"
                 multiple
                 onChange={(ev) => {
-                  const files = Array.from(ev.target.files ?? []);
+                  const files = Array.from(ev.target.files ?? []).filter(
+                    (f) =>
+                      SAFE_RASTER_IMAGE_MIME_RE.test(f.type) ||
+                      (!f.type && /\.(?:png|jpe?g|gif|webp)$/i.test(f.name)),
+                  );
                   ev.target.value = '';
                   if (files.length > 0) void insertImageFiles(files);
                 }}
@@ -4039,7 +4432,7 @@ export function WhiteboardBlock({
             className={`qe-wb-btn${viewMode === 'fullscreen' ? ' is-active' : ''}`}
             data-wb-fullscreen=""
             data-wb-mode="fullscreen"
-            aria-label={viewMode === 'fullscreen' ? '退出全屏白板' : '全屏展开白板'}
+            aria-label="全屏白板"
             aria-pressed={viewMode === 'fullscreen'}
             title={viewMode === 'fullscreen' ? '退出全屏 (Esc)' : '全屏展开'}
             onClick={() => setViewMode((m) => (m === 'fullscreen' ? 'note' : 'fullscreen'))}
@@ -4073,15 +4466,12 @@ export function WhiteboardBlock({
       )}
 
       <div
-        className="qe-wb-stage"
-        style={{
-          height:
-            viewMode === 'fullscreen'
-              ? 'calc(100dvh - 30px)'
-              : viewMode === 'editor'
-                ? '100%'
-                : `${height}px`,
-        }}
+        className={`qe-wb-stage${viewMode === 'fullscreen' ? ' is-fullscreen' : ''}`}
+        style={
+          viewMode === 'fullscreen'
+            ? undefined
+            : { height: viewMode === 'editor' ? '100%' : `${height}px` }
+        }
       >
         {isEmpty && !readOnly && (
           <div className="qe-wb-empty" aria-hidden="true">
@@ -4101,23 +4491,34 @@ export function WhiteboardBlock({
             type="text"
             className="qe-wb-inline-text-input"
             data-wb-text-input=""
+            data-qpw-inline-edit="true"
+            aria-label="标注文字"
             placeholder="输入标注文字，回车确认"
             value={textDraft.value}
             style={{
               left: `${Math.round(textDraft.wx - camera.vx)}px`,
               top: `${Math.round(textDraft.wy - camera.vy - 4)}px`,
               color: resolveStrokeColor(textDraft.c, colorScheme),
-              fontSize: `${textDraft.fs}px`,
-            }}
+              '--wb-inline-fs': `${textDraft.fs}px`,
+            } as React.CSSProperties}
             onChange={(ev) => setTextDraft((prev) => (prev ? { ...prev, value: ev.target.value } : null))}
-            onBlur={commitTextDraft}
+            onBlur={() => {
+              if (skipTextBlurRef.current) {
+                skipTextBlurRef.current = false;
+                return;
+              }
+              commitTextDraft();
+            }}
             onKeyDown={(ev) => {
               ev.stopPropagation();
-              if (ev.key === 'Enter') {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+              if (ev.key === 'Enter' && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
                 ev.preventDefault();
+                skipTextBlurRef.current = true;
                 commitTextDraft();
-              } else if (ev.key === 'Escape') {
+              } else if (ev.key === 'Escape' && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
                 ev.preventDefault();
+                skipTextBlurRef.current = true;
                 setTextDraft(null);
               }
             }}
@@ -4253,6 +4654,7 @@ export function WhiteboardBlock({
                     <span className="qe-wb-sep" aria-hidden="true" />
                     {renderColorSwatches({
                       small: true,
+                      withPressed: true,
                       activeId: selectedImage.fc ?? 'ink',
                       labelPrefix: '边框色：',
                       onPick: (id) => updateSelectedImage({ fc: id }),
@@ -4284,6 +4686,7 @@ export function WhiteboardBlock({
                 <span className="qe-wb-sep" aria-hidden="true" />
                 {renderColorSwatches({
                   small: true,
+                  withPressed: true,
                   activeId: selectedCounter.c,
                   labelPrefix: '序号色：',
                   onPick: (id) => updateSelectedCounter({ c: id }),
@@ -4301,6 +4704,7 @@ export function WhiteboardBlock({
                   <button
                     key={opt.fs}
                     type="button"
+                    aria-pressed={(selectedText.fs ?? 16) === opt.fs}
                     className={`qe-wb-chip${(selectedText.fs ?? 16) === opt.fs ? ' is-active' : ''}`}
                     onClick={() => updateSelectedText({ fs: opt.fs })}
                   >
@@ -4311,6 +4715,7 @@ export function WhiteboardBlock({
                   type="button"
                   className="qe-wb-chip"
                   onClick={() => {
+                    skipTextBlurRef.current = false;
                     setTextDraft({
                       id: selectedText.id,
                       wx: selectedText.x,
@@ -4327,6 +4732,7 @@ export function WhiteboardBlock({
                 <span className="qe-wb-sep" aria-hidden="true" />
                 {renderColorSwatches({
                   small: true,
+                  withPressed: true,
                   activeId: selectedText.c,
                   labelPrefix: '文字色：',
                   onPick: (id) => updateSelectedText({ c: id }),
@@ -4344,6 +4750,7 @@ export function WhiteboardBlock({
                   <button
                     key={opt.bs}
                     type="button"
+                    aria-pressed={(selectedMosaic.bs ?? 12) === opt.bs}
                     className={`qe-wb-chip${(selectedMosaic.bs ?? 12) === opt.bs ? ' is-active' : ''}`}
                     onClick={() => updateSelectedMosaic({ bs: opt.bs })}
                   >
@@ -4372,8 +4779,11 @@ export function WhiteboardBlock({
         {/* Frosted image export popover (AVIF / WebP / JPG / PNG + metadata summary) */}
         {exportOpen && (
           <div
+            ref={exportPopoverRef}
             className="qe-wb-export-popover"
             data-wb-export-popover=""
+            data-qpw-escape-guard=""
+            tabIndex={-1}
             role="dialog"
             aria-label="导出白板图片"
             onPointerDown={(ev) => ev.stopPropagation()}
@@ -4593,18 +5003,51 @@ export function WhiteboardBlock({
             }
           }}
           onPointerUp={finishPointer}
-          onPointerCancel={finishPointer}
+          onPointerCancel={cancelPointer}
           onDoubleClick={handleCanvasDoubleClick}
         />
       </div>
 
       {!readOnly && !expanded && (
-        <button
-          type="button"
+        <div
           className="qe-wb-resize-handle"
-          aria-label="拖动调整白板高度"
-          title="拖动调整白板高度"
+          role="separator"
+          tabIndex={0}
+          aria-orientation="horizontal"
+          aria-valuemin={MIN_HEIGHT}
+          aria-valuemax={MAX_HEIGHT}
+          aria-valuenow={Math.round(height)}
+          aria-label="拖动或用上下方向键调整白板高度"
+          title="拖动或按上下方向键调整白板高度"
           onPointerDown={startHeightResize}
+          onKeyDown={(ev) => {
+            if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+            if (
+              ev.key !== 'ArrowUp' &&
+              ev.key !== 'ArrowDown' &&
+              ev.key !== 'Home' &&
+              ev.key !== 'End'
+            ) {
+              return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            const nextH =
+              ev.key === 'Home'
+                ? MIN_HEIGHT
+                : ev.key === 'End'
+                  ? MAX_HEIGHT
+                  : Math.max(
+                      MIN_HEIGHT,
+                      Math.min(
+                        MAX_HEIGHT,
+                        Math.round(height + (ev.key === 'ArrowDown' ? 1 : -1) * (ev.shiftKey ? 64 : 24)),
+                      ),
+                    );
+            if (nextH !== height) {
+              emitData(latestSceneRef.current, viewRef.current.vx, viewRef.current.vy, nextH);
+            }
+          }}
         />
       )}
     </div>
@@ -4614,19 +5057,18 @@ export function WhiteboardBlock({
     const isFull = viewMode === 'fullscreen';
     const overlay = (
       <div
+        ref={wbOverlayRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="白板画布"
         className={`${isFull ? 'qe-wb-fullscreen-backdrop' : 'qe-wb-editor-backdrop'} qe-root qe-wb-portal`}
         data-color-scheme={colorScheme}
+        data-overlay-scope={wbOverlayScope}
+        data-protected={wbProtected ? '1' : undefined}
+        data-boot-safe-overlay={wbProtected ? undefined : '1'}
         {...(isFull ? { 'data-wb-fullscreen-overlay': '' } : { 'data-wb-editor-overlay': '' })}
-        style={
-          !isFull && portalReady && editorPaneRect
-            ? {
-                top: `${editorPaneRect.top}px`,
-                left: `${editorPaneRect.left}px`,
-                width: `${editorPaneRect.width}px`,
-                height: `${editorPaneRect.height}px`,
-              }
-            : undefined
-        }
+        style={isFull ? undefined : (wbOverlayStyle ?? { visibility: 'hidden' })}
       >
         <div className="qe-wb-backdrop-glass" aria-hidden="true" />
         {whiteboardContent}
@@ -4644,3 +5086,5 @@ export function WhiteboardBlock({
 
   return <div ref={rootAnchorRef}>{whiteboardContent}</div>;
 }
+
+export const WhiteboardBlock = memo(WhiteboardBlockImpl);

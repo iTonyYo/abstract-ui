@@ -81,9 +81,13 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+const MAX_STICKER_EDGE = 8192;
+const MAX_STICKER_PIXELS = 16_777_216;
+
 async function rasterizeStickerToPng(
   ann: PdfTextAnnotation,
   displayedPageWidthPt: number,
+  sharedMeasureCtx?: CanvasRenderingContext2D | null,
 ): Promise<{ png: Uint8Array; widthPt: number; heightPt: number } | null> {
   const text = ann.text.replace(/\r\n/g, '\n');
   if (!text.trim()) return null;
@@ -97,51 +101,75 @@ async function rasterizeStickerToPng(
   const lines = text.split('\n');
 
   // Measure at a crisp raster scale capped to avoid oversized textures on huge scanned sheets.
-  const measureCanvas = document.createElement('canvas');
-  const mctx = measureCanvas.getContext('2d');
-  if (!mctx) return null;
-  mctx.font = `600 ${fontPt}px ${STICKER_FONT_FAMILY}`;
-  let maxLineW = 0;
-  for (const line of lines) {
-    maxLineW = Math.max(maxLineW, mctx.measureText(line || ' ').width);
+  let ownMeasureCanvas: HTMLCanvasElement | null = null;
+  let widthPt = 0;
+  let heightPt = 0;
+  try {
+    let mctx = sharedMeasureCtx ?? null;
+    if (!mctx) {
+      ownMeasureCanvas = document.createElement('canvas');
+      mctx = ownMeasureCanvas.getContext('2d');
+      if (!mctx) return null;
+    }
+    mctx.font = `600 ${fontPt}px ${STICKER_FONT_FAMILY}`;
+    let maxLineW = 0;
+    for (const line of lines) {
+      maxLineW = Math.max(maxLineW, mctx.measureText(line || ' ').width);
+    }
+    widthPt = Math.max(fontPt, maxLineW + padXPt * 2);
+    heightPt = Math.max(lineHeightPt, lines.length * lineHeightPt + padYPt * 2);
+  } finally {
+    if (ownMeasureCanvas) {
+      ownMeasureCanvas.width = 0;
+      ownMeasureCanvas.height = 0;
+    }
   }
-  const widthPt = Math.max(fontPt, maxLineW + padXPt * 2);
-  const heightPt = Math.max(lineHeightPt, lines.length * lineHeightPt + padYPt * 2);
   const maxDim = Math.max(widthPt, heightPt);
-  const rasterScale = Math.max(1, Math.min(3, 1800 / Math.max(1, maxDim)));
+  const edgeCapScale = MAX_STICKER_EDGE / Math.max(1, maxDim);
+  const areaCapScale = Math.sqrt(MAX_STICKER_PIXELS / Math.max(1, widthPt * heightPt));
+  const hardCapScale = Math.min(edgeCapScale, areaCapScale);
+  const rasterScale = Math.min(
+    Math.max(0.05, Math.min(3, 1800 / Math.max(1, maxDim))),
+    hardCapScale,
+  );
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.ceil(widthPt * rasterScale));
-  canvas.height = Math.max(1, Math.ceil(heightPt * rasterScale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.scale(rasterScale, rasterScale);
+  try {
+    canvas.width = Math.max(1, Math.min(MAX_STICKER_EDGE, Math.floor(widthPt * rasterScale)));
+    canvas.height = Math.max(1, Math.min(MAX_STICKER_EDGE, Math.floor(heightPt * rasterScale)));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.scale(rasterScale, rasterScale);
 
-  if (hasBg) {
-    const palette = PDF_ANNOTATION_BG_STYLES[bgKind];
-    const radius = Math.min(fontPt * 0.36, Math.min(widthPt, heightPt) / 2);
-    drawRoundedRectPath(ctx, 0.5, 0.5, widthPt - 1, heightPt - 1, radius);
-    ctx.fillStyle = palette.fill;
-    ctx.fill();
-    ctx.lineWidth = Math.max(0.75, fontPt * 0.055);
-    ctx.strokeStyle = palette.border;
-    ctx.stroke();
+    if (hasBg) {
+      const palette = PDF_ANNOTATION_BG_STYLES[bgKind];
+      const radius = Math.min(fontPt * 0.36, Math.min(widthPt, heightPt) / 2);
+      drawRoundedRectPath(ctx, 0.5, 0.5, widthPt - 1, heightPt - 1, radius);
+      ctx.fillStyle = palette.fill;
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.75, fontPt * 0.055);
+      ctx.strokeStyle = palette.border;
+      ctx.stroke();
+    }
+
+    ctx.font = `600 ${fontPt}px ${STICKER_FONT_FAMILY}`;
+    ctx.fillStyle = ann.color;
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < lines.length; i += 1) {
+      ctx.fillText(lines[i]!, padXPt, padYPt + i * lineHeightPt + (lineHeightPt - fontPt) * 0.45);
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) return null;
+    return {
+      png: new Uint8Array(await blob.arrayBuffer()),
+      widthPt,
+      heightPt,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-
-  ctx.font = `600 ${fontPt}px ${STICKER_FONT_FAMILY}`;
-  ctx.fillStyle = ann.color;
-  ctx.textBaseline = 'top';
-  for (let i = 0; i < lines.length; i += 1) {
-    ctx.fillText(lines[i]!, padXPt, padYPt + i * lineHeightPt + (lineHeightPt - fontPt) * 0.45);
-  }
-
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-  if (!blob) return null;
-  return {
-    png: new Uint8Array(await blob.arrayBuffer()),
-    widthPt,
-    heightPt,
-  };
 }
 
 /**
@@ -162,37 +190,44 @@ export async function exportAnnotatedPdfBlob(
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
   const pages = pdfDoc.getPages();
 
-  for (const ann of annotations) {
-    if (!ann.text.trim()) continue;
-    const pageIdx = ann.page - 1;
-    if (pageIdx < 0 || pageIdx >= pages.length) continue;
-    const page = pages[pageIdx]!;
-    const box = page.getCropBox() ?? page.getMediaBox();
-    const rot = page.getRotation().angle ?? 0;
-    const normRot = ((Math.round(rot / 90) * 90) % 360 + 360) % 360;
-    const dispW = normRot === 90 || normRot === 270 ? box.height : box.width;
+  const measureCanvas = document.createElement('canvas');
+  const mctx = measureCanvas.getContext('2d');
+  try {
+    for (const ann of annotations) {
+      if (!ann.text.trim()) continue;
+      const pageIdx = ann.page - 1;
+      if (pageIdx < 0 || pageIdx >= pages.length) continue;
+      const page = pages[pageIdx]!;
+      const box = page.getCropBox() ?? page.getMediaBox();
+      const rot = page.getRotation().angle ?? 0;
+      const normRot = ((Math.round(rot / 90) * 90) % 360 + 360) % 360;
+      const dispW = normRot === 90 || normRot === 270 ? box.height : box.width;
 
-    const sticker = await rasterizeStickerToPng(ann, dispW);
-    if (!sticker) continue;
-    const embedded = await pdfDoc.embedPng(sticker.png);
-    const placement = mapStickerRectToPdfSpace({
-      boxX: box.x,
-      boxY: box.y,
-      boxWidth: box.width,
-      boxHeight: box.height,
-      rotationDeg: normRot,
-      xNorm: ann.x,
-      yNorm: ann.y,
-      stickerW: sticker.widthPt,
-      stickerH: sticker.heightPt,
-    });
-    page.drawImage(embedded, {
-      x: placement.x,
-      y: placement.y,
-      width: sticker.widthPt,
-      height: sticker.heightPt,
-      ...(placement.rotateDeg ? { rotate: degrees(placement.rotateDeg) } : {}),
-    });
+      const sticker = await rasterizeStickerToPng(ann, dispW, mctx);
+      if (!sticker) continue;
+      const embedded = await pdfDoc.embedPng(sticker.png);
+      const placement = mapStickerRectToPdfSpace({
+        boxX: box.x,
+        boxY: box.y,
+        boxWidth: box.width,
+        boxHeight: box.height,
+        rotationDeg: normRot,
+        xNorm: ann.x,
+        yNorm: ann.y,
+        stickerW: sticker.widthPt,
+        stickerH: sticker.heightPt,
+      });
+      page.drawImage(embedded, {
+        x: placement.x,
+        y: placement.y,
+        width: sticker.widthPt,
+        height: sticker.heightPt,
+        ...(placement.rotateDeg ? { rotate: degrees(placement.rotateDeg) } : {}),
+      });
+    }
+  } finally {
+    measureCanvas.width = 0;
+    measureCanvas.height = 0;
   }
 
   const outBytes = await pdfDoc.save();

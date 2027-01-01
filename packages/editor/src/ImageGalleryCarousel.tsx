@@ -19,6 +19,7 @@ import {
   type ImageMediaMetaMap,
 } from './image-prefetch.ts';
 import { isVideoMediaUrl } from './elements/element-media-utils.ts';
+import { getOverlayNodeTopStackZ } from './elements/useElementSurfacePortal.ts';
 
 export interface GalleryImageItem {
   /** Unique key within the current note (handles repeated URLs). */
@@ -118,8 +119,15 @@ interface StoredFilmstripState {
   lastIndex: number;
 }
 
+import { registerElementSessionCacheClearer } from './elements/mermaid-cache.ts';
+
 const MAX_SCROLL_CACHE = 80;
+let sessionClearGen = 0;
 const filmstripScrollCache = new Map<string, StoredFilmstripState>();
+registerElementSessionCacheClearer(() => {
+  filmstripScrollCache.clear();
+  sessionClearGen += 1;
+});
 
 function readFilmstripScroll(key: string | undefined): StoredFilmstripState | null {
   if (!key) return null;
@@ -138,6 +146,10 @@ function readFilmstripScroll(key: string | undefined): StoredFilmstripState | nu
       Number.isFinite(parsed.lastIndex)
     ) {
       const state = { scrollLeft: parsed.scrollLeft, lastIndex: Math.round(parsed.lastIndex) };
+      if (filmstripScrollCache.size >= MAX_SCROLL_CACHE && !filmstripScrollCache.has(key)) {
+        const oldest = filmstripScrollCache.keys().next().value;
+        if (oldest !== undefined) filmstripScrollCache.delete(oldest);
+      }
       filmstripScrollCache.set(key, state);
       return state;
     }
@@ -232,15 +244,20 @@ export function ImageGalleryCarousel({
   const effectiveDownloadAsset = onDownloadAsset ?? ctx.onDownloadAsset;
   const count = images.length;
   const safeIndex = count === 0 ? 0 : Math.max(0, Math.min(count - 1, activeIndex));
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const filmstripRef = useRef<HTMLDivElement | null>(null);
   const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const initializedKeyRef = useRef<string | null>(null);
+  const focusThumbOnIndexRef = useRef(false);
   const userScrolledRef = useRef(false);
   const latestIndexRef = useRef(safeIndex);
   useLayoutEffect(() => {
     latestIndexRef.current = safeIndex;
-  }, [safeIndex]);
+    if (thumbRefs.current.length > count) {
+      thumbRefs.current.length = count;
+    }
+  }, [count, safeIndex]);
   const scrollSaveTimerRef = useRef<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const suppressBackdropClickRef = useRef(false);
@@ -311,12 +328,13 @@ export function ImageGalleryCarousel({
   // Flush final filmstrip scroll position on unmount so reopening restores the exact spot.
   useEffect(() => {
     const strip = filmstripRef.current;
+    const mountGen = sessionClearGen;
     return () => {
       if (scrollSaveTimerRef.current !== null) {
         window.clearTimeout(scrollSaveTimerRef.current);
         scrollSaveTimerRef.current = null;
       }
-      if (strip && scrollStorageKey) {
+      if (strip && scrollStorageKey && sessionClearGen === mountGen) {
         writeFilmstripScroll(scrollStorageKey, {
           scrollLeft: strip.scrollLeft,
           lastIndex: latestIndexRef.current,
@@ -325,29 +343,92 @@ export function ImageGalleryCarousel({
     };
   }, [scrollStorageKey]);
 
+  useEffect(() => {
+    if (!focusThumbOnIndexRef.current) return;
+    focusThumbOnIndexRef.current = false;
+    thumbRefs.current[safeIndex]?.focus({ preventScroll: true });
+  }, [safeIndex]);
+
   // Keyboard navigation while gallery is mounted (← / → / Home / End).
   useEffect(() => {
     if (count === 0) return;
+    const isInteractiveVisible = (el: HTMLElement) => {
+      if (el.getClientRects().length === 0 || el.closest('[inert]')) return false;
+      const cs = window.getComputedStyle(el);
+      return cs.visibility !== 'hidden' && cs.opacity !== '0' && cs.pointerEvents !== 'none';
+    };
+    const isOccludedByOverlay = (root: HTMLElement | null): boolean => {
+      if (!root) return false;
+      const blockers = document.querySelectorAll<HTMLElement>(
+        '[data-vault-gate="1"], [data-launcher-palette="1"]',
+      );
+      for (const b of blockers) {
+        if (isInteractiveVisible(b)) return true;
+      }
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      for (const dlg of dialogs) {
+        if (!dlg.contains(root) && isInteractiveVisible(dlg)) return true;
+      }
+      const myWin = root.closest<HTMLElement>('.qpw-window');
+      if (myWin) {
+        const myZ = getOverlayNodeTopStackZ(myWin);
+        const wins = document.querySelectorAll<HTMLElement>('.qpw-window');
+        for (const w of wins) {
+          if (w === myWin || !isInteractiveVisible(w)) continue;
+          const wZ = getOverlayNodeTopStackZ(w);
+          if (
+            wZ > myZ ||
+            (wZ === myZ &&
+              Boolean(myWin.compareDocumentPosition(w) & Node.DOCUMENT_POSITION_FOLLOWING))
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       const target = ev.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
+      if (
+        ev.key !== 'ArrowLeft' &&
+        ev.key !== 'ArrowRight' &&
+        ev.key !== 'Home' &&
+        ev.key !== 'End'
+      ) {
+        return;
+      }
+      if (isOccludedByOverlay(rootRef.current)) return;
+      const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+      const focusThumbIfInStrip = (targetIdx: number) => {
+        const clamped = Math.max(0, Math.min(count - 1, targetIdx));
+        if (clamped !== safeIndex && filmstripRef.current?.contains(document.activeElement)) {
+          focusThumbOnIndexRef.current = true;
+        }
+        stepTo(clamped);
+      };
       if (ev.key === 'ArrowLeft') {
         ev.preventDefault();
-        stepTo(safeIndex - 1);
+        focusThumbIfInStrip(safeIndex + (isRtl ? 1 : -1));
       } else if (ev.key === 'ArrowRight') {
         ev.preventDefault();
-        stepTo(safeIndex + 1);
+        focusThumbIfInStrip(safeIndex + (isRtl ? -1 : 1));
       } else if (ev.key === 'Home') {
         ev.preventDefault();
-        stepTo(0);
+        focusThumbIfInStrip(0);
       } else if (ev.key === 'End') {
         ev.preventDefault();
-        stepTo(count - 1);
+        focusThumbIfInStrip(count - 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -403,6 +484,7 @@ export function ImageGalleryCarousel({
   const finishDrag = (ev: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== ev.pointerId) return;
+    const isCancel = ev.type === 'pointercancel';
     const dx = ev.clientX - drag.startX;
     const dt = Math.max(16, performance.now() - drag.startTime);
     const vx = dx / dt;
@@ -416,7 +498,7 @@ export function ImageGalleryCarousel({
         suppressBackdropClickRef.current = false;
       }, 0);
     }
-    if (!drag.moved) return;
+    if (isCancel || !drag.moved) return;
     if ((dx < -threshold || (vx < -0.45 && dx < -28)) && safeIndex < count - 1) {
       stepTo(safeIndex + 1);
     } else if ((dx > threshold || (vx > 0.45 && dx > 28)) && safeIndex > 0) {
@@ -428,6 +510,7 @@ export function ImageGalleryCarousel({
 
   return (
     <div
+      ref={rootRef}
       className={`qe-gallery${className ? ` ${className}` : ''}`}
       role="region"
       aria-roledescription="画廊轮播"
@@ -609,7 +692,7 @@ export function ImageGalleryCarousel({
           ref={filmstripRef}
           className="qe-gallery-filmstrip"
           data-gallery-filmstrip=""
-          role="tablist"
+          role="group"
           aria-label="图片缩略图"
           onScroll={(ev) => {
             userScrolledRef.current = true;
@@ -636,8 +719,8 @@ export function ImageGalleryCarousel({
                   thumbRefs.current[idx] = el;
                 }}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                aria-pressed={active}
                 aria-label={`切换到第 ${idx + 1} 张：${deriveLabel(item, idx)}`}
                 data-gallery-thumb-index={idx}
                 className={`qe-gallery-thumb${active ? ' is-active' : ''}`}

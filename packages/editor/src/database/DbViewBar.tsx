@@ -12,6 +12,10 @@ import {
   type DbViewType,
 } from '@qipao/markdown';
 import { DbViewIcon, IconClose, IconFilter, IconMore, IconPlus } from './DbIcons.tsx';
+import {
+  getOverlayNodeTopStackZ,
+  isSurfaceOverlayOccluded,
+} from '../elements/useElementSurfacePortal.ts';
 
 export interface DbViewBarProps {
   views: ReadonlyArray<DbTableViewConfig>;
@@ -86,27 +90,91 @@ export function DbViewBar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const barRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const addTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const exportTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tabBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusTabIdRef = useRef<string | null>(null);
+  const skipBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (renamingId !== null || !pendingFocusTabIdRef.current) return;
+    const id = pendingFocusTabIdRef.current;
+    pendingFocusTabIdRef.current = null;
+    tabBtnRefs.current.get(id)?.focus({ preventScroll: true });
+  }, [renamingId, views]);
 
   useEffect(() => {
     if (!addOpen && !exportOpen && !moreOpen) return;
+    popoverRef.current
+      ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      ?.focus({ preventScroll: true });
+    const activeTrigger = () =>
+      addOpen
+        ? addTriggerRef.current
+        : exportOpen
+          ? exportTriggerRef.current
+          : moreTriggerRef.current;
     const onDown = (ev: MouseEvent) => {
-      if (barRef.current?.contains(ev.target as Node)) return;
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target) || activeTrigger()?.contains(target)) return;
       setAddOpen(false);
       setExportOpen(false);
       setMoreOpen(false);
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.key === 'Tab') {
+        activeTrigger()?.focus({ preventScroll: true });
         setAddOpen(false);
         setExportOpen(false);
         setMoreOpen(false);
+        return;
       }
+      const popEl = popoverRef.current;
+      if (
+        (ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowUp' ||
+          ev.key === 'Home' ||
+          ev.key === 'End') &&
+        popEl &&
+        popEl.contains(document.activeElement)
+      ) {
+        const items = Array.from(popEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+        if (items.length === 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        let nextIdx = 0;
+        if (ev.key === 'ArrowDown') nextIdx = (curIdx + 1) % items.length;
+        else if (ev.key === 'ArrowUp') nextIdx = (curIdx - 1 + items.length) % items.length;
+        else if (ev.key === 'End') nextIdx = items.length - 1;
+        items[nextIdx]?.focus({ preventScroll: true });
+        return;
+      }
+      if (ev.key !== 'Escape') return;
+      const popZ = popEl ? getOverlayNodeTopStackZ(popEl) : 0;
+      if (popEl && isSurfaceOverlayOccluded(popEl, popZ)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const triggerToFocus = addOpen
+        ? addTriggerRef.current
+        : exportOpen
+          ? exportTriggerRef.current
+          : moreTriggerRef.current;
+      setAddOpen(false);
+      setExportOpen(false);
+      setMoreOpen(false);
+      triggerToFocus?.focus({ preventScroll: true });
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [addOpen, exportOpen, moreOpen]);
 
@@ -129,7 +197,36 @@ export function DbViewBar({
       role="toolbar"
       aria-label="数据视图工具条"
     >
-      <div className="qe-db-tabs" role="tablist" aria-label="视图切换">
+      <div
+        className="qe-db-tabs"
+        role="group"
+        aria-label="视图切换"
+        onKeyDown={(ev) => {
+          if (renamingId !== null || ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+          if (!((ev.target as HTMLElement | null)?.hasAttribute('data-db-view-tab'))) return;
+          const isRtl =
+            typeof window !== 'undefined' &&
+            window.getComputedStyle(ev.currentTarget).direction === 'rtl';
+          const curIdx = views.findIndex((item) => item.id === activeView.id);
+          if (curIdx < 0 || views.length === 0) return;
+          let nextIdx = -1;
+          if (ev.key === 'ArrowRight') {
+            nextIdx = (curIdx + (isRtl ? -1 : 1) + views.length) % views.length;
+          } else if (ev.key === 'ArrowLeft') {
+            nextIdx = (curIdx + (isRtl ? 1 : -1) + views.length) % views.length;
+          } else if (ev.key === 'Home') {
+            nextIdx = 0;
+          } else if (ev.key === 'End') {
+            nextIdx = views.length - 1;
+          }
+          if (nextIdx >= 0) {
+            ev.preventDefault();
+            const nextView = views[nextIdx]!;
+            onSelectView(nextView.id);
+            tabBtnRefs.current.get(nextView.id)?.focus({ preventScroll: true });
+          }
+        }}
+      >
         {views.map((v) => {
           const isActive = v.id === activeView.id;
           const isRenaming = renamingId === v.id;
@@ -140,24 +237,35 @@ export function DbViewBar({
                 type="text"
                 className="qe-db-tab-rename"
                 data-db-local-input=""
+                data-qpw-inline-edit="true"
                 value={renameDraft}
                 autoFocus
                 aria-label="重命名视图"
                 onChange={(ev) => setRenameDraft(ev.currentTarget.value)}
                 onBlur={() => {
+                  if (skipBlurRef.current) {
+                    skipBlurRef.current = false;
+                    setRenamingId(null);
+                    return;
+                  }
                   const trimmed = renameDraft.trim();
                   if (trimmed) onRenameView(v.id, trimmed);
                   setRenamingId(null);
                 }}
                 onKeyDown={(ev) => {
-                  if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+                  if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
                   if (ev.key === 'Enter') {
                     ev.preventDefault();
+                    skipBlurRef.current = true;
                     const trimmed = renameDraft.trim();
                     if (trimmed) onRenameView(v.id, trimmed);
+                    pendingFocusTabIdRef.current = v.id;
                     setRenamingId(null);
                   } else if (ev.key === 'Escape') {
                     ev.preventDefault();
+                    ev.stopPropagation();
+                    skipBlurRef.current = true;
+                    pendingFocusTabIdRef.current = v.id;
                     setRenamingId(null);
                   }
                 }}
@@ -167,14 +275,20 @@ export function DbViewBar({
           return (
             <div key={v.id} className={`qe-db-tab-wrap${isActive ? ' is-active' : ''}`}>
               <button
+                ref={(el) => {
+                  if (el) tabBtnRefs.current.set(v.id, el);
+                  else tabBtnRefs.current.delete(v.id);
+                }}
                 type="button"
-                role="tab"
-                aria-selected={isActive}
+                data-db-view-tab=""
+                tabIndex={isActive ? 0 : -1}
+                aria-pressed={isActive}
                 className={`qe-db-tab${isActive ? ' is-active' : ''}`}
                 title={readOnly ? v.name || DB_VIEW_LABELS[v.type] : '点击切换，双击重命名'}
                 onClick={() => onSelectView(v.id)}
                 onDoubleClick={() => {
                   if (readOnly || v.id === 'default-table') return;
+                  skipBlurRef.current = false;
                   setRenameDraft(v.name || DB_VIEW_LABELS[v.type]);
                   setRenamingId(v.id);
                 }}
@@ -192,6 +306,9 @@ export function DbViewBar({
                   title="移除此视图"
                   onClick={(ev) => {
                     ev.stopPropagation();
+                    const idx = views.findIndex((item) => item.id === v.id);
+                    pendingFocusTabIdRef.current =
+                      views[idx - 1]?.id ?? views[idx + 1]?.id ?? null;
                     onRemoveView(v.id);
                   }}
                 >
@@ -205,10 +322,12 @@ export function DbViewBar({
         {!readOnly && (
           <div className="qe-db-menu-anchor">
             <button
+              ref={addTriggerRef}
               type="button"
               className="qe-db-icon-btn"
               aria-label="添加视图"
               title="新建视图"
+              aria-haspopup="menu"
               aria-expanded={addOpen}
               onClick={() => {
                 setExportOpen(false);
@@ -219,7 +338,13 @@ export function DbViewBar({
               <IconPlus size={12} />
             </button>
             {addOpen && (
-              <div className="qe-db-popover qe-db-add-view-menu" role="menu">
+              <div
+                ref={popoverRef}
+                data-qpw-escape-guard=""
+                className="qe-db-popover qe-db-add-view-menu"
+                role="menu"
+                aria-label="选择视图类型"
+              >
                 {DB_VIEW_TYPES.map((type) => (
                   <button
                     key={type}
@@ -229,6 +354,7 @@ export function DbViewBar({
                     onClick={() => {
                       onAddView(type);
                       setAddOpen(false);
+                      addTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     <span className="qe-db-tab-badge" aria-hidden="true">
@@ -318,9 +444,11 @@ export function DbViewBar({
 
         <div className="qe-db-menu-anchor">
           <button
+            ref={exportTriggerRef}
             type="button"
             className="qe-db-chip-btn"
             aria-label="导出数据或图表"
+            aria-haspopup="menu"
             aria-expanded={exportOpen}
             onClick={() => {
               setAddOpen(false);
@@ -331,7 +459,13 @@ export function DbViewBar({
             导出
           </button>
           {exportOpen && (
-            <div className="qe-db-popover qe-db-export-menu" role="menu">
+            <div
+              ref={popoverRef}
+              data-qpw-escape-guard=""
+              className="qe-db-popover qe-db-export-menu"
+              role="menu"
+              aria-label="导出选项"
+            >
               {isChartLike && (
                 <>
                   <button
@@ -341,6 +475,7 @@ export function DbViewBar({
                     onClick={() => {
                       setExportOpen(false);
                       onExportImage();
+                      exportTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     导出高清图片
@@ -352,6 +487,7 @@ export function DbViewBar({
                     onClick={() => {
                       setExportOpen(false);
                       onCopyImage();
+                      exportTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     复制图片到剪贴板
@@ -365,6 +501,7 @@ export function DbViewBar({
                 onClick={() => {
                   setExportOpen(false);
                   onExportCsv();
+                  exportTriggerRef.current?.focus({ preventScroll: true });
                 }}
               >
                 导出 CSV 表格
@@ -376,10 +513,12 @@ export function DbViewBar({
         {!readOnly && (
           <div className="qe-db-menu-anchor">
             <button
+              ref={moreTriggerRef}
               type="button"
               className={`qe-db-icon-btn${moreOpen || filtersOpen || activeFilterCount > 0 ? ' is-active' : ''}`}
               aria-label="表格更多操作"
               title="筛选与行列操作"
+              aria-haspopup="menu"
               aria-expanded={moreOpen}
               onClick={() => {
                 setAddOpen(false);
@@ -390,7 +529,13 @@ export function DbViewBar({
               <IconMore size={13} />
             </button>
             {moreOpen && (
-              <div className="qe-db-popover qe-db-export-menu" role="menu" aria-label="表格操作菜单">
+              <div
+                ref={popoverRef}
+                data-qpw-escape-guard=""
+                className="qe-db-popover qe-db-export-menu"
+                role="menu"
+                aria-label="表格操作菜单"
+              >
                 {onToggleFilters && (
                   <button
                     type="button"
@@ -399,6 +544,7 @@ export function DbViewBar({
                     onClick={() => {
                       setMoreOpen(false);
                       onToggleFilters();
+                      moreTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     <IconFilter size={12} />
@@ -416,6 +562,7 @@ export function DbViewBar({
                     onClick={() => {
                       setMoreOpen(false);
                       onAddRow();
+                      moreTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     添加一行
@@ -429,6 +576,7 @@ export function DbViewBar({
                     onClick={() => {
                       setMoreOpen(false);
                       onAddColumn();
+                      moreTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     添加一列
@@ -442,6 +590,7 @@ export function DbViewBar({
                     onClick={() => {
                       setMoreOpen(false);
                       onRemoveLastRow();
+                      moreTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     删除末行
@@ -455,6 +604,7 @@ export function DbViewBar({
                     onClick={() => {
                       setMoreOpen(false);
                       onRemoveLastColumn();
+                      moreTriggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     删除末列
@@ -471,6 +621,7 @@ export function DbViewBar({
                       onClick={() => {
                         setMoreOpen(false);
                         onResetColWidths();
+                        moreTriggerRef.current?.focus({ preventScroll: true });
                       }}
                     >
                       自适应列宽

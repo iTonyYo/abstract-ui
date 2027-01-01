@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import type { HeadingLevel } from '@qipao/markdown';
 import { DEFAULT_EDITOR_LABELS, type EditorLabels } from './types.ts';
+import { getOverlayNodeTopStackZ, isSurfaceOverlayOccluded } from './elements/useElementSurfacePortal.ts';
 
 const HEADING_LEVELS: readonly HeadingLevel[] = [1, 2, 3, 4, 5, 6];
 
@@ -87,6 +88,7 @@ export function HeadingLevelBadge({
         onToggleMenu(ev.currentTarget);
       }}
       onKeyDown={(ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.stopPropagation();
         } else if (ev.key === 'ArrowDown') {
@@ -155,6 +157,17 @@ export function HeadingLevelMenu({
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+        if (
+          menuRef.current &&
+          isSurfaceOverlayOccluded(
+            menuRef.current,
+            getOverlayNodeTopStackZ(menuRef.current) || 10110,
+            { ignoreTransientMenus: true },
+          )
+        ) {
+          return;
+        }
         ev.preventDefault();
         ev.stopPropagation();
         onDismiss(true);
@@ -180,6 +193,7 @@ export function HeadingLevelMenu({
   if (!anchorEl || typeof document === 'undefined') return null;
 
   const onMenuKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
     );
@@ -195,7 +209,7 @@ export function HeadingLevelMenu({
       ev.preventDefault();
       items[items.length - 1]?.focus();
     } else if (ev.key === 'Tab') {
-      onDismiss(false);
+      onDismiss(true);
     }
   };
 

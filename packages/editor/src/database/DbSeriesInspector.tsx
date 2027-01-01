@@ -41,7 +41,9 @@ export function DbSeriesInspector({
       <div className="qe-db-sub-head">
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <button type="button" className="qe-db-icon-btn" aria-label="返回" onClick={onClose}>
-            <IconChevronLeft size={12} />
+            <span className="qe-db-back-chevron" style={{ display: 'inline-flex' }}>
+              <IconChevronLeft size={12} />
+            </span>
           </button>
           <span>系列精修 · {series.label || defaultLabel}</span>
         </span>

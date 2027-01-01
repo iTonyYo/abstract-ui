@@ -28,12 +28,29 @@ export interface ImageExportMetadata {
 const textEncoder = new TextEncoder();
 
 function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value[i]! + value[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) continue;
+    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0xfffe || c === 0xffff) {
+      continue;
+    }
+    if (c === 0x26) out += '&amp;';
+    else if (c === 0x3c) out += '&lt;';
+    else if (c === 0x3e) out += '&gt;';
+    else if (c === 0x22) out += '&quot;';
+    else if (c === 0x27) out += '&apos;';
+    else out += value[i]!;
+  }
+  return out;
 }
 
 function parseGpsCoords(raw: string | undefined): { lat: number; lon: number } | null {
@@ -188,6 +205,15 @@ function writeU32LE(buf: Uint8Array, off: number, val: number): void {
   buf[off + 3] = (val >>> 24) & 0xff;
 }
 
+function readU32LE(buf: Uint8Array, off: number): number {
+  return (
+    buf[off]! |
+    (buf[off + 1]! << 8) |
+    (buf[off + 2]! << 16) |
+    (buf[off + 3]! << 24)
+  ) >>> 0;
+}
+
 function concatBytes(parts: ReadonlyArray<Uint8Array>): Uint8Array {
   let total = 0;
   for (const p of parts) total += p.length;
@@ -222,9 +248,14 @@ export function injectPngMetadata(
   meta: ImageExportMetadata,
   createdIso: string,
 ): Uint8Array {
-  // Check PNG signature
+  // Check PNG signature and mandatory 13-byte IHDR chunk header
   const sig = [137, 80, 78, 71, 13, 10, 26, 10];
   if (pngBytes.length < 33 || sig.some((b, i) => pngBytes[i] !== b)) return pngBytes;
+  const ihdrLen = readU32BE(pngBytes, 8);
+  if (ihdrLen !== 13 || asciiTag(pngBytes, 12) !== 'IHDR') return pngBytes;
+  const splitAt = 8 + 12 + ihdrLen;
+  if (splitAt > pngBytes.length) return pngBytes;
+
   const chunks: Uint8Array[] = [];
   if (meta.title?.trim()) chunks.push(makePngITXtChunk('Title', meta.title.trim()));
   if (meta.caption?.trim()) chunks.push(makePngITXtChunk('Description', meta.caption.trim()));
@@ -234,9 +265,6 @@ export function injectPngMetadata(
   chunks.push(makePngITXtChunk('Software', '气泡文床 Whiteboard'));
   chunks.push(makePngITXtChunk('XML:com.adobe.xmp', buildXmpPacket(meta, createdIso)));
 
-  const ihdrLen = readU32BE(pngBytes, 8);
-  const splitAt = 8 + 12 + ihdrLen;
-  if (splitAt > pngBytes.length) return pngBytes;
   return concatBytes([pngBytes.subarray(0, splitAt), ...chunks, pngBytes.subarray(splitAt)]);
 }
 
@@ -326,19 +354,32 @@ function makeJpegXmpApp1(xmpXml: string): Uint8Array | null {
   return seg;
 }
 
-export function injectJpegMetadata(
+function injectJpegMetadataDetailed(
   jpegBytes: Uint8Array,
   meta: ImageExportMetadata,
   createdDate: Date,
-): Uint8Array {
-  if (jpegBytes.length < 4 || jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) return jpegBytes;
+): { bytes: Uint8Array; xmpEmbedded: boolean } {
+  if (jpegBytes.length < 4 || jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
+    return { bytes: jpegBytes, xmpEmbedded: false };
+  }
   const segments: Uint8Array[] = [];
   const exifSeg = makeJpegExifApp1(meta, createdDate);
   if (exifSeg) segments.push(exifSeg);
   const xmpSeg = makeJpegXmpApp1(buildXmpPacket(meta, createdDate.toISOString()));
   if (xmpSeg) segments.push(xmpSeg);
-  if (segments.length === 0) return jpegBytes;
-  return concatBytes([jpegBytes.subarray(0, 2), ...segments, jpegBytes.subarray(2)]);
+  if (segments.length === 0) return { bytes: jpegBytes, xmpEmbedded: false };
+  return {
+    bytes: concatBytes([jpegBytes.subarray(0, 2), ...segments, jpegBytes.subarray(2)]),
+    xmpEmbedded: Boolean(xmpSeg),
+  };
+}
+
+export function injectJpegMetadata(
+  jpegBytes: Uint8Array,
+  meta: ImageExportMetadata,
+  createdDate: Date,
+): Uint8Array {
+  return injectJpegMetadataDetailed(jpegBytes, meta, createdDate).bytes;
 }
 
 // ---------------------------------------------------------------------------
@@ -357,12 +398,32 @@ export function injectWebpMetadata(
   height: number,
 ): Uint8Array {
   if (
-    webpBytes.length < 16 ||
+    webpBytes.length < 20 ||
     asciiTag(webpBytes, 0) !== 'RIFF' ||
     asciiTag(webpBytes, 8) !== 'WEBP'
   ) {
     return webpBytes;
   }
+  const riffSize = readU32LE(webpBytes, 4);
+  if (riffSize < 12 || 8 + riffSize > webpBytes.length) return webpBytes;
+  const riffEnd = 8 + riffSize;
+
+  const chunks: Array<{ tag: string; payloadLen: number; bytes: Uint8Array }> = [];
+  let pos = 12;
+  while (pos < riffEnd) {
+    if (pos + 8 > riffEnd) return webpBytes;
+    const tag = asciiTag(webpBytes, pos);
+    const chunkLen = readU32LE(webpBytes, pos + 4);
+    const dataEnd = pos + 8 + chunkLen;
+    if (dataEnd > riffEnd) return webpBytes;
+    const padded = chunkLen + (chunkLen % 2);
+    const evenChunk = new Uint8Array(8 + padded);
+    evenChunk.set(webpBytes.subarray(pos, dataEnd), 0);
+    chunks.push({ tag, payloadLen: chunkLen, bytes: evenChunk });
+    pos = dataEnd + (chunkLen % 2 === 1 && dataEnd < riffEnd ? 1 : 0);
+  }
+  if (chunks.length === 0) return webpBytes;
+
   const xmpPayload = textEncoder.encode(buildXmpPacket(meta, createdIso));
   const paddedLen = xmpPayload.length + (xmpPayload.length % 2);
   const xmpChunk = new Uint8Array(8 + paddedLen);
@@ -370,18 +431,20 @@ export function injectWebpMetadata(
   writeU32LE(xmpChunk, 4, xmpPayload.length);
   xmpChunk.set(xmpPayload, 8);
 
-  const firstTag = asciiTag(webpBytes, 12);
+  const first = chunks[0]!;
   let body: Uint8Array;
-  if (firstTag === 'VP8X' && webpBytes.length >= 30) {
-    const updated = webpBytes.slice(12);
-    updated[8] = updated[8]! | 0x04; // Set XMP metadata flag bit
-    body = concatBytes([updated, xmpChunk]);
-  } else {
+  if (first.tag === 'VP8X') {
+    if (first.payloadLen !== 10) return webpBytes;
+    const vp8x = first.bytes.slice();
+    vp8x[8] = vp8x[8]! | 0x04; // Set XMP metadata flag bit
+    const rest = chunks.slice(1).filter((c) => c.tag !== 'XMP ').map((c) => c.bytes);
+    body = concatBytes([vp8x, ...rest, xmpChunk]);
+  } else if (first.tag === 'VP8 ' || first.tag === 'VP8L') {
     // Wrap simple VP8 / VP8L payload with minimal VP8X header enabling XMP bit
     const vp8x = new Uint8Array(18);
     vp8x.set(textEncoder.encode('VP8X'), 0);
     writeU32LE(vp8x, 4, 10);
-    vp8x[8] = 0x04 | (firstTag === 'VP8L' ? 0x10 : 0x00); // XMP + alpha hint for lossless WebP
+    vp8x[8] = 0x04 | (first.tag === 'VP8L' ? 0x10 : 0x00); // XMP + alpha hint for lossless WebP
     const cw = Math.max(0, Math.min(0xffffff, Math.round(width) - 1));
     const ch = Math.max(0, Math.min(0xffffff, Math.round(height) - 1));
     vp8x[12] = cw & 0xff;
@@ -390,7 +453,10 @@ export function injectWebpMetadata(
     vp8x[15] = ch & 0xff;
     vp8x[16] = (ch >>> 8) & 0xff;
     vp8x[17] = (ch >>> 16) & 0xff;
-    body = concatBytes([vp8x, webpBytes.subarray(12), xmpChunk]);
+    const rest = chunks.filter((c) => c.tag !== 'XMP ').map((c) => c.bytes);
+    body = concatBytes([vp8x, ...rest, xmpChunk]);
+  } else {
+    return webpBytes;
   }
 
   const out = new Uint8Array(12 + body.length);
@@ -476,15 +542,27 @@ export async function finalizeWhiteboardExportBlob(
   const bytes = new Uint8Array(await rawBlob.arrayBuffer());
   if (format === 'png') {
     const out = injectPngMetadata(bytes, meta, now.toISOString());
-    return { blob: new Blob([out.buffer as ArrayBuffer], { type: 'image/png' }), filename, metadataEmbedded: true };
+    return {
+      blob: new Blob([out.buffer as ArrayBuffer], { type: 'image/png' }),
+      filename,
+      metadataEmbedded: out !== bytes,
+    };
   }
   if (format === 'jpg') {
-    const out = injectJpegMetadata(bytes, meta, now);
-    return { blob: new Blob([out.buffer as ArrayBuffer], { type: 'image/jpeg' }), filename, metadataEmbedded: true };
+    const res = injectJpegMetadataDetailed(bytes, meta, now);
+    return {
+      blob: new Blob([res.bytes.buffer as ArrayBuffer], { type: 'image/jpeg' }),
+      filename,
+      metadataEmbedded: res.xmpEmbedded && res.bytes !== bytes,
+    };
   }
   if (format === 'webp') {
     const out = injectWebpMetadata(bytes, meta, now.toISOString(), logicalW, logicalH);
-    return { blob: new Blob([out.buffer as ArrayBuffer], { type: 'image/webp' }), filename, metadataEmbedded: true };
+    return {
+      blob: new Blob([out.buffer as ArrayBuffer], { type: 'image/webp' }),
+      filename,
+      metadataEmbedded: out !== bytes,
+    };
   }
   // AVIF keeps intact valid ISOBMFF output without risking corrupted iloc offsets
   return { blob: rawBlob, filename, metadataEmbedded: false };
