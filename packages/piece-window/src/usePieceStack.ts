@@ -84,7 +84,7 @@ export function usePieceStack(options: UsePieceStackOptions = {}): UsePieceStack
       isTopmost: (id: string) => topId === id,
       zIndexOf: (id: string) => {
         const idx = order.indexOf(id);
-        return idx >= 0 ? baseZIndex + idx * 2 : baseZIndex;
+        return idx >= 0 ? Math.min(baseZIndex + idx * 2, 10076) : baseZIndex;
       },
       cascadeOffsetOf: (id: string) => {
         const idx = order.indexOf(id);

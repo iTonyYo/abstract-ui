@@ -203,9 +203,23 @@ export function applyMagneticAnchorSnap(
   return { pos: { x: Math.round(x), y: Math.round(y) }, snapped };
 }
 
+let cachedSupportsDvh: boolean | null = null;
+function supportsDvh(): boolean {
+  if (cachedSupportsDvh !== null) return cachedSupportsDvh;
+  if (typeof window === 'undefined' || typeof CSS === 'undefined' || typeof CSS.supports !== 'function') {
+    return true;
+  }
+  cachedSupportsDvh = CSS.supports('height', '1dvh');
+  return cachedSupportsDvh;
+}
+
 function toCssSize(value: number | string | undefined): string | undefined {
   if (value === undefined) return undefined;
-  return typeof value === 'number' ? `${value}px` : value;
+  if (typeof value === 'number') return `${value}px`;
+  if (value.includes('dvh') && !supportsDvh()) {
+    return value.replace(/(\d)dvh\b/g, '$1vh');
+  }
+  return value;
 }
 
 function clampToViewport(
@@ -319,6 +333,89 @@ function CloseGlyph() {
  * Inherits the quiet title bar + hover-red close circle lineage of qipao.world PieceWindow,
  * upgraded with GPU pointer-capture dragging, viewport clamping, optional persistence, and stacking.
  */
+function createsNonPositionedStackingContext(cs: CSSStyleDeclaration): boolean {
+  if (
+    (cs.transform && cs.transform !== 'none') ||
+    (cs.filter && cs.filter !== 'none') ||
+    (cs.backdropFilter && cs.backdropFilter !== 'none') ||
+    ((cs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+      (cs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none') ||
+    cs.isolation === 'isolate' ||
+    (cs.mixBlendMode && cs.mixBlendMode !== 'normal') ||
+    (cs.clipPath && cs.clipPath !== 'none') ||
+    (cs.perspective && cs.perspective !== 'none')
+  ) {
+    return true;
+  }
+  if (cs.opacity && cs.opacity !== '1') {
+    const op = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(op) && op < 1) return true;
+  }
+  if (cs.contain && /(?:^|\s)(?:layout|paint|strict|content)(?:\s|$)/.test(cs.contain)) {
+    return true;
+  }
+  if (
+    cs.willChange &&
+    /(?:^|,|\s)(?:transform|opacity|filter|backdrop-filter|isolation|mix-blend-mode|clip-path|perspective|contain)(?:,|\s|$)/.test(
+      cs.willChange,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getOutermostStackingZ(el: Element): number {
+  let cur: HTMLElement | null = el instanceof HTMLElement ? el : el.parentElement;
+  let topZ = 0;
+  while (cur && cur !== document.body) {
+    const cs = window.getComputedStyle(cur);
+    const parentDisplay = cur.parentElement ? window.getComputedStyle(cur.parentElement).display : '';
+    const isFlexOrGridChild =
+      parentDisplay === 'flex' ||
+      parentDisplay === 'inline-flex' ||
+      parentDisplay === 'grid' ||
+      parentDisplay === 'inline-grid';
+    const parsed =
+      cs.position !== 'static' || isFlexOrGridChild ? Number.parseInt(cs.zIndex || '', 10) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      topZ = parsed;
+    } else if (createsNonPositionedStackingContext(cs)) {
+      topZ = 0;
+    }
+    cur = cur.parentElement;
+  }
+  return topZ;
+}
+
+function isVisibleEscapeGuard(g: Element, winEl: HTMLElement | null): boolean {
+  if (g === winEl || !g.isConnected || Boolean(g.closest('[inert]'))) return false;
+  const rects = g.getClientRects();
+  if (rects.length === 0) return false;
+  const winRect = winEl?.getBoundingClientRect();
+  const hasLayout = Boolean(winRect && (winRect.width > 0 || winRect.height > 0));
+  if (hasLayout) {
+    let hasArea = false;
+    for (let i = 0; i < rects.length; i += 1) {
+      if (rects[i]!.width > 0 && rects[i]!.height > 0) {
+        hasArea = true;
+        break;
+      }
+    }
+    if (!hasArea) return false;
+  }
+  if (window.getComputedStyle(g).pointerEvents === 'none') return false;
+  let cur: Element | null = g;
+  while (cur && cur !== document.documentElement) {
+    const cs = window.getComputedStyle(cur);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') {
+      return false;
+    }
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
 export function PieceWindow({
   id,
   title,
@@ -356,7 +453,7 @@ export function PieceWindow({
   portalHost,
   footer,
   closeLabel = '关闭',
-  resizeLabel = '调整窗口尺寸',
+  resizeLabel: _resizeLabel = '调整窗口尺寸',
   dataAttrs,
   onClose,
   onFocus,
@@ -380,6 +477,9 @@ export function PieceWindow({
       : null,
   );
   const positionedRef = useRef(Boolean(initialGeom && !portal));
+  const persistedStorageKeyRef = useRef<string | undefined>(undefined);
+  const lastStorageKeyRef = useRef<string | undefined>(storageKey);
+  const initialMountRef = useRef(true);
   const lastAnchorSigRef = useRef('');
   const getAvoidRectsRef = useRef(getAvoidRects);
   useLayoutEffect(() => {
@@ -410,7 +510,8 @@ export function PieceWindow({
     };
   }, [mounted, stackClose, stackId, stackOpen]);
 
-  const effectiveZIndex = zIndex ?? (stack ? stack.zIndexOf(stackId) : 10000);
+  const rawZIndex = zIndex ?? (stack ? stack.zIndexOf(stackId) : 10000);
+  const effectiveZIndex = modal ? Math.max(rawZIndex, 10150) : rawZIndex;
   const effectiveIsTopmost = isTopmost ?? (stack ? stack.isTopmost(stackId) : true);
   const effectiveCascade = cascadeOffset ?? (stack ? stack.cascadeOffsetOf(stackId) : undefined);
   const cascadeX = effectiveCascade?.x ?? 0;
@@ -460,7 +561,20 @@ export function PieceWindow({
     if (!mounted) return;
     const el = winRef.current;
     if (!el) return;
-    if (preferInitialGeom && initialGeom && storageKey) {
+    if (storageKey !== lastStorageKeyRef.current) {
+      lastStorageKeyRef.current = storageKey;
+      positionedRef.current = false;
+      persistedStorageKeyRef.current = undefined;
+    }
+    const isInitialSeed = !positionedRef.current || initialMountRef.current;
+    if (
+      preferInitialGeom &&
+      initialGeom &&
+      storageKey &&
+      isInitialSeed &&
+      persistedStorageKeyRef.current !== storageKey
+    ) {
+      persistedStorageKeyRef.current = storageKey;
       writeStoredGeom(
         storageKey,
         { x: initialGeom.x, y: initialGeom.y },
@@ -469,16 +583,19 @@ export function PieceWindow({
           : null,
       );
     }
+    initialMountRef.current = false;
     const anchorChanged = snapToAnchor && anchorSig !== lastAnchorSigRef.current;
     if (positionedRef.current && !anchorChanged) return;
     lastAnchorSigRef.current = anchorSig;
     const vp = getBoundsContainer();
     const stored = preferInitialGeom && initialGeom ? initialGeom : (readStoredGeom(storageKey) ?? initialGeom ?? null);
-    const maxW = Math.max(minWidth, Math.min(maxWidth ?? Infinity, vp.w - EDGE_MARGIN * 2));
-    const maxH = Math.max(minHeight, Math.min(maxHeight ?? Infinity, vp.h - EDGE_MARGIN * 2));
+    const effectiveMinW = Math.min(minWidth, Math.max(0, vp.w - EDGE_MARGIN * 2));
+    const effectiveMinH = Math.min(minHeight, Math.max(0, vp.h - EDGE_MARGIN * 2));
+    const maxW = Math.max(effectiveMinW, Math.min(maxWidth ?? Infinity, vp.w - EDGE_MARGIN * 2));
+    const maxH = Math.max(effectiveMinH, Math.min(maxHeight ?? Infinity, vp.h - EDGE_MARGIN * 2));
     if (resizable && stored && (stored.width !== undefined || stored.height !== undefined) && !positionedRef.current) {
-      const nextW = stored.width !== undefined ? Math.round(Math.max(minWidth, Math.min(maxW, stored.width))) : undefined;
-      const nextH = stored.height !== undefined ? Math.round(Math.max(minHeight, Math.min(maxH, stored.height))) : undefined;
+      const nextW = stored.width !== undefined ? Math.round(Math.max(effectiveMinW, Math.min(maxW, stored.width))) : undefined;
+      const nextH = stored.height !== undefined ? Math.round(Math.max(effectiveMinH, Math.min(maxH, stored.height))) : undefined;
       if (nextW !== undefined) el.style.width = `${nextW}px`;
       if (nextH !== undefined) el.style.height = `${nextH}px`;
       if (nextW !== undefined && nextH !== undefined) {
@@ -537,6 +654,27 @@ export function PieceWindow({
       const el = winRef.current;
       if (!el || !positionedRef.current) return;
       const vp = getBoundsContainer();
+      if (resizable) {
+        const fitW = Math.max(0, vp.w - EDGE_MARGIN * 2);
+        const fitH = Math.max(0, vp.h - EDGE_MARGIN * 2);
+        const curRect = el.getBoundingClientRect();
+        let nextW = curRect.width;
+        let nextH = curRect.height;
+        let shrunk = false;
+        if (curRect.width > fitW && fitW > 0) {
+          nextW = Math.round(fitW);
+          el.style.width = `${nextW}px`;
+          shrunk = true;
+        }
+        if (curRect.height > fitH && fitH > 0) {
+          nextH = Math.round(fitH);
+          el.style.height = `${nextH}px`;
+          shrunk = true;
+        }
+        if (shrunk) {
+          sizeRef.current = { width: Math.round(nextW), height: Math.round(nextH) };
+        }
+      }
       const rect = el.getBoundingClientRect();
       const clamped = clampToViewport(posRef.current, rect.width, rect.height, vp.w, vp.h);
       if (clamped.x !== posRef.current.x || clamped.y !== posRef.current.y) {
@@ -545,14 +683,50 @@ export function PieceWindow({
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [applyPosition, getBoundsContainer, mounted]);
+  }, [applyPosition, getBoundsContainer, mounted, resizable]);
 
   // Close only the topmost active piece on Escape (IME-safe).
   useEffect(() => {
-    if (!closeOnEscape || !effectiveIsTopmost || !onClose || !mounted) return;
+    if (!closeOnEscape || (!effectiveIsTopmost && !modal) || !onClose || !mounted) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.key !== 'Escape') return;
-      if (document.querySelector('[data-qpw-escape-guard]')) return;
+      const targetEl = ev.target instanceof Element ? ev.target : null;
+      if (
+        targetEl &&
+        winRef.current?.contains(targetEl) &&
+        targetEl.closest('[data-qpw-inline-edit="true"]')
+      ) {
+        return;
+      }
+      const guards = document.querySelectorAll(
+        '[data-qpw-escape-guard], [data-qpw-modal="true"], [role="dialog"][aria-modal="true"]',
+      );
+      for (const g of guards) {
+        if (!isVisibleEscapeGuard(g, winRef.current)) continue;
+        if (winRef.current?.contains(g)) return;
+        const gz = getOutermostStackingZ(g);
+        if (modal) {
+          if (
+            (g.hasAttribute('data-el-editor-overlay') ||
+              g.hasAttribute('data-el-fullscreen-overlay')) &&
+            gz < effectiveZIndex
+          ) {
+            continue;
+          }
+          if (
+            gz > effectiveZIndex ||
+            (gz === effectiveZIndex &&
+              winRef.current &&
+              Boolean(winRef.current.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING))
+          ) {
+            return;
+          }
+          continue;
+        }
+        if (gz >= effectiveZIndex) {
+          return;
+        }
+      }
       const native = ev as KeyboardEvent & { isComposing?: boolean; keyCode?: number };
       if (native.isComposing || native.keyCode === 229) return;
       ev.preventDefault();
@@ -562,7 +736,7 @@ export function PieceWindow({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [closeOnEscape, effectiveIsTopmost, mounted, onClose]);
+  }, [closeOnEscape, effectiveIsTopmost, effectiveZIndex, modal, mounted, onClose]);
 
   // Outside-tap dismissal: always enabled on mobile/touch viewports (unless explicitly false),
   // opt-in on desktop so multi-piece desktop windows stay persistently open beside each other.
@@ -581,14 +755,26 @@ export function PieceWindow({
       if (ignoreOutsideSelector && target instanceof Element && target.closest(ignoreOutsideSelector)) {
         return;
       }
-      // Keep the window open when interacting with (or dismissing) a portaled popover inside it.
-      if (target instanceof Element && target.closest('[data-qpw-escape-guard]')) return;
-      if (document.querySelector('[data-qpw-escape-guard]')) return;
+      // Keep the window open when interacting with (or dismissing) a visible portaled popover/modal inside or above it.
+      const guardSelector =
+        '[data-qpw-escape-guard], [data-qpw-modal="true"], [role="dialog"][aria-modal="true"]';
+      if (target instanceof Element) {
+        const hit = target.closest(guardSelector);
+        if (hit && isVisibleEscapeGuard(hit, winRef.current)) return;
+      }
+      for (const g of document.querySelectorAll(guardSelector)) {
+        if (
+          isVisibleEscapeGuard(g, winRef.current) &&
+          (winRef.current?.contains(g) || getOutermostStackingZ(g) >= effectiveZIndex)
+        ) {
+          return;
+        }
+      }
       onClose();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [anchor, closeOnOutsideClick, effectiveIsTopmost, ignoreOutsideSelector, modal, mounted, onClose]);
+  }, [anchor, closeOnOutsideClick, effectiveIsTopmost, effectiveZIndex, ignoreOutsideSelector, modal, mounted, onClose]);
 
   const handleRecenter = useCallback(() => {
     const el = winRef.current;
@@ -614,17 +800,28 @@ export function PieceWindow({
     onPositionChange?.(next);
   }, [anchor, anchorGap, anchorPlacement, applyPosition, getBoundsContainer, onPositionChange, snapToAnchor, storageKey]);
 
+  const activePointerCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      activePointerCleanupRef.current?.();
+      activePointerCleanupRef.current = null;
+    };
+  }, []);
+
   const handleResizePointerDown = (dir: ResizeDir, ev: React.PointerEvent<HTMLDivElement>) => {
     if (!resizable || ev.button !== 0) return;
     const el = winRef.current;
     if (!el) return;
 
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
     raiseFocus();
     ev.preventDefault();
     ev.stopPropagation();
+    const pointerId = ev.pointerId;
     const handle = ev.currentTarget;
     try {
-      handle.setPointerCapture(ev.pointerId);
+      handle.setPointerCapture(pointerId);
     } catch {
       // ignore synthetic events lacking active pointer capture
     }
@@ -636,14 +833,20 @@ export function PieceWindow({
     const startY = posRef.current.y;
     const startW = sizeRef.current?.width ?? (rect.width || (typeof width === 'number' ? width : 420));
     const startH = sizeRef.current?.height ?? (rect.height || (typeof height === 'number' ? height : 320));
+    const startSizeRef = sizeRef.current ? { ...sizeRef.current } : null;
+    const startInlineWidth = el.style.width;
+    const startInlineHeight = el.style.height;
     const startRight = startX + startW;
     const startBottom = startY + startH;
     const vp = getBoundsContainer();
-    const maxW = Math.max(minWidth, Math.min(maxWidth ?? Infinity, vp.w - EDGE_MARGIN * 2));
-    const maxH = Math.max(minHeight, Math.min(maxHeight ?? Infinity, vp.h - EDGE_MARGIN * 2));
+    const effectiveMinW = Math.min(minWidth, Math.max(0, vp.w - EDGE_MARGIN * 2));
+    const effectiveMinH = Math.min(minHeight, Math.max(0, vp.h - EDGE_MARGIN * 2));
+    const maxW = Math.max(effectiveMinW, Math.min(maxWidth ?? Infinity, vp.w - EDGE_MARGIN * 2));
+    const maxH = Math.max(effectiveMinH, Math.min(maxHeight ?? Infinity, vp.h - EDGE_MARGIN * 2));
     setResizing(true);
 
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       const dx = moveEv.clientX - startPointerX;
       const dy = moveEv.clientY - startPointerY;
       let nextX = startX;
@@ -652,24 +855,22 @@ export function PieceWindow({
       let nextH = startH;
 
       if (dir.includes('e')) {
-        nextW = Math.max(minWidth, Math.min(maxW, Math.round(startW + dx)));
+        nextW = Math.max(effectiveMinW, Math.min(maxW, Math.round(startW + dx)));
       }
       if (dir.includes('w')) {
-        const clampedW = Math.max(minWidth, Math.min(maxW, Math.round(startW - dx)));
-        nextX = startRight - clampedW;
-        nextW = clampedW;
+        const clampedW = Math.max(effectiveMinW, Math.min(maxW, Math.round(startW - dx)));
+        const maxWestW = Math.max(0, startRight - EDGE_MARGIN);
+        nextW = Math.min(clampedW, maxWestW);
+        nextX = startRight - nextW;
       }
       if (dir.includes('s')) {
-        nextH = Math.max(minHeight, Math.min(maxH, Math.round(startH + dy)));
+        nextH = Math.max(effectiveMinH, Math.min(maxH, Math.round(startH + dy)));
       }
       if (dir.includes('n')) {
-        const clampedH = Math.max(minHeight, Math.min(maxH, Math.round(startH - dy)));
-        nextY = Math.max(EDGE_MARGIN, startBottom - clampedH);
-        nextH = startBottom - nextY;
-        if (nextH < minHeight) {
-          nextH = minHeight;
-          nextY = startBottom - minHeight;
-        }
+        const clampedH = Math.max(effectiveMinH, Math.min(maxH, Math.round(startH - dy)));
+        const maxNorthH = Math.max(0, startBottom - EDGE_MARGIN);
+        nextH = Math.min(clampedH, maxNorthH);
+        nextY = startBottom - nextH;
       }
 
       posRef.current = { x: nextX, y: nextY };
@@ -681,19 +882,44 @@ export function PieceWindow({
       el.style.transform = '';
     };
 
-    const onEnd = () => {
-      setResizing(false);
+    const detach = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
+      activePointerCleanupRef.current = null;
+    };
+
+    const onUp = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      detach();
+      setResizing(false);
       writeStoredGeom(storageKey, posRef.current, sizeRef.current);
       if (sizeRef.current) onSizeChange?.({ ...sizeRef.current });
       onPositionChange?.({ ...posRef.current });
     };
 
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      detach();
+      posRef.current = { x: startX, y: startY };
+      sizeRef.current = startSizeRef;
+      el.style.width = startInlineWidth;
+      el.style.height = startInlineHeight;
+      el.style.left = `${startX}px`;
+      el.style.top = `${startY}px`;
+      el.style.transform = '';
+      setResizing(false);
+    };
+
+    activePointerCleanupRef.current = detach;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const handleTitlePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
@@ -703,11 +929,14 @@ export function PieceWindow({
     const el = winRef.current;
     if (!el) return;
 
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
     raiseFocus();
     ev.preventDefault();
+    const pointerId = ev.pointerId;
     const handle = ev.currentTarget;
     try {
-      handle.setPointerCapture(ev.pointerId);
+      handle.setPointerCapture(pointerId);
     } catch {
       // synthetic pointer events in headless test environments may omit active capture state
     }
@@ -715,11 +944,13 @@ export function PieceWindow({
     const startPointerX = ev.clientX;
     const startPointerY = ev.clientY;
     const startPos = { ...posRef.current };
+    const startSnapped = snapped;
     const rect = el.getBoundingClientRect();
     const vp = getBoundsContainer();
     setDragging(true);
 
     const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
       let next = clampToViewport(
         {
           x: startPos.x + (moveEv.clientX - startPointerX),
@@ -753,20 +984,139 @@ export function PieceWindow({
       el.style.transform = `translate3d(${next.x - startPos.x}px, ${next.y - startPos.y}px, 0)`;
     };
 
-    const onEnd = () => {
+    const detach = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore synthetic events
+      }
+      activePointerCleanupRef.current = null;
+    };
+
+    const onUp = (upEv: PointerEvent) => {
+      if (upEv.pointerId !== pointerId) return;
+      detach();
       applyPosition(posRef.current);
       setDragging(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
       writeStoredGeom(storageKey, posRef.current, sizeRef.current);
       onPositionChange?.({ ...posRef.current });
     };
 
+    const onCancel = (cancelEv: PointerEvent) => {
+      if (cancelEv.pointerId !== pointerId) return;
+      detach();
+      posRef.current = { ...startPos };
+      applyPosition(startPos);
+      setSnapped(startSnapped);
+      setDragging(false);
+    };
+
+    activePointerCleanupRef.current = detach;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
+
+  // Modal focus trap + initial/return focus.
+  const restoreFocusRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!modal || !mounted) return;
+    if (restoreFocusRafRef.current !== null) {
+      window.cancelAnimationFrame(restoreFocusRafRef.current);
+      restoreFocusRafRef.current = null;
+    }
+    const winEl = winRef.current;
+    if (!winEl) return;
+    const prevFocused =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const getFocusable = () =>
+      Array.from(
+        winEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (el) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden',
+      );
+    const raf = window.requestAnimationFrame(() => {
+      if (winEl.isConnected && !winEl.contains(document.activeElement)) {
+        (getFocusable()[0] ?? winEl).focus();
+      }
+    });
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.key !== 'Tab' || ev.isComposing || ev.keyCode === 229) return;
+      const myZ = getOutermostStackingZ(winEl);
+      const higherModals = document.querySelectorAll(
+        '[data-qpw-modal="true"], [data-vault-gate="1"], [role="dialog"][aria-modal="true"]',
+      );
+      for (const m of higherModals) {
+        if (m === winEl || winEl.contains(m) || !isVisibleEscapeGuard(m, winEl)) continue;
+        const mz = getOutermostStackingZ(m);
+        if (
+          mz > myZ ||
+          (mz === myZ &&
+            Boolean(winEl.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ) {
+          return;
+        }
+      }
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        ev.preventDefault();
+        winEl.focus();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (ev.shiftKey) {
+        if (!active || !winEl.contains(active) || active === first) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (!active || !winEl.contains(active) || active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+      if (restoreFocusRafRef.current !== null) {
+        window.cancelAnimationFrame(restoreFocusRafRef.current);
+        restoreFocusRafRef.current = null;
+      }
+      if (prevFocused && prevFocused.isConnected && prevFocused.getClientRects().length > 0) {
+        restoreFocusRafRef.current = window.requestAnimationFrame(() => {
+          restoreFocusRafRef.current = null;
+          if (!prevFocused.isConnected || prevFocused.getClientRects().length === 0) return;
+          const targetZ = getOutermostStackingZ(prevFocused);
+          const blockingModals = document.querySelectorAll(
+            '[data-vault-gate="1"], [data-launcher-palette="1"], [data-launcher-panel], [data-qpw-modal="true"], [role="dialog"][aria-modal="true"]',
+          );
+          for (const m of blockingModals) {
+            if (m === prevFocused || m.contains(prevFocused) || !isVisibleEscapeGuard(m, prevFocused)) {
+              continue;
+            }
+            const mz = getOutermostStackingZ(m);
+            if (
+              mz > targetZ ||
+              (mz === targetZ &&
+                Boolean(prevFocused.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING))
+            ) {
+              return;
+            }
+          }
+          prevFocused.focus();
+        });
+      }
+    };
+  }, [modal, mounted]);
 
   if (!mounted) return null;
 
@@ -774,9 +1124,11 @@ export function PieceWindow({
     <div
       ref={winRef}
       role="dialog"
+      tabIndex={modal ? -1 : undefined}
       dir={dir}
       aria-labelledby={titleId}
       aria-modal={modal ? 'true' : 'false'}
+      data-qpw-modal={modal ? 'true' : undefined}
       data-qpw-id={stackId}
       data-qpw-dragging={dragging ? 'true' : undefined}
       data-qpw-resizing={resizing ? 'true' : undefined}
@@ -853,7 +1205,6 @@ export function PieceWindow({
           <div
             key={resizeDir}
             aria-hidden="true"
-            aria-label={resizeDir === 'se' ? resizeLabel : undefined}
             data-qpw-no-drag=""
             data-qpw-resize={resizeDir}
             className={`qpw-resize qpw-resize--${resizeDir}`}
