@@ -2,4 +2,16 @@
 @import 'tailwindcss';
 @import '../packages/theme-tokens/src/themes.css';
 @import '../packages/theme-tokens/src/tailwind.css';
-@source '../packages/*/src';
+@source '../packages/action-button/src';
+@source '../packages/editor/src';
+@source '../packages/file-dropzone/src';
+@source '../packages/glass-icon-button/src';
+@source '../packages/modal-dialog/src';
+@source '../packages/piece-window/src';
+@source '../packages/range-slider/src';
+@source '../packages/segmented-control/src';
+@source '../packages/select-field/src';
+@source '../packages/setting-card/src';
+@source '../packages/spinner/src';
+@source '../packages/text-input/src';
+@source '../packages/toggle-switch/src';
