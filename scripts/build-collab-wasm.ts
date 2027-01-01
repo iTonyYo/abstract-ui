@@ -1,11 +1,11 @@
 import { copyFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const rootDir = join(import.meta.dir, '..');
 const crateDir = join(rootDir, 'crates', 'collab-wasm');
 const artifactDir = join(rootDir, 'packages', 'collab', 'wasm');
-const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target');
+const targetDir = resolve(process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target'));
 const builtWasm = join(targetDir, 'wasm32-unknown-unknown', 'release', 'collab_wasm.wasm');
 const outWasm = join(artifactDir, 'collab_core.wasm');
 const outChecksum = join(artifactDir, 'collab_core.wasm.sha256');

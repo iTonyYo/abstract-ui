@@ -1,11 +1,11 @@
 import { copyFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const rootDir = join(import.meta.dir, '..');
 const crateDir = join(rootDir, 'crates', 'taxonomy-wasm');
 const artifactDir = join(rootDir, 'packages', 'taxonomy', 'wasm');
-const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target');
+const targetDir = resolve(process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target'));
 const builtWasm = join(targetDir, 'wasm32-unknown-unknown', 'release', 'taxonomy_wasm.wasm');
 const outWasm = join(artifactDir, 'taxonomy_core.wasm');
 const outChecksum = join(artifactDir, 'taxonomy_core.wasm.sha256');

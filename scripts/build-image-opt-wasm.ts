@@ -1,18 +1,18 @@
 import { copyFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const rootDir = join(import.meta.dir, '..');
 const crateDir = join(rootDir, 'crates', 'image-opt-wasm');
 const artifactDir = join(rootDir, 'packages', 'editor', 'wasm');
-const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target');
+const targetDir = resolve(process.env.CARGO_TARGET_DIR?.trim() || join(crateDir, 'target'));
 const builtWasm = join(targetDir, 'wasm32-unknown-unknown', 'release', 'image_opt_wasm.wasm');
 const outWasm = join(artifactDir, 'image_opt_core.wasm');
 const outChecksum = join(artifactDir, 'image_opt_core.wasm.sha256');
 
 const rustFlags = `${process.env.RUSTFLAGS ?? ''} -C link-arg=--no-entry`.trim();
 const proc = Bun.spawn(
-  ['cargo', 'build', '--release', '--offline', '--target', 'wasm32-unknown-unknown'],
+  ['cargo', 'build', '--release', '--locked', '--offline', '--target', 'wasm32-unknown-unknown'],
   {
     cwd: crateDir,
     env: {
