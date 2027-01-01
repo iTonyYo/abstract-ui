@@ -386,12 +386,20 @@ export function ScrollAssist({
       setIsOverflowing(false);
       return;
     }
+    if (el.clientHeight <= 0) return;
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     const over =
-      el.clientHeight > 0 &&
       maxScroll >= MIN_OVERFLOW_PX &&
       el.scrollHeight > el.clientHeight * overflowRatio;
     setIsOverflowing(over);
+    if (
+      typeof document !== 'undefined' &&
+      document.documentElement.dataset.restoringScroll === '1' &&
+      el.scrollTop <= 1.5 &&
+      clampedInitProgress > 0.005
+    ) {
+      return;
+    }
     if (maxScroll <= 0) {
       setProgress(0);
       setAtTop(true);
@@ -402,7 +410,7 @@ export function ScrollAssist({
     setProgress(ratio);
     setAtTop(el.scrollTop <= 1.5);
     setAtBottom(el.scrollTop >= maxScroll - 1.5);
-  }, [scrollContainerRef, hidden, overflowRatio]);
+  }, [scrollContainerRef, hidden, overflowRatio, clampedInitProgress]);
 
   const updateSpeed = useCallback(
     (next: number) => {
