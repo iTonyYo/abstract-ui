@@ -12,11 +12,14 @@ interface ImageOptWasmExports {
   dealloc(ptr: number, len: number): void;
   out_ptr(): number;
   out_len(): number;
+  clear_out?(): void;
   optimize_lossless(ptr: number, len: number): number;
 }
 
 const MAX_CLIENT_WASM_BYTES = 32 * 1024 * 1024;
+const TRANSIENT_RETRY_MS = 5000;
 let wasmPromise: Promise<ImageOptWasmExports | null> | null = null;
+let wasmRetryAfterMs = 0;
 
 async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
   if (!globalThis.crypto?.subtle?.digest) return null;
@@ -31,16 +34,23 @@ async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
   return out;
 }
 
-async function verifyWasmIntegrity(wasmUrl: string, bytes: Uint8Array): Promise<boolean> {
+async function verifyWasmIntegrity(
+  wasmUrl: string,
+  bytes: Uint8Array,
+): Promise<'ok' | 'transient' | 'mismatch'> {
   try {
     const hashRes = await fetch(`${wasmUrl}.sha256`);
-    if (!hashRes.ok) return false;
+    if (!hashRes.ok) {
+      return hashRes.status === 408 || hashRes.status === 429 || hashRes.status >= 500
+        ? 'transient'
+        : 'mismatch';
+    }
     const expectedRaw = (await hashRes.text()).trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-    if (!/^[0-9a-f]{64}$/.test(expectedRaw)) return false;
+    if (!/^[0-9a-f]{64}$/.test(expectedRaw)) return 'mismatch';
     const actual = await sha256Hex(bytes);
-    return actual === expectedRaw;
-  } catch {
-    return false;
+    return actual === expectedRaw ? 'ok' : 'mismatch';
+  } catch (err) {
+    return err instanceof TypeError ? 'transient' : 'mismatch';
   }
 }
 
@@ -48,19 +58,34 @@ function loadImageOptWasm(): Promise<ImageOptWasmExports | null> {
   if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
     return Promise.resolve(null);
   }
+  if (!wasmPromise && Date.now() < wasmRetryAfterMs) {
+    return Promise.resolve(null);
+  }
   wasmPromise ??= (async () => {
     const url = '/wasm/image_opt_core.wasm';
     try {
       const res = await fetch(url);
-      if (!res.ok) return null;
+      if (!res.ok) {
+        wasmPromise = null;
+        wasmRetryAfterMs = Date.now() + TRANSIENT_RETRY_MS;
+        return null;
+      }
       const bytes = new Uint8Array(await res.arrayBuffer());
-      const ok = await verifyWasmIntegrity(url, bytes);
-      if (!ok) return null;
+      const integrity = await verifyWasmIntegrity(url, bytes);
+      if (integrity !== 'ok') {
+        if (integrity === 'transient') {
+          wasmPromise = null;
+          wasmRetryAfterMs = Date.now() + TRANSIENT_RETRY_MS;
+        }
+        return null;
+      }
       const { instance } = await WebAssembly.instantiate(bytes, {});
       const ex = instance.exports as unknown as ImageOptWasmExports;
       if (ex.abi_version() !== 1) return null;
       return ex;
     } catch {
+      wasmPromise = null;
+      wasmRetryAfterMs = Date.now() + TRANSIENT_RETRY_MS;
       return null;
     }
   })();
@@ -86,6 +111,7 @@ export async function optimizeImageLosslessWasm(
   } catch {
     return null;
   } finally {
+    ex.clear_out?.();
     ex.dealloc(ptr, bytes.byteLength);
   }
 }
@@ -122,15 +148,20 @@ export async function extractImageMetaAndThumbCanvas(
     const tw = Math.max(1, Math.round(dims.width * scale));
     const th = Math.max(1, Math.round(dims.height * scale));
     const canvas = document.createElement('canvas');
-    canvas.width = tw;
-    canvas.height = th;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return { width: dims.width, height: dims.height, thumbnailBlob: null };
-    ctx.drawImage(dims.img, 0, 0, tw, th);
-    const thumbnailBlob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((blob) => resolve(blob), 'image/webp', 0.82);
-    });
-    return { width: dims.width, height: dims.height, thumbnailBlob };
+    try {
+      canvas.width = tw;
+      canvas.height = th;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { width: dims.width, height: dims.height, thumbnailBlob: null };
+      ctx.drawImage(dims.img, 0, 0, tw, th);
+      const thumbnailBlob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((blob) => resolve(blob), 'image/webp', 0.82);
+      });
+      return { width: dims.width, height: dims.height, thumbnailBlob };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   } catch {
     return null;
   } finally {
