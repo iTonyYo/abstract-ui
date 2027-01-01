@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { classifyBlock } from '../src/markdown-blocks.ts';
 import {
   addTableColumn,
   applyRectangularPaste,
@@ -8,6 +9,7 @@ import {
   detectMarkdownDbFeatures,
   extractDbSearchableText,
   findSmartQuickLogTarget,
+  hasMarkdownTableSeparatorLineLinear,
   inferColumnType,
   insertTableColumnAt,
   insertTableRowAt,
@@ -17,11 +19,13 @@ import {
   normalizeDateToUnixSeconds,
   normalizeEmptyPolicy,
   normalizeNumberCell,
+  parseDbTableMeta,
   parseMarkdownDocument,
   parsePipeTable,
   removeTableColumn,
   removeTableRow,
   serializePipeTable,
+  serializePipeTableMetaComment,
   serializeTableToCsv,
   setTableDbMeta,
   updateTableCell,
@@ -386,5 +390,156 @@ describe('Type inference, null safety, chart compilation & blood-pressure golden
     expect(text).not.toContain('colWidths');
     expect(detectMarkdownDbFeatures(md)).toEqual({ hasTable: true, hasChart: true, hasKanban: false });
     expect(detectMarkdownDbFeatures(createDbTableTemplate('kanban')).hasKanban).toBe(true);
+  });
+
+  test('R61: parseDbTableMeta and serializePipeTableMetaComment block __proto__/constructor/prototype', () => {
+    const parsed = parseDbTableMeta(
+      JSON.parse('{"columns":{"0":{"type":"text"},"__proto__":{"type":"number","unit":"PWN"},"constructor":{"type":"text"},"prototype":{"type":"text"}}}'),
+    );
+    expect(parsed?.columns).toBeDefined();
+    expect(Object.getPrototypeOf(parsed!.columns)).toBe(Object.prototype);
+    expect((parsed!.columns as Record<string, unknown>).unit).toBeUndefined();
+    expect(Object.keys(parsed!.columns!)).toEqual(['0']);
+    const comment = serializePipeTableMetaComment({
+      extra: JSON.parse('{"__proto__":{"bad":1},"constructor":{"bad":2},"prototype":{"bad":3},"ok":"yes"}'),
+    });
+    expect(comment).toBe('<!-- {"ok":"yes"} -->');
+  });
+
+  test('R75+R76: hasMarkdownTableSeparatorLineLinear matches parseMarkdownDocument on standalone/inline/cross-line comments and 4-space/tab indents', () => {
+    const cases: Array<[string, boolean]> = [
+      ['<!--\nx --> <!-- a --> <!-- unclosed\n| h |\n| --- |', false],
+      ['<!--\n--> | h |\n| --- |', false],
+      ['| a | b | <!-- open\n--> | --- | --- |', false],
+      ['| a | b | <!-- c -->\n| --- | --- |', false],
+      ['| a | b |\n| --- | --- | <!-- c -->', false],
+      ['| a | b |\n| --- <!-- c --> | --- |', false],
+      ['<!-- c --> | a | b |\n| --- | --- |', false],
+      ['| a | b |\n| --- | --- | <!--\nfoo\n-->', false],
+      ['| a | b |\n| --- | --- | <!--', false],
+      ['<!-- c -->\n| a | b |\n| --- | --- |', true],
+      ['<!--\n```\n-->\n| a | b |\n| --- | --- |', true],
+      ['    | a |\n    | --- |', false],
+      ['\t| a |\n\t| --- |', false],
+    ];
+    for (const [md, expected] of cases) {
+      expect(hasMarkdownTableSeparatorLineLinear(md)).toBe(expected);
+      expect(detectMarkdownDbFeatures(md).hasTable).toBe(expected);
+      expect(parseMarkdownDocument(md).blocks.some((b) => b.kind === 'table')).toBe(expected);
+    }
+  });
+
+  test('R77: multi-pair HTML comments, indented code blocks, blockquotes, and prose inline unclosed comments match parseMarkdownDocument', () => {
+    const multiPair = '<!--\nx --> <!-- a --> <!-- unclosed\n| h |\n| --- |';
+    expect(parseMarkdownDocument(multiPair).blocks.map((b) => b.kind)).toEqual(['comment']);
+    expect(hasMarkdownTableSeparatorLineLinear(multiPair)).toBe(false);
+    expect(parseMarkdownDocument('<!--\nx --><!-- a --><!-- unclosed\n| h |\n| --- |').blocks.map((b) => b.kind)).toEqual(['comment']);
+    expect(parseMarkdownDocument('<!--\n--> <!--\n| h |\n| --- |').blocks.map((b) => b.kind)).toEqual(['comment']);
+    expect(classifyBlock(multiPair).kind).toBe('comment');
+
+    for (const md of [
+      '    <!-- unclosed\n| h |\n| --- |',
+      '\t<!-- unclosed\n| h |\n| --- |',
+      '> <!--\n| h |\n| --- |',
+      'foo <!-- a --> <!-- unclosed\n| h |\n| --- |',
+    ]) {
+      expect(hasMarkdownTableSeparatorLineLinear(md)).toBe(true);
+      expect(detectMarkdownDbFeatures(md).hasTable).toBe(true);
+      expect(parseMarkdownDocument(md).blocks.some((b) => b.kind === 'table')).toBe(true);
+    }
+    const indentedChart = '    <!-- {"db":{"name":"SECRET_DB","views":[{"id":"v1","type":"line"}]}} -->';
+    expect(detectMarkdownDbFeatures(indentedChart).hasChart).toBe(false);
+    expect(extractDbSearchableText(indentedChart)).toBe('');
+  });
+
+  test('R78: single-line trailing comment is paragraph while multi-line stays comment (Exclusion #17), space+tab indented & unclosed mid-line JSON comments and list/indented table separators handled accurately', () => {
+    const trailingClose = '<!-- c --> trailing text';
+    expect(classifyBlock(trailingClose).kind).toBe('paragraph');
+    expect(parseMarkdownDocument(trailingClose).blocks.map((b) => b.kind)).toEqual(['paragraph']);
+
+    const multilineTrailing = '<!--\na\nb --> trailing';
+    expect(parseMarkdownDocument(multilineTrailing).blocks.map((b) => b.kind)).toEqual(['comment']);
+
+    for (const indentedChart of [
+      '\t<!-- {"db":{"name":"TAB_SECRET","views":[{"id":"v1","type":"line"}]}} -->',
+      ' \t<!-- {"db":{"name":"SPACETAB_SECRET","views":[{"id":"v1","type":"line"}]}} -->',
+    ]) {
+      expect(detectMarkdownDbFeatures(indentedChart).hasChart).toBe(false);
+      expect(extractDbSearchableText(indentedChart)).toBe('');
+    }
+
+    const unclosedMidLine =
+      'hello <!-- unclosed\n| a | b |\n| - | - |\n| 1 | 2 |\n<!-- {"db":{"name":"MyChart","views":[{"id":"v1","type":"line"}]}} -->';
+    expect(detectMarkdownDbFeatures(unclosedMidLine)).toEqual({
+      hasTable: true,
+      hasChart: true,
+      hasKanban: false,
+    });
+    expect(extractDbSearchableText(unclosedMidLine)).toContain('MyChart');
+
+    expect(hasMarkdownTableSeparatorLineLinear('- a\n  <!-- unclosed\n| h |\n| --- |')).toBe(true);
+    expect(hasMarkdownTableSeparatorLineLinear('    | h |\n    | --- |')).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('\t| h |\n\t| --- |')).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('- item\n  | h |\n  | --- |')).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('- item\n\n| h |\n| --- |')).toBe(true);
+  });
+
+  test('R79: multi-backtick inline code spans hide inline DB comments while unclosed ticks keep trailing comment live', () => {
+    const hidden = '`` ` <!-- {"db":{"name":"HiddenChart","views":[{"id":"v1","type":"line"}]}} --> ``';
+    expect(detectMarkdownDbFeatures(hidden).hasChart).toBe(false);
+    expect(extractDbSearchableText(hidden)).not.toContain('HiddenChart');
+    const live = '```x` <!-- {"db":{"name":"LiveChart","views":[{"id":"v1","type":"line"}]}} -->';
+    expect(detectMarkdownDbFeatures(live).hasChart).toBe(true);
+    expect(extractDbSearchableText(live)).toContain('LiveChart');
+  });
+
+  test('R80: backtick-wrapped DB comments after --> stay hidden and unmatched backticks stay linear', () => {
+    expect(extractDbSearchableText('<!-- a --> `<!-- {"db":{"name":"ghost1"}} -->`')).toBe('');
+    expect(extractDbSearchableText('<!-- multi\nline --> `<!-- {"db":{"name":"ghost2"}} -->`')).toBe('');
+    const advBt = Array.from({ length: 800 }, (_, i) => '`'.repeat(i + 1)).join(' ');
+    const t0 = performance.now();
+    extractDbSearchableText(advBt);
+    expect(performance.now() - t0).toBeLessThan(80);
+  });
+
+  test('R81: lazy runIndex follows CommonMark §6.1 (backslash never escapes backtick inside code span)', () => {
+    expect(extractDbSearchableText('`foo <!-- {"db":{"name":"SECRET"}} -->\\` bar')).toBe('');
+    expect(extractDbSearchableText('`` `foo <!-- {"db":{"name":"SECRET"}} -->\\` bar')).toBe('');
+  });
+
+  test('R82: lone CR line endings match CommonMark §2.2 across parser, table detector, and DB search', () => {
+    expect(extractDbSearchableText('```js\r```\r<!-- {"db":{"name":"CRDB2"}} -->')).toBe('CRDB2');
+    expect(extractDbSearchableText('```js\r<!-- {"db":{"name":"CRDB2"}} -->\r```')).toBe('');
+    expect(hasMarkdownTableSeparatorLineLinear('| a | b |\r| --- | --- |')).toBe(true);
+    expect(hasMarkdownTableSeparatorLineLinear('```md\r| a | b |\r| --- | --- |\r```')).toBe(false);
+    const parsed = parseMarkdownDocument('```mermaid\rflowchart LR\r  A-->B\r```');
+    expect(parsed.blocks.map((b) => b.kind)).toEqual(['code']);
+    expect(parsed.blocks[0]?.raw.startsWith('```mermaid')).toBe(true);
+  });
+
+  test('R84: abrupt HTML5 comments <!-->/<!---> and O(N) paren scans + lone CR in hashtags', async () => {
+    const { parseMarkdownTags } = await import('../src/hashtags.ts');
+    const { compileActiveBlockSegments } = await import('../src/markdown-inline-live.ts');
+    expect(parseMarkdownDocument('<!--> [[Foo]]\n\nNext paragraph').blocks.map((b) => b.kind)).toEqual([
+      'paragraph',
+      'paragraph',
+    ]);
+    expect(parseMarkdownDocument('<!---> [[Bar]]\n\nNext paragraph').blocks.map((b) => b.kind)).toEqual([
+      'paragraph',
+      'paragraph',
+    ]);
+    expect(
+      detectMarkdownDbFeatures('<!-->\n|a|b|\n|---|---|\n<!-- {"db":{"views":[{"id":"v1","type":"bar"}]}} -->'),
+    ).toEqual({ hasTable: true, hasChart: true, hasKanban: false });
+    expect(parseMarkdownTags('~~~\r#notATag\r~~~\r#realTag').tags).toEqual(['realTag']);
+    expect(parseMarkdownTags('<!--> #tag1\n#tag2 <!-- c --> #tag3').tags).toEqual([
+      'tag1',
+      'tag2',
+      'tag3',
+    ]);
+    const t0 = performance.now();
+    parseMarkdownTags('[a'.repeat(8000) + '](('.repeat(8000) + ')');
+    compileActiveBlockSegments('[a'.repeat(8000) + '](x'.repeat(8000), 0, 0);
+    expect(performance.now() - t0).toBeLessThan(120);
   });
 });

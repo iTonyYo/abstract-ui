@@ -12,7 +12,25 @@
 /** CommonMark allows 0-3 leading ASCII spaces (never tabs) for top-level block syntax. */
 export const BACKTICK_FENCE_OPEN_RE = /^ {0,3}(`{3,})([^`\n]*)$/;
 export const TILDE_FENCE_OPEN_RE = /^ {0,3}(~{3,})([^\n]*)$/;
-export const INDENTED_CODE_RE = /^(?: {4}|\t)/;
+export const INDENTED_CODE_RE = /^(?: {4}| {0,3}\t)/;
+
+/** CommonMark §2.2 column-4 indented code line (tabs advance to next multiple of 4). */
+export function isIndentedCodeLine(line: string): boolean {
+  let col = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i);
+    if (ch === 0x20) {
+      col += 1;
+      if (col >= 4) return true;
+    } else if (ch === 0x09) {
+      col += 4 - (col % 4);
+      if (col >= 4) return true;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
 
 export const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
 export const HEADING_PREFIX_RE = /^( {0,3}(#{1,6})[ \t]+)/;

@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { parseInlineLiveTokens } from '../src/markdown-inline-live.ts';
+import { extractMarkdownImageUrls, parseInlineTags } from '../src/hashtags.ts';
+import { isPipeTableMetaCommentLine } from '../src/bear-syntax.ts';
+import { canonicalizeJsonValue, normalizeNumberCell } from '../src/db-table.ts';
+import { isSafeLiveUrl, parseInlineLiveTokens } from '../src/markdown-inline-live.ts';
 import {
   addTableColumn,
   addTableRow,
@@ -22,6 +25,8 @@ import {
   setBearAttachmentPdfNotes,
   parseMarkdownBlocks,
   parseMarkdownDocument,
+  classifyBlock,
+  activeBlockClass,
   parseMathBlockContent,
   isSafeAnchorUrl,
   parseMarkdownTags,
@@ -190,6 +195,14 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     expect(tokens.some((t) => t.kind === 'keyword' && t.text === 'const')).toBe(true);
     expect(tokens.some((t) => t.kind === 'number' && t.text === '42')).toBe(true);
     expect(tokens.some((t) => t.kind === 'comment')).toBe(true);
+
+    // Mermaid syntax highlighting (keywords, comments, URLs not treated as // comments)
+    const mTokens = tokenizeCodeLine('flowchart LR %% 注释', 'mermaid');
+    expect(mTokens.some((t) => t.kind === 'keyword' && t.text === 'flowchart')).toBe(true);
+    expect(mTokens.some((t) => t.kind === 'keyword' && t.text === 'LR')).toBe(true);
+    expect(mTokens.some((t) => t.kind === 'comment' && t.text.includes('注释'))).toBe(true);
+    const mUrlTokens = tokenizeCodeLine('click A https://example.com', 'mmd');
+    expect(mUrlTokens.some((t) => t.kind === 'comment')).toBe(false);
 
     // UTF-16 <-> code-point conversion with emoji surrogate pairs
     const emoji = 'a😀b';
@@ -630,5 +643,337 @@ describe('@qipao/markdown Bear 2 full syntax & lossless roundtrip', () => {
     }
     const second = nested.find((n) => n.type === 'color');
     expect(second?.type === 'color' && second.children.some((x) => x.type === 'link')).toBe(true);
+  });
+
+  test('CRLF todo toggle and standalone pipe table metadata comment line', async () => {
+    const { toggleTodoLineInBlock, isPipeTableMetaCommentLine } = await import('../src/bear-syntax.ts');
+    expect(toggleTodoLineInBlock('- [ ] one\r\n- [ ] two', 0)).toBe('- [x] one\r\n- [ ] two');
+    expect(isPipeTableMetaCommentLine('<!-- {"colWidths":[100]} -->\r')).toBe(true);
+  });
+
+  test('linear-time inline and hashtag scans on adversarial unclosed tokens', async () => {
+    const { extractDbSearchableText, detectMarkdownDbFeatures } = await import('../src/db-table.ts');
+    const { extractMarkdownImageUrls } = await import('../src/hashtags.ts');
+    const { parseMarkdownDocument } = await import('../src/markdown-blocks.ts');
+    const inputs = [
+      '![a'.repeat(4000),
+      '[a](x'.repeat(4000),
+      '['.repeat(5000),
+      '[['.repeat(3000),
+      '[^'.repeat(3000),
+      '*a '.repeat(3000),
+      '<!--'.repeat(4000),
+      '#t *a* '.repeat(4000),
+    ];
+    for (const s of inputs) {
+      const t0 = performance.now();
+      parseInlineLiveTokens(s);
+      parseMarkdownTags(s);
+      const elapsed = performance.now() - t0;
+      expect(elapsed).toBeLessThan(200);
+    }
+    const tImg = performance.now();
+    extractMarkdownImageUrls('!['.repeat(3000));
+    expect(performance.now() - tImg).toBeLessThan(200);
+    const hugeComment = `<!-- {${'a'.repeat(50000)}`;
+    const tDb = performance.now();
+    expect(extractDbSearchableText(hugeComment)).toBe('');
+    expect(detectMarkdownDbFeatures(hugeComment).hasChart).toBe(false);
+    expect(performance.now() - tDb).toBeLessThan(100);
+    // Single-line comment followed by trailing prose stays a paragraph, not standalone comment block.
+    const mixedBlocks = parseMarkdownDocument('<!-- meta --> trailing prose').blocks;
+    expect(mixedBlocks[0]?.kind).toBe('paragraph');
+    // Heading whose text starts with `#` must keep exact inline offset past prefix.
+    const hBlocks = parseMarkdownBlocks('# #foo');
+    expect(hBlocks[0]?.type).toBe('heading');
+    if (hBlocks[0]?.type === 'heading') {
+      const firstChild = hBlocks[0].children[0];
+      expect(firstChild && 'text' in firstChild ? firstChild.text : '').toBe('#foo');
+    }
+    // Verify nested brackets and tags still parse properly alongside memoization.
+    const nested = parseInlineLiveTokens('![a [b](https://example.com) #hello *world*');
+    expect(nested.some((n) => n.type === 'link')).toBe(true);
+    expect(nested.some((n) => n.type === 'hashtag' && n.path === 'hello')).toBe(true);
+    // Overlapping/adjacent hashtag tokens never duplicate text slices.
+    const pills = parseInlineLiveTokens('prefix #a #b suffix');
+    expect(pills.filter((n) => n.type === 'hashtag')).toHaveLength(2);
+
+    // Round 14 regressions:
+    // 1. Bear 2 `~` openerBottom must not drop valid outer underline.
+    const tilde = parseInlineLiveTokens('~a ~b~~~.~~~');
+    expect(tilde.some((n) => n.type === 'u' && n.start === 0)).toBe(true);
+    // 2. Two comments on one line with visible prose between them stays a paragraph.
+    const dualComment = parseMarkdownDocument('<!-- a --> text <!-- b -->').blocks;
+    expect(dualComment[0]?.kind).toBe('paragraph');
+    // 3. Backslash before newline must not break indented-code / fence line boundaries.
+    expect(parseMarkdownTags('foo\\\n    #indented').tags).toEqual([]);
+    expect(parseMarkdownTags('foo\\\n~~~\n#insideTilde\n~~~').tags).toEqual([]);
+    // 4. Nested matched brackets stay fast (memoized ends).
+    const tNest = performance.now();
+    parseInlineLiveTokens(`${'['.repeat(4000)}${']'.repeat(4000)}`);
+    expect(performance.now() - tNest).toBeLessThan(200);
+    // 5. extractMarkdownImageUrls ignores HTML comments and preserves bracketed titles/URLs.
+    expect(
+      extractMarkdownImageUrls(
+        '<!-- ![fake](https://evil.test/x.png) -->\n![real](https://ok.test/r.png "see [x](y)")',
+      ),
+    ).toEqual(['https://ok.test/r.png']);
+    // 6. detectMarkdownDbFeatures ignores fenced code blocks.
+    expect(
+      detectMarkdownDbFeatures('```md\n<!-- {"db":{"views":[{"type":"kanban"}]}} -->\n```')
+        .hasChart,
+    ).toBe(false);
+    // 7. normalizeNumberCell supports leading decimal with unit.
+    const { normalizeNumberCell } = await import('../src/db-table.ts');
+    expect(normalizeNumberCell('.5%')).toBe(0.5);
+  });
+
+  test('Round 15 regressions: bounded image meta, math backslash-newline, doubly-linked delims, nested brackets O(N), and trailing open multi-line comment', () => {
+    // 1. parseTrailingImageMeta linear time on repeated unclosed comments
+    const imgRepeated = '![a](https://x)<!-- {'.repeat(8000);
+    const t0 = performance.now();
+    parseInlineLiveTokens(imgRepeated, 0, { tagPills: [] });
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    // 2. Inline math must not cross backslash-newline
+    const mathNl = parseInlineLiveTokens('$a\\\nb$', 0, { tagPills: [] });
+    expect(mathNl.some((n) => n.type === 'math')).toBe(false);
+
+    // 3. Nested balanced brackets without following '(' stay linear across all 3 scanners
+    const nested = '['.repeat(4000) + 'a]'.repeat(4000);
+    const t1 = performance.now();
+    parseMarkdownTags(nested);
+    extractMarkdownImageUrls('!' + nested);
+    parseInlineLiveTokens(nested);
+    expect(performance.now() - t1).toBeLessThan(200);
+
+    // 4. Delimiter-dense line produces identical AST in linear time
+    const dense = '*~a~* '.repeat(2000);
+    const t2 = performance.now();
+    const denseNodes = parseInlineLiveTokens(dense, 0, { tagPills: [] });
+    expect(performance.now() - t2).toBeLessThan(200);
+    expect(denseNodes.filter((n) => n.type === 'em').length).toBe(2000);
+
+    // 5. Trailing unclosed HTML comment after a closed comment stays a single comment block
+    const parsed = parseMarkdownDocument('<!-- a --> <!-- b\nc -->');
+    expect(parsed.blocks.length).toBe(1);
+    expect(parsed.blocks[0]?.kind).toBe('comment');
+  });
+
+  test('Round 16 regressions: comment parity, nested links/color, repeated tag pills, image meta newline, backticks', () => {
+    // 1. Mixed prose + trailing open comment MUST NOT swallow following paragraphs
+    const mixed = parseMarkdownDocument('<!-- a --> text <!-- b\n\nParagraph after');
+    expect(mixed.blocks.length).toBe(2);
+    expect(mixed.blocks[0]?.kind).toBe('paragraph');
+    expect(mixed.blocks[1]?.kind).toBe('paragraph');
+
+    // 2. Trailing prose after closing comment stays consistent across parse/classify/active
+    const trailing = parseMarkdownDocument('<!-- a\nb --> trailing');
+    expect(trailing.blocks.length).toBe(1);
+    expect(trailing.blocks[0]?.kind).toBe('comment');
+    expect(classifyBlock(trailing.blocks[0]!.raw).kind).toBe('comment');
+    expect(activeBlockClass(trailing.blocks[0]!.raw)).toBe('comment');
+
+    // 3. Nested links & color spans stay bounded & fast
+    const nestedLinks = '['.repeat(500) + 'a' + '](https://a)'.repeat(500);
+    const t0 = performance.now();
+    parseInlineLiveTokens(nestedLinks, 0, { tagPills: [] });
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    // 4. Trailing image meta must NOT cross newlines
+    const imgNewline = parseInlineLiveTokens('![a](https://x/y.png)\n<!-- {"width":400} -->', 0, {
+      tagPills: [],
+    });
+    const imgNode = imgNewline.find((n) => n.type === 'imageRef');
+    expect(imgNode?.type === 'imageRef' ? imgNode.width : undefined).toBeUndefined();
+
+    // 5. Distinct increasing backtick runs stay fast
+    const ticks = Array.from({ length: 300 }, (_, i) => '`'.repeat(i + 1) + 'x').join(' ');
+    const t1 = performance.now();
+    parseMarkdownTags(ticks);
+    parseInlineLiveTokens(ticks, 0, { tagPills: [] });
+    expect(performance.now() - t1).toBeLessThan(200);
+
+    // 6. Non-BMP emoji before emphasis does not break flanking
+    const emojiNodes = parseInlineLiveTokens('==🔴**a**==', 0, { tagPills: [] });
+    expect(emojiNodes.some((n) => n.type === 'mark')).toBe(true);
+
+    // 7. Unclosed backtick run inside recursive link/color label must NOT poison outer code spans (R17)
+    const afterLink = parseInlineLiveTokens('[`a](https://x.com) `code`', 0, { tagPills: [] });
+    expect(afterLink.some((n) => n.type === 'code')).toBe(true);
+    const afterColor = parseInlineLiveTokens('[literal `]{color=blue} then `real code`', 0, {
+      tagPills: [],
+    });
+    expect(afterColor.some((n) => n.type === 'code')).toBe(true);
+    const doubleTick = parseInlineLiveTokens('[``x](https://x.com) ``code`` and `single`', 0, {
+      tagPills: [],
+    });
+    expect(doubleTick.filter((n) => n.type === 'code').length).toBe(2);
+
+    // 8. Nested link URLs, wiki-links & footnote refs stay linear-time (R18)
+    const tNested = performance.now();
+    parseInlineLiveTokens('[a]('.repeat(4000) + 'x)'.repeat(4000), 0, { tagPills: [] });
+    expect(performance.now() - tNested).toBeLessThan(100);
+    const tWiki = performance.now();
+    parseInlineLiveTokens('[[a['.repeat(8000) + ']]', 0, { tagPills: [] });
+    expect(performance.now() - tWiki).toBeLessThan(100);
+    const tFn = performance.now();
+    parseInlineLiveTokens('[^a '.repeat(8000) + ']', 0, { tagPills: [] });
+    expect(performance.now() - tFn).toBeLessThan(100);
+
+    // 9. Long single-line repeated patterns & mixed-case URL schemes (R19)
+    const tImg = performance.now();
+    parseInlineLiveTokens('![a](x'.repeat(16000), 0, { tagPills: [] });
+    expect(performance.now() - tImg).toBeLessThan(100);
+    const tWikiRep = performance.now();
+    parseInlineLiveTokens('[[a]] '.repeat(16000), 0, { tagPills: [] });
+    expect(performance.now() - tWikiRep).toBeLessThan(100);
+    const tFnRep = performance.now();
+    parseInlineLiveTokens('[^a] '.repeat(16000), 0, { tagPills: [] });
+    expect(performance.now() - tFnRep).toBeLessThan(100);
+    const tSpan = performance.now();
+    parseInlineTags('<span> '.repeat(16000));
+    expect(performance.now() - tSpan).toBeLessThan(100);
+    const mixedCase = parseInlineLiveTokens('[link](Https://example.com)', 0, { tagPills: [] });
+    expect(mixedCase.some((n) => n.type === 'link')).toBe(true);
+
+    // 10. Nested valid link/image inside unclosed outer paren must NOT be poisoned (R21)
+    const nestedUnclosed = parseInlineLiveTokens(
+      '[a [b](https://x.com) ![img](https://y.com/a.png) c](https://unclosed',
+      0,
+      { tagPills: [] },
+    );
+    expect(nestedUnclosed.some((n) => n.type === 'link')).toBe(true);
+    expect(nestedUnclosed.some((n) => n.type === 'imageRef')).toBe(true);
+    // 11. TABLE_META_FALLBACK_COMMENT_RE linear check & splitPipeRow backslash parity (R21)
+    const tMeta = performance.now();
+    expect(isPipeTableMetaCommentLine('<!-- {' + ' '.repeat(40_000) + 'X')).toBe(false);
+    expect(performance.now() - tMeta).toBeLessThan(80);
+    const tbl = parsePipeTable('| A | B |\n| --- | --- |\n| 1 | 2\\\\|');
+    expect(tbl?.rows[0]).toEqual(['1', '2\\\\']);
+
+    // 12. escapeCell backslash parity, multi-comment rejection & rangeEnd backtick bound (R22)
+    expect(isPipeTableMetaCommentLine('<!-- {"colWidths":[120,null]} --> <!-- user note -->')).toBe(
+      false,
+    );
+    const roundTripSrc = {
+      headers: ['A', 'B'],
+      alignments: [null, null] as Array<'left' | 'center' | 'right' | null>,
+      rows: [
+        ['x\\\\|y', 'z'],
+        ['x\\\\|', 'w'],
+        ['x|y', 'q'],
+        ['x\\\\\\\\|y', 'r'],
+      ],
+    };
+    const reparsed = parsePipeTable(serializePipeTable(roundTripSrc));
+    expect(reparsed?.rows).toEqual(roundTripSrc.rows);
+    const bounded = parseInlineLiveTokens('````` ``a``', 0, {
+      rangeStart: 0,
+      rangeEnd: 10,
+      tagPills: [],
+    });
+    expect(bounded.every((n) => n.end <= 10)).toBe(true);
+
+    // 13. escapeCell linear scaling on long backslashes & unindexed backtick run straddling rangeEnd (R23)
+    const tEsc = performance.now();
+    const longCell = '\\'.repeat(40_000) + '|';
+    const serializedLong = serializePipeTable({
+      headers: ['A', 'B'],
+      alignments: [null, null],
+      rows: [[longCell, 'b']],
+    });
+    expect(serializedLong.length).toBeGreaterThan(40_000);
+    expect(performance.now() - tEsc).toBeLessThan(80);
+    const straddle = parseInlineLiveTokens('`x ``', 0, {
+      rangeStart: 0,
+      rangeEnd: 4,
+      tagPills: [],
+    });
+    expect(straddle.some((n) => n.type === 'code')).toBe(false);
+
+    // 14. CommonMark backtick fence info string cannot contain backticks (R26 P2-C10)
+    expect(parseInlineTags('```foo`bar\n#shouldBeTag\n').tags).toEqual(['shouldBeTag']);
+
+    // 15. R27: linear HTML strip in normalizeNumberCell, prototype-safe canonicalizeJsonValue, linear hashtags scanner
+    const tNum = performance.now();
+    expect(normalizeNumberCell('<'.repeat(40_000))).toBeNull();
+    expect(performance.now() - tNum).toBeLessThan(100);
+
+    const poisoned = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"b":2,"a":1}');
+    const canon = canonicalizeJsonValue(poisoned) as Record<string, unknown>;
+    expect(Object.keys(canon)).toEqual(['a', 'b']);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const tTag = performance.now();
+    expect(parseInlineTags('< '.repeat(20_000) + '> #ok').tags).toEqual(['ok']);
+    expect(performance.now() - tTag).toBeLessThan(100);
+
+    // 16. R31: astral/surrogate-pair boundary before hashtag (`𝐀#tag` is not a standalone tag)
+    expect(parseInlineTags('𝐀#tag').tags).toEqual([]);
+    expect(parseInlineTags('𝐀 #tag').tags).toEqual(['tag']);
+
+    // 17. R32: astral/surrogate-pair boundary right after closing `#tag#`
+    expect(parseInlineTags('#tag#𝐀').tags).toEqual(['tag']);
+    expect(parseInlineTags('#tag#𠀀').tags).toEqual(['tag']);
+    expect(parseInlineTags('#tag# 𝐀').tags).toEqual(['tag']);
+
+    // 18. R34: isSafeLiveUrl rejects backslash paths (`/\evil.example/x`)
+    expect(isSafeLiveUrl('/\\evil.example/x')).toBe(false);
+    expect(isSafeLiveUrl('/normal/path')).toBe(true);
+
+    // 19. R61: readImageMeta / readAttachmentMeta strip __proto__/constructor/prototype own keys
+    const imgOut = setBearImageWidth(
+      '![a](https://example.com/a.png)<!-- {"width":100,"__proto__":1,"constructor":2,"prototype":3,"align":"center"} -->',
+      200,
+    );
+    expect(imgOut).not.toContain('__proto__');
+    expect(imgOut).not.toContain('constructor');
+    expect(imgOut).not.toContain('prototype');
+    expect(imgOut).toContain('"width":200');
+    expect(imgOut).toContain('"align":"center"');
+    const attOut = setBearAttachmentPdfNotes(
+      '[a.pdf](/api/uploads/files/a.pdf)<!-- {"embed":"true","__proto__":{"a":1},"constructor":2,"prototype":3} -->',
+      [],
+    );
+    expect(attOut).not.toContain('__proto__');
+    expect(attOut).not.toContain('constructor');
+    expect(attOut).not.toContain('prototype');
+    expect(attOut).toContain('"embed":"true"');
+  });
+
+  test('R79: parseInlineLiveTokens strips <...> angle brackets and optional Markdown link title', () => {
+    const tokens = parseInlineLiveTokens('[hi](<https://example.com/a> "title")');
+    expect(tokens.some((t) => JSON.stringify(t).includes('https://example.com/a'))).toBe(true);
+    expect(isSafeLiveUrl('https://example.com/a')).toBe(true);
+  });
+
+  test('R80: rejects trailing URL junk, bounds angle scan, and strips <...> / title on imageRef', () => {
+    for (const bad of [
+      '[a](<https://x.com/a>b)',
+      '[a](<https://x.com/a> "unclosed)',
+      '[a](https://x.com/a(1) garbage)',
+    ]) {
+      expect(parseInlineLiveTokens(bad).some((t) => t.type === 'link')).toBe(false);
+    }
+    const imgToks = parseInlineLiveTokens('![alt](<https://x.com/a.png> "t")');
+    expect(imgToks.some((t) => t.type === 'imageRef' && t.src === 'https://x.com/a.png')).toBe(true);
+  });
+
+  test('R81: findClosingParen skips ) inside <...> destinations and quoted titles', () => {
+    for (const [md, type, url] of [
+      ['![a](<https://example.com/a)b.mp4>)', 'imageRef', 'https://example.com/a)b.mp4'],
+      ['[a](<https://example.com/a)b>)', 'link', 'https://example.com/a)b'],
+      ['[a](https://example.com "t)itle")', 'link', 'https://example.com'],
+      ['![a](https://example.com/a.mp4 "t)itle")', 'imageRef', 'https://example.com/a.mp4'],
+    ] as const) {
+      const toks = parseInlineLiveTokens(md);
+      expect(toks.some((t) => t.type === type && JSON.stringify(t).includes(url))).toBe(true);
+    }
+  });
+
+  test('R87: parseMarkdownTags handles lone CR inside link text before hashtag', async () => {
+    const { parseMarkdownTags } = await import('../src/hashtags.ts');
+    expect(parseMarkdownTags('[a\r#tag](b)').tags).toEqual(['tag']);
   });
 });

@@ -103,6 +103,79 @@ function isBlankLine(line: string): boolean {
   return line.trim().length === 0;
 }
 
+function advanceHtmlCommentLine(
+  line: string,
+  startInComment: boolean,
+): { inComment: boolean; sawComment: boolean; hasNonCommentText: boolean } {
+  let inComment = startInComment;
+  let sawComment = startInComment;
+  let hasNonCommentText = false;
+  let pos = 0;
+  while (pos < line.length) {
+    if (inComment) {
+      const close = line.indexOf('-->', pos);
+      if (close === -1) return { inComment: true, sawComment, hasNonCommentText };
+      inComment = false;
+      pos = close + 3;
+      continue;
+    }
+    const open = line.indexOf('<!--', pos);
+    if (open === -1) {
+      if (!hasNonCommentText) {
+        for (let k = pos; k < line.length; k += 1) {
+          if (line[k] !== ' ' && line[k] !== '\t') {
+            hasNonCommentText = true;
+            break;
+          }
+        }
+      }
+      return { inComment: false, sawComment, hasNonCommentText };
+    }
+    if (!hasNonCommentText) {
+      for (let k = pos; k < open; k += 1) {
+        if (line[k] !== ' ' && line[k] !== '\t') {
+          hasNonCommentText = true;
+          break;
+        }
+      }
+    }
+    sawComment = true;
+    if (line.startsWith('<!-->', open)) {
+      pos = open + 5;
+      continue;
+    }
+    if (line.startsWith('<!--->', open)) {
+      pos = open + 6;
+      continue;
+    }
+    const close = line.indexOf('-->', open + 4);
+    if (close === -1) return { inComment: true, sawComment, hasNonCommentText };
+    pos = close + 3;
+  }
+  return { inComment, sawComment, hasNonCommentText };
+}
+
+function startsStandaloneHtmlComment(line: string): { isStandalone: boolean; closedOnLine: boolean } {
+  const res = advanceHtmlCommentLine(line, false);
+  const isStandalone = res.sawComment && !res.hasNonCommentText;
+  return { isStandalone, closedOnLine: isStandalone && !res.inComment };
+}
+
+function isStandaloneCommentBlock(lines: ReadonlyArray<string>): boolean {
+  const first = lines[0] ?? '';
+  const head = startsStandaloneHtmlComment(first);
+  if (!head.isStandalone) return false;
+  if (head.closedOnLine) return lines.length === 1;
+  if (lines.length === 1) return true;
+  let inComment = true;
+  for (let i = 1; i < lines.length; i += 1) {
+    const res = advanceHtmlCommentLine(lines[i]!, inComment);
+    inComment = res.inComment;
+    if (!inComment) return i === lines.length - 1;
+  }
+  return true;
+}
+
 export function classifyBlock(
   raw: string,
 ): Pick<DocBlock, 'kind' | 'level' | 'ordered' | 'todo'> {
@@ -112,7 +185,7 @@ export function classifyBlock(
   if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) {
     return { kind: 'math' };
   }
-  if (isHtmlCommentBlockStart(first) && raw.trimEnd().endsWith('-->')) {
+  if (isHtmlCommentBlockStart(first) && isStandaloneCommentBlock(lines)) {
     return { kind: 'comment' };
   }
   if (isFootnoteDefStart(first)) return { kind: 'footnote' };
@@ -142,7 +215,9 @@ export function activeBlockClass(raw: string): ActiveBlockClass {
   if (heading) return `h${heading[2]!.length}` as ActiveBlockClass;
   if (parseFenceOpenLine(first) || INDENTED_CODE_RE.test(first)) return 'code';
   if (isMathBlockFence(first) || (lines.length === 1 && isSingleLineMathBlock(first))) return 'math';
-  if (isHtmlCommentBlockStart(first) && raw.trimEnd().endsWith('-->')) return 'comment';
+  if (isHtmlCommentBlockStart(first) && isStandaloneCommentBlock(lines)) {
+    return 'comment';
+  }
   if (isFootnoteDefStart(first)) return 'footnote';
   if (lines.length >= 2 && isPipeTableStart(lines, 0)) return 'table';
   if (QUOTE_PREFIX_RE.test(first)) return 'quote';
@@ -160,17 +235,26 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
   let cursor = 0;
   while (cursor <= md.length) {
     const nl = md.indexOf('\n', cursor);
-    if (nl === -1) {
+    const cr = md.indexOf('\r', cursor);
+    let brk = -1;
+    let eolLen = 0;
+    if (cr >= 0 && (nl < 0 || cr < nl)) {
+      brk = cr;
+      eolLen = md[cr + 1] === '\n' ? 2 : 1;
+    } else if (nl >= 0) {
+      brk = nl;
+      eolLen = 1;
+    }
+    if (brk === -1) {
       lines.push(md.slice(cursor));
       lineStarts.push(cursor);
       lineEnds.push(md.length);
       break;
     }
-    const end = nl > cursor && md[nl - 1] === '\r' ? nl - 1 : nl;
-    lines.push(md.slice(cursor, end));
+    lines.push(md.slice(cursor, brk));
     lineStarts.push(cursor);
-    lineEnds.push(end);
-    cursor = nl + 1;
+    lineEnds.push(brk);
+    cursor = brk + eolLen;
     if (cursor === md.length) {
       lines.push('');
       lineStarts.push(cursor);
@@ -253,29 +337,31 @@ export function parseMarkdownDocument(markdown: string): ParsedDoc {
 
     // 2. Standalone HTML comment block (`<!-- ... -->`)
     if (isHtmlCommentBlockStart(line)) {
-      const startIdx = i;
-      let foundClose = line.includes('-->');
-      i += 1;
-      while (!foundClose && i < lines.length) {
-        if (lines[i]!.includes('-->')) {
-          foundClose = true;
-        }
+      const head = startsStandaloneHtmlComment(line);
+      if (head.isStandalone) {
+        const startIdx = i;
+        let inComment = !head.closedOnLine;
         i += 1;
-      }
-      let endIdx = i - 1;
-      if (!foundClose) {
-        while (endIdx > startIdx && isBlankLine(lines[endIdx]!)) {
-          endIdx -= 1;
+        while (inComment && i < lines.length) {
+          inComment = advanceHtmlCommentLine(lines[i]!, inComment).inComment;
+          i += 1;
         }
+        const foundClose = !inComment;
+        let endIdx = i - 1;
+        if (!foundClose) {
+          while (endIdx > startIdx && isBlankLine(lines[endIdx]!)) {
+            endIdx -= 1;
+          }
+        }
+        const rawEnd = lineEnds[endIdx]!;
+        blocks.push({
+          kind: 'comment',
+          raw: md.slice(lineStarts[startIdx]!, rawEnd),
+          before,
+        });
+        prevEnd = rawEnd;
+        continue;
       }
-      const rawEnd = lineEnds[endIdx]!;
-      blocks.push({
-        kind: 'comment',
-        raw: md.slice(lineStarts[startIdx]!, rawEnd),
-        before,
-      });
-      prevEnd = rawEnd;
-      continue;
     }
 
     // 3. Footnote definition block (`[^1]: text` + indented continuations)

@@ -243,7 +243,13 @@ function collectUnknownKeys(
 ): Record<string, unknown> {
   const extra: Record<string, unknown> = {};
   for (const k of Object.keys(rec).sort()) {
-    if (!known.has(k) && rec[k] !== undefined) {
+    if (
+      !known.has(k) &&
+      k !== '__proto__' &&
+      k !== 'constructor' &&
+      k !== 'prototype' &&
+      rec[k] !== undefined
+    ) {
       extra[k] = rec[k];
     }
   }
@@ -546,6 +552,7 @@ export function parseDbTableMeta(raw: unknown): DbTableMeta | undefined {
   if (isPlainRecord(raw.columns)) {
     const cols: Record<string, DbColumnMeta> = {};
     for (const key of Object.keys(raw.columns).sort((a, b) => Number(a) - Number(b) || a.localeCompare(b))) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       const sanitized = sanitizeColumnMeta(raw.columns[key]);
       if (sanitized) cols[key] = sanitized;
     }
@@ -574,14 +581,22 @@ export function canonicalizeJsonValue(value: unknown, keyOrder?: ReadonlyArray<s
   const seen = new Set<string>();
   if (keyOrder) {
     for (const k of keyOrder) {
-      if (k in value && value[k] !== undefined) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (Object.prototype.hasOwnProperty.call(value, k) && value[k] !== undefined) {
         ordered[k] = canonicalizeJsonValue(value[k]);
         seen.add(k);
       }
     }
   }
   const rest = Object.keys(value)
-    .filter((k) => !seen.has(k) && value[k] !== undefined)
+    .filter(
+      (k) =>
+        k !== '__proto__' &&
+        k !== 'constructor' &&
+        k !== 'prototype' &&
+        !seen.has(k) &&
+        value[k] !== undefined,
+    )
     .sort((a, b) => {
       const na = Number(a);
       const nb = Number(b);
@@ -607,7 +622,14 @@ export function serializePipeTableMetaComment(params: {
   const payload: Record<string, unknown> = {};
   if (params.extra) {
     for (const k of Object.keys(params.extra).sort()) {
-      if (k !== 'colWidths' && k !== 'db' && params.extra[k] !== undefined) {
+      if (
+        k !== '__proto__' &&
+        k !== 'constructor' &&
+        k !== 'prototype' &&
+        k !== 'colWidths' &&
+        k !== 'db' &&
+        params.extra[k] !== undefined
+      ) {
         payload[k] = params.extra[k];
       }
     }
@@ -823,14 +845,24 @@ function resolveHealedIndex(
   curIdx: number,
   snapshotHeader: string | undefined,
   labels: ReadonlyArray<string>,
+  indexMapRef: { map: Map<string, number> | null },
 ): number | null {
   const normSnap = snapshotHeader?.trim();
   if (normSnap) {
     if (curIdx >= 0 && curIdx < labels.length && labels[curIdx]?.trim() === normSnap) {
       return curIdx;
     }
-    const found = labels.findIndex((h) => h.trim() === normSnap);
-    if (found >= 0) return found;
+    let map = indexMapRef.map;
+    if (!map) {
+      map = new Map<string, number>();
+      for (let i = 0; i < labels.length; i += 1) {
+        const key = labels[i]?.trim();
+        if (key && !map.has(key)) map.set(key, i);
+      }
+      indexMapRef.map = map;
+    }
+    const found = map.get(normSnap);
+    if (found !== undefined) return found;
   }
   return curIdx >= 0 && curIdx < labels.length ? curIdx : null;
 }
@@ -845,20 +877,22 @@ export function healDbMetaWithTable(
 ): DbTableMeta | undefined {
   if (!db) return undefined;
   const colCount = headers.length;
+  const headerIndexRef: { map: Map<string, number> | null } = { map: null };
   let nextColumns: Record<string, DbColumnMeta> | undefined;
   if (db.columns) {
     const healed: Record<string, DbColumnMeta> = {};
     for (const [k, meta] of Object.entries(db.columns)) {
       const idx = Number(k);
       if (!Number.isInteger(idx)) continue;
-      const resolved = resolveHealedIndex(idx, meta.header, headers);
+      const resolved = resolveHealedIndex(idx, meta.header, headers, headerIndexRef);
       if (resolved !== null) {
         healed[String(resolved)] = meta;
       }
     }
     if (Object.keys(healed).length > 0) nextColumns = healed;
   }
-  const rowNames = rows.map((r) => r[0] ?? '');
+  let rowNames: string[] | null = null;
+  const rowIndexRef: { map: Map<string, number> | null } = { map: null };
   const nextViews = db.views?.map((view) => {
     const next: DbTableViewConfig = { ...view };
     if (next.xCol !== undefined && next.xCol >= colCount) {
@@ -873,11 +907,14 @@ export function healDbMetaWithTable(
     if (next.sort && next.sort.col >= colCount) next.sort = null;
     if (next.filters) next.filters = next.filters.filter((f) => f.col >= 0 && f.col < colCount);
     if (next.series) {
-      const labels = next.orientation === 'rows' ? rowNames : headers;
+      const isRowOriented = next.orientation === 'rows';
+      if (isRowOriented && !rowNames) rowNames = rows.map((r) => r[0] ?? '');
+      const labels = isRowOriented ? rowNames! : headers;
+      const ref = isRowOriented ? rowIndexRef : headerIndexRef;
       const seen = new Set<number>();
       next.series = next.series
         .map((s) => {
-          const resolved = resolveHealedIndex(s.col, s.header, labels);
+          const resolved = resolveHealedIndex(s.col, s.header, labels, ref);
           if (resolved === null || seen.has(resolved)) return null;
           seen.add(resolved);
           return { ...s, col: resolved };
@@ -1011,8 +1048,27 @@ export function normalizeDateSeriesToUnixSeconds(
  * Parse a cell string into a finite number, stripping thousands commas and common prefixes/units.
  * Strictly returns `null` for empty, whitespace, pure unit, or non-numeric strings (NEVER `0`).
  */
+function stripInlineHtmlTagsLinear(raw: string): string {
+  if (raw.length > 256) return raw;
+  let lt = raw.indexOf('<');
+  if (lt === -1) return raw;
+  let out = '';
+  let pos = 0;
+  while (lt !== -1) {
+    const gt = raw.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    out += raw.slice(pos, lt);
+    pos = gt + 1;
+    lt = raw.indexOf('<', pos);
+  }
+  out += raw.slice(pos);
+  return out;
+}
+
 export function normalizeNumberCell(raw: string): number | null {
-  let s = (raw ?? '').replace(/<[^>]+>/g, '').trim();
+  const input = raw ?? '';
+  if (input.length > 256) return null;
+  let s = stripInlineHtmlTagsLinear(input).trim();
   if (!s || s === '-' || s === '—' || s === '--' || s === 'N/A' || s === 'n/a') return null;
 
   // Strip known currency prefixes
@@ -1032,7 +1088,7 @@ export function normalizeNumberCell(raw: string): number | null {
   for (const unit of KNOWN_UNITS) {
     if (s.endsWith(unit)) {
       const stem = s.slice(0, -unit.length).trim();
-      if (stem.length > 0 && /^[+-]?[\d,]+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(stem)) {
+      if (stem.length > 0 && /^[+-]?(?:[\d,]+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(stem)) {
         s = stem;
         break;
       }
@@ -1041,7 +1097,7 @@ export function normalizeNumberCell(raw: string): number | null {
 
   if (!s) return null;
   const compact = s.replace(/,/g, '');
-  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(compact)) return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(compact)) return null;
   const num = Number(compact);
   return Number.isFinite(num) ? num : null;
 }
@@ -1141,12 +1197,17 @@ export function formatDbNumber(
   let formatted: string;
   if (opts?.decimals !== undefined && Number.isInteger(opts.decimals)) {
     formatted = value.toFixed(Math.max(0, Math.min(6, opts.decimals)));
+  } else if (Math.abs(value) >= 1e15) {
+    formatted = String(value);
   } else if (Math.abs(value) >= 100) {
-    formatted = String(Math.round(value * 10) / 10);
+    const r = Math.round(value * 10) / 10;
+    formatted = Number.isFinite(r) ? String(r) : String(value);
   } else if (Math.abs(value) >= 10) {
-    formatted = String(Math.round(value * 10) / 10);
+    const r = Math.round(value * 10) / 10;
+    formatted = Number.isFinite(r) ? String(r) : String(value);
   } else {
-    formatted = String(Math.round(value * 100) / 100);
+    const r = Math.round(value * 100) / 100;
+    formatted = Number.isFinite(r) ? String(r) : String(value);
   }
   const unit = opts?.unit?.trim();
   if (!unit) return formatted;
@@ -1217,16 +1278,20 @@ export function computeColumnStats(
       latest = n;
     }
   }
+  const safeSum = numCount > 0 && Number.isFinite(sum) ? sum : null;
+  const safeAvg = safeSum !== null ? safeSum / numCount : null;
+  const safeDelta =
+    latest !== null && prev !== null && Number.isFinite(latest - prev) ? latest - prev : null;
   return {
     count: numCount,
     nonEmptyCount,
-    sum: numCount > 0 ? sum : null,
-    avg: numCount > 0 ? sum / numCount : null,
+    sum: safeSum,
+    avg: safeAvg !== null && Number.isFinite(safeAvg) ? safeAvg : null,
     min: numCount > 0 ? min : null,
     max: numCount > 0 ? max : null,
     latest,
     prev,
-    delta: latest !== null && prev !== null ? latest - prev : null,
+    delta: safeDelta,
     checkedCount,
   };
 }
@@ -1308,11 +1373,15 @@ export function applyFiltersAndSort(
         const na = normalizeNumberCell(va);
         const nb = normalizeNumberCell(vb);
         if (na !== null && nb !== null) return (na - nb) * dir;
+        if (na !== null) return -1;
+        if (nb !== null) return 1;
       }
       if (type === 'date') {
         const da = normalizeDateToUnixSeconds(va);
         const db = normalizeDateToUnixSeconds(vb);
         if (da !== null && db !== null) return (da - db) * dir;
+        if (da !== null) return -1;
+        if (db !== null) return 1;
       }
       return va.localeCompare(vb, 'zh-CN') * dir;
     });
@@ -1363,10 +1432,14 @@ function computeTrendArray(
   }
   if (cnt < 2) return null;
   const denom = cnt * sumXX - sumX * sumX;
-  if (Math.abs(denom) < 1e-12) return null;
+  if (!Number.isFinite(denom) || Math.abs(denom) < 1e-12) return null;
   const slope = (cnt * sumXY - sumX * sumY) / denom;
   const intercept = (sumY - slope * sumX) / cnt;
-  return Array.from({ length: n }, (_, i) => slope * i + intercept);
+  if (!Number.isFinite(slope) || !Number.isFinite(intercept)) return null;
+  return Array.from({ length: n }, (_, i) => {
+    const val = slope * i + intercept;
+    return Number.isFinite(val) ? val : null;
+  });
 }
 
 export interface CompiledChartSeries {
@@ -1482,8 +1555,9 @@ export function buildChartSeriesData(
   }
 
   // Layer 1 empty filtering: omit samples where ALL active series values are null.
+  const checkSetLookup = new Set(checkSet);
   const activeCheckIndices = seriesConfigs
-    .map((sc, idx) => (checkSet.includes(sc) ? idx : -1))
+    .map((sc, idx) => (checkSetLookup.has(sc) ? idx : -1))
     .filter((i) => i >= 0);
 
   const keptPositions: number[] = [];
@@ -1554,7 +1628,8 @@ export function buildChartSeriesData(
     for (let i = 0; i < vals.length; i += 1) {
       const v = vals[i]!;
       if (v !== null && Number.isFinite(v)) {
-        deltas[i] = lastValid !== null ? v - lastValid : null;
+        const d = lastValid !== null ? v - lastValid : null;
+        deltas[i] = d !== null && Number.isFinite(d) ? d : null;
         prevValid = lastValid;
         lastValid = v;
         sum += v;
@@ -1563,16 +1638,18 @@ export function buildChartSeriesData(
         if (v > max) max = v;
       }
     }
+    const rawAvg = count > 0 ? sum / count : null;
+    const rawDelta = lastValid !== null && prevValid !== null ? lastValid - prevValid : null;
     const stats: ColumnStats = {
       count,
       nonEmptyCount: count,
-      sum: count > 0 ? sum : null,
-      avg: count > 0 ? sum / count : null,
+      sum: count > 0 && Number.isFinite(sum) ? sum : null,
+      avg: rawAvg !== null && Number.isFinite(rawAvg) ? rawAvg : null,
       min: count > 0 ? min : null,
       max: count > 0 ? max : null,
       latest: lastValid,
       prev: prevValid,
-      delta: lastValid !== null && prevValid !== null ? lastValid - prevValid : null,
+      delta: rawDelta !== null && Number.isFinite(rawDelta) ? rawDelta : null,
       checkedCount: 0,
     };
     const label = sc.label?.trim() || rawColMeta?.label?.trim() || rawLabel;
@@ -1881,7 +1958,9 @@ export function findSmartQuickLogTarget(
   // Prefer focusing an existing reserved blank-value row (e.g. `2026/12/30 | | |`).
   for (let r = table.rows.length - 1; r >= 0; r -= 1) {
     const row = table.rows[r]!;
-    const allBlank = checkCols.every((c) => normalizeNumberCell(row[c] ?? '') === null && (row[c] ?? '').trim() === '');
+    const allBlank =
+      checkCols.length > 0 &&
+      checkCols.every((c) => normalizeNumberCell(row[c] ?? '') === null && (row[c] ?? '').trim() === '');
     if (allBlank && (row[xCol] ?? '').trim().length > 0) {
       return { kind: 'focus-empty', rowIndex: r, colIndex: focusCol };
     }
@@ -1941,20 +2020,206 @@ export function findSmartQuickLogTarget(
  * Extract human-authored semantic labels from embedded `<!-- {...} -->` database comments
  * so full-text search hits chart titles/series/reference labels without indexing JSON key noise.
  */
-export function extractDbSearchableText(markdown: string): string {
-  const parts: string[] = [];
-  const re = /<!--\s*(\{[^\r\n]*\})\s*-->/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(markdown)) !== null) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(m[1]!);
-    } catch {
+function forEachSingleLineJsonComment(src: string, cb: (jsonBody: string) => void): void {
+  const lines = src.split(/\r\n|\r|\n/);
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let inComment = false;
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li]!;
+    const trimmed = line.replace(/^ {0,3}/, '');
+    if (!inComment && (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
+      const ch = trimmed[0]!;
+      let run = 0;
+      while (run < trimmed.length && trimmed[run] === ch) run += 1;
+      if (!inFence) {
+        if (ch !== '`' || !trimmed.slice(run).includes('`')) {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = run;
+          continue;
+        }
+      } else if (ch === fenceChar && run >= fenceLen && trimmed.slice(run).trim() === '') {
+        inFence = false;
+        continue;
+      }
+    }
+    if (inFence) continue;
+    if (!inComment && /^(?: {4}| {0,3}\t)/.test(line)) continue;
+    const scanInlineJsonComments = (text: string): void => {
+      let runIndex: Map<number, number[]> | null = null;
+      let maxRunSeen = 0;
+      let sawMiss = false;
+      const ensureRunIndex = (): Map<number, number[]> => {
+        if (runIndex) return runIndex;
+        runIndex = new Map<number, number[]>();
+        let k = 0;
+        while (k < text.length) {
+          if (text.charCodeAt(k) !== 0x60) {
+            k += 1;
+            continue;
+          }
+          let r = 1;
+          while (k + r < text.length && text.charCodeAt(k + r) === 0x60) r += 1;
+          if (r > maxRunSeen) maxRunSeen = r;
+          let list = runIndex.get(r);
+          if (!list) {
+            list = [];
+            runIndex.set(r, list);
+          }
+          list.push(k);
+          k += r;
+        }
+        return runIndex;
+      };
+      let pos = 0;
+      while (pos < text.length) {
+        const ch = text.charCodeAt(pos);
+        if (ch === 0x5c && pos + 1 < text.length) {
+          pos += 2;
+          continue;
+        }
+        if (ch === 0x60) {
+          let ticks = 1;
+          while (pos + ticks < text.length && text.charCodeAt(pos + ticks) === 0x60) ticks += 1;
+          let found = -1;
+          if (sawMiss) {
+            const idx = ensureRunIndex();
+            const list = ticks <= maxRunSeen ? idx.get(ticks) : undefined;
+            if (list) {
+              const target = pos + ticks;
+              let lo = 0;
+              let hi = list.length;
+              while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (list[mid]! < target) lo = mid + 1;
+                else hi = mid;
+              }
+              if (lo < list.length) found = list[lo]! + ticks;
+            }
+          } else {
+            let j = pos + ticks;
+            while (j < text.length) {
+              if (text.charCodeAt(j) === 0x60) {
+                let run = 1;
+                while (j + run < text.length && text.charCodeAt(j + run) === 0x60) run += 1;
+                if (run === ticks) {
+                  found = j + run;
+                  break;
+                }
+                j += run;
+                continue;
+              }
+              j += 1;
+            }
+            if (found < 0) sawMiss = true;
+          }
+          if (found >= 0) {
+            pos = found;
+            continue;
+          }
+          pos += ticks;
+          continue;
+        }
+        if (ch === 0x3c && text.startsWith('<!--', pos)) {
+          if (text.startsWith('<!-->', pos)) {
+            pos += 5;
+            continue;
+          }
+          if (text.startsWith('<!--->', pos)) {
+            pos += 6;
+            continue;
+          }
+          const close = text.indexOf('-->', pos + 4);
+          if (close === -1) break;
+          const inner = text.slice(pos + 4, close).trim();
+          if (inner.startsWith('{') && inner.endsWith('}')) {
+            cb(inner);
+          }
+          pos = close + 3;
+          continue;
+        }
+        pos += 1;
+      }
+    };
+    if (inComment) {
+      const close = line.indexOf('-->');
+      if (close === -1) continue;
+      inComment = false;
+      scanInlineJsonComments(line.slice(close + 3));
       continue;
     }
-    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.db)) continue;
+    const leadStripped = line.replace(/^ {0,3}/, '');
+    if (leadStripped.startsWith('<!--')) {
+      let tail: string;
+      if (leadStripped.startsWith('<!-->')) {
+        tail = leadStripped.slice(5);
+      } else if (leadStripped.startsWith('<!--->')) {
+        tail = leadStripped.slice(6);
+      } else {
+        const firstClose = leadStripped.indexOf('-->', 4);
+        if (firstClose === -1) {
+          inComment = true;
+          continue;
+        }
+        const firstInner = leadStripped.slice(4, firstClose).trim();
+        if (firstInner.startsWith('{') && firstInner.endsWith('}')) cb(firstInner);
+        tail = leadStripped.slice(firstClose + 3);
+      }
+      scanInlineJsonComments(tail);
+      // If tail ends inside an unclosed standalone comment, track inComment.
+      let tPos = 0;
+      let tInComment = false;
+      let hasNonComment = false;
+      while (tPos < tail.length) {
+        if (tInComment) {
+          const c = tail.indexOf('-->', tPos);
+          if (c === -1) break;
+          tInComment = false;
+          tPos = c + 3;
+        } else {
+          const o = tail.indexOf('<!--', tPos);
+          if (o === -1) {
+            if (tail.slice(tPos).trim() !== '') hasNonComment = true;
+            break;
+          }
+          if (tail.slice(tPos, o).trim() !== '') hasNonComment = true;
+          if (tail.startsWith('<!-->', o)) {
+            tPos = o + 5;
+            continue;
+          }
+          if (tail.startsWith('<!--->', o)) {
+            tPos = o + 6;
+            continue;
+          }
+          const c = tail.indexOf('-->', o + 4);
+          if (c === -1) {
+            tInComment = true;
+            break;
+          }
+          tPos = c + 3;
+        }
+      }
+      if (tInComment && !hasNonComment) inComment = true;
+      continue;
+    }
+    scanInlineJsonComments(line);
+  }
+}
+
+export function extractDbSearchableText(markdown: string): string {
+  const parts: string[] = [];
+  forEachSingleLineJsonComment(markdown ?? '', (rawJson) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return;
+    }
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.db)) return;
     const db = parseDbTableMeta(parsed.db);
-    if (!db) continue;
+    if (!db) return;
     if (db.name) parts.push(db.name);
     if (db.columns) {
       for (const col of Object.values(db.columns)) {
@@ -1977,8 +2242,252 @@ export function extractDbSearchableText(markdown: string): string {
         }
       }
     }
-  }
+  });
   return parts.join(' ');
+}
+
+function countTableSeparatorCells(
+  line: string,
+): { cells: number; hasOuterPipes: boolean } | null {
+  let start = 0;
+  let end = line.length;
+  if (end > start && line.charCodeAt(end - 1) === 0x0d) end -= 1;
+  let leadingSpaces = 0;
+  while (start < end && line.charCodeAt(start) === 0x20) {
+    leadingSpaces += 1;
+    start += 1;
+    if (leadingSpaces > 3) return null;
+  }
+  if (start < end && line.charCodeAt(start) === 0x09) return null;
+  while (end > start && (line.charCodeAt(end - 1) === 0x20 || line.charCodeAt(end - 1) === 0x09)) {
+    end -= 1;
+  }
+  if (end - start < 3) return null;
+  const hasStartPipe = line.charCodeAt(start) === 0x7c;
+  const hasEndPipe = line.charCodeAt(end - 1) === 0x7c;
+  if (hasStartPipe) start += 1;
+  if (end > start && hasEndPipe) end -= 1;
+  if (end <= start) return null;
+  let cells = 0;
+  let pos = start;
+  while (pos <= end) {
+    let sep = line.indexOf('|', pos);
+    if (sep < 0 || sep > end) sep = end;
+    let cs = pos;
+    let ce = sep;
+    while (cs < ce && (line.charCodeAt(cs) === 0x20 || line.charCodeAt(cs) === 0x09)) cs += 1;
+    while (ce > cs && (line.charCodeAt(ce - 1) === 0x20 || line.charCodeAt(ce - 1) === 0x09)) {
+      ce -= 1;
+    }
+    if (cs < ce && line.charCodeAt(cs) === 0x3a) cs += 1;
+    if (ce > cs && line.charCodeAt(ce - 1) === 0x3a) ce -= 1;
+    if (ce <= cs) return null;
+    for (let i = cs; i < ce; i += 1) {
+      if (line.charCodeAt(i) !== 0x2d) return null;
+    }
+    cells += 1;
+    if (sep === end) break;
+    pos = sep + 1;
+  }
+  return { cells, hasOuterPipes: hasStartPipe && hasEndPipe };
+}
+
+function countPipeTableHeaderCells(
+  line: string,
+): { cells: number; hasOuterPipes: boolean } | null {
+  let start = 0;
+  let end = line.length;
+  if (end > start && line.charCodeAt(end - 1) === 0x0d) end -= 1;
+  let leadingSpaces = 0;
+  while (start < end && line.charCodeAt(start) === 0x20) {
+    leadingSpaces += 1;
+    start += 1;
+    if (leadingSpaces > 3) return null;
+  }
+  if (start < end && line.charCodeAt(start) === 0x09) return null;
+  while (end > start && (line.charCodeAt(end - 1) === 0x20 || line.charCodeAt(end - 1) === 0x09)) {
+    end -= 1;
+  }
+  if (end <= start) return null;
+  const hasStartPipe = line.charCodeAt(start) === 0x7c;
+  let hasEndPipe = false;
+  if (end - start >= 2 && line.charCodeAt(end - 1) === 0x7c) {
+    let bs = 0;
+    for (let k = end - 2; k >= start && line.charCodeAt(k) === 0x5c; k -= 1) bs += 1;
+    hasEndPipe = (bs & 1) === 0;
+  }
+  let innerStart = hasStartPipe ? start + 1 : start;
+  let innerEnd = hasEndPipe ? end - 1 : end;
+  if (innerEnd < innerStart) return null;
+  let hasAnyUnescapedPipe = hasStartPipe || hasEndPipe;
+  let sepCount = 0;
+  let bs = 0;
+  for (let i = innerStart; i < innerEnd; i += 1) {
+    const cc = line.charCodeAt(i);
+    if (cc === 0x5c) bs += 1;
+    else {
+      if (cc === 0x7c && (bs & 1) === 0) {
+        hasAnyUnescapedPipe = true;
+        sepCount += 1;
+      }
+      bs = 0;
+    }
+  }
+  if (!hasAnyUnescapedPipe) return null;
+  const cells = sepCount + 1;
+  // Match bear-syntax `isPipeTableStart` and R71 contract: reject unpiped / escaped-trailing-pipe
+  // or empty `||` 1-column headers.
+  if (cells === 1 && !(hasStartPipe && hasEndPipe)) return null;
+  if (cells === 1 && innerEnd === innerStart) return null;
+  return { cells, hasOuterPipes: hasStartPipe && hasEndPipe };
+}
+
+function stripHtmlCommentsFromLine(
+  body: string,
+  startInComment: boolean,
+): { kept: string; inComment: boolean } {
+  if (!startInComment && !body.includes('<!--')) {
+    return { kept: body, inComment: false };
+  }
+  let lp = 0;
+  let inComment = startInComment;
+  let kept = '';
+  while (lp < body.length) {
+    if (inComment) {
+      const cl = body.indexOf('-->', lp);
+      if (cl === -1) break;
+      inComment = false;
+      lp = cl + 3;
+    } else {
+      const op = body.indexOf('<!--', lp);
+      if (op === -1) {
+        kept += body.slice(lp);
+        break;
+      }
+      kept += body.slice(lp, op);
+      if (body.startsWith('<!-->', op)) {
+        lp = op + 5;
+        continue;
+      }
+      if (body.startsWith('<!--->', op)) {
+        lp = op + 6;
+        continue;
+      }
+      const cl = body.indexOf('-->', op + 4);
+      if (cl === -1) {
+        inComment = true;
+        break;
+      }
+      lp = cl + 3;
+    }
+  }
+  return { kept, inComment };
+}
+
+export function hasMarkdownTableSeparatorLineLinear(src: string): boolean {
+  if (!src.includes('|') || !src.includes('-')) return false;
+  let pos = 0;
+  let openChar = 0;
+  let openLen = 0;
+  let inComment = false;
+  let inList = false;
+  let prevHeader: { cells: number; hasOuterPipes: boolean } | null = null;
+  while (pos < src.length) {
+    const nlRaw = src.indexOf('\n', pos);
+    const crRaw = src.indexOf('\r', pos);
+    let nl = -1;
+    let eolLen = 0;
+    if (crRaw >= 0 && (nlRaw < 0 || crRaw < nlRaw)) {
+      nl = crRaw;
+      eolLen = src.charCodeAt(crRaw + 1) === 0x0a ? 2 : 1;
+    } else if (nlRaw >= 0) {
+      nl = nlRaw;
+      eolLen = 1;
+    }
+    const end = nl < 0 ? src.length : nl;
+    const body = src.slice(pos, end);
+    const cEnd = body.length;
+    let i = 0;
+    while (i < cEnd && body.charCodeAt(i) === 0x20 && i < 4) i += 1;
+    if (openChar === 0) {
+      if (!inComment && i <= 3 && i < cEnd && (body.charCodeAt(i) === 0x60 || body.charCodeAt(i) === 0x7e)) {
+        const fc = body.charCodeAt(i);
+        let j = i;
+        while (j < cEnd && body.charCodeAt(j) === fc) j += 1;
+        if (j - i >= 3 && (fc !== 0x60 || !body.slice(j, cEnd).includes('`'))) {
+          openChar = fc;
+          openLen = j - i;
+          inList = false;
+          prevHeader = null;
+          if (nl < 0) break;
+          pos = nl + eolLen;
+          continue;
+        }
+      }
+      if (!inComment) {
+        if (body.trim() === '') {
+          inList = false;
+        } else if (inList && i >= 2 && (cEnd === 0 || body.charCodeAt(0) !== 0x09) && !/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(body)) {
+          prevHeader = null;
+          if (nl < 0) break;
+          pos = nl + eolLen;
+          continue;
+        } else if (i <= 3 && /^(?:[-*+][ \t]+|\d+[.)][ \t]+)/.test(body.slice(i))) {
+          inList = true;
+        } else {
+          inList = false;
+          if (/^(?: {4}| {0,3}\t)/.test(body)) {
+            prevHeader = null;
+            if (nl < 0) break;
+            pos = nl + eolLen;
+            continue;
+          }
+        }
+      }
+      // Match GFM / parseMarkdownDocument standalone comment semantics:
+      // only enter/continue comment state from standalone comment-start lines.
+      if (inComment) {
+        inComment = stripHtmlCommentsFromLine(body, true).inComment;
+        prevHeader = null;
+        if (nl < 0) break;
+        pos = nl + eolLen;
+        continue;
+      }
+      if (i <= 3 && body.startsWith('<!--', i)) {
+        const stripped = stripHtmlCommentsFromLine(body, false);
+        if (stripped.kept.trim() === '') {
+          inComment = stripped.inComment;
+          prevHeader = null;
+          if (nl < 0) break;
+          pos = nl + eolLen;
+          continue;
+        }
+      }
+      const sep = countTableSeparatorCells(body);
+      if (
+        prevHeader !== null &&
+        sep !== null &&
+        sep.cells === prevHeader.cells &&
+        (sep.cells >= 2 || (sep.hasOuterPipes && prevHeader.hasOuterPipes))
+      ) {
+        return true;
+      }
+      prevHeader = countPipeTableHeaderCells(body);
+    } else if (i <= 3 && i < cEnd && body.charCodeAt(i) === openChar) {
+      let j = i;
+      while (j < cEnd && body.charCodeAt(j) === openChar) j += 1;
+      if (j - i >= openLen && body.slice(j, cEnd).trim() === '') {
+        openChar = 0;
+        openLen = 0;
+      }
+      prevHeader = null;
+    } else {
+      prevHeader = null;
+    }
+    if (nl < 0) break;
+    pos = nl + eolLen;
+  }
+  return false;
 }
 
 export function detectMarkdownDbFeatures(markdown: string): {
@@ -1987,17 +2496,15 @@ export function detectMarkdownDbFeatures(markdown: string): {
   hasKanban: boolean;
 } {
   const src = markdown ?? '';
-  const hasTable = /^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?[ \t]*$/m.test(src);
+  const hasTable = hasMarkdownTableSeparatorLineLinear(src);
   let hasChart = false;
   let hasKanban = false;
-  const re = /<!--\s*(\{[^\r\n]*\})\s*-->/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src)) !== null) {
-    if (!m[1]!.includes('"db"')) continue;
+  forEachSingleLineJsonComment(src, (rawJson) => {
+    if (!rawJson.includes('"db"')) return;
     try {
-      const parsed = JSON.parse(m[1]!) as { db?: unknown };
+      const parsed = JSON.parse(rawJson) as { db?: unknown };
       const db = parseDbTableMeta(parsed?.db);
-      if (!db?.views) continue;
+      if (!db?.views) return;
       for (const v of db.views) {
         if (v.type !== 'table') hasChart = true;
         if (v.type === 'kanban') hasKanban = true;
@@ -2005,7 +2512,7 @@ export function detectMarkdownDbFeatures(markdown: string): {
     } catch {
       // ignore malformed comments
     }
-  }
+  });
   return { hasTable, hasChart, hasKanban };
 }
 

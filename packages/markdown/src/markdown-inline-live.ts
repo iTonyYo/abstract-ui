@@ -312,6 +312,7 @@ export function isTokenRevealed(
 export function isSafeLiveUrl(raw: string): boolean {
   const url = raw.trim();
   if (!url) return false;
+  if (url.includes('\\')) return false;
   for (let i = 0; i < url.length; i += 1) {
     const code = url.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return false;
@@ -339,10 +340,42 @@ export function isSafeAnchorUrl(raw: string): boolean {
   return true;
 }
 
+function findHtmlCommentCloseEnd(src: string, openIdx: number): number {
+  if (src.startsWith('<!-->', openIdx)) return openIdx + 5;
+  if (src.startsWith('<!--->', openIdx)) return openIdx + 6;
+  const ce = src.indexOf('-->', openIdx + 4);
+  return ce < 0 ? -1 : ce + 3;
+}
+
+function isAsciiPunctChar(cc: number): boolean {
+  return (
+    (cc >= 0x21 && cc <= 0x2f) ||
+    (cc >= 0x3a && cc <= 0x40) ||
+    (cc >= 0x5b && cc <= 0x60) ||
+    (cc >= 0x7b && cc <= 0x7e)
+  );
+}
+
+function stripHtmlCommentsLinear(raw: string): string {
+  if (!raw.includes('<!--')) return raw;
+  let out = '';
+  let emitted = 0;
+  let pos = 0;
+  while (pos < raw.length) {
+    const s = raw.indexOf('<!--', pos);
+    if (s < 0) break;
+    const eEnd = findHtmlCommentCloseEnd(raw, s);
+    if (eEnd < 0) break;
+    out += raw.slice(emitted, s);
+    emitted = eEnd;
+    pos = emitted;
+  }
+  return emitted === 0 ? raw : out + raw.slice(emitted);
+}
+
 /** Match GitHub / Bear heading anchor slug rules (preserving CJK & unit symbols like `㎡`). */
 export function slugifyHeading(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+  return stripHtmlCommentsLinear(raw)
     .replace(/`([^`]*)`/g, '$1')
     .replace(/[*_~=[\]]/g, '')
     .trim()
@@ -370,7 +403,7 @@ export interface ActiveCodeFenceBounds {
 export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds | null {
   const src = raw ?? '';
   const firstNl = src.indexOf('\n');
-  const firstLine = firstNl < 0 ? src : src.slice(0, firstNl);
+  const firstLine = (firstNl < 0 ? src : src.slice(0, firstNl)).replace(/\r$/, '');
   const open = parseFenceOpenLine(firstLine);
   if (!open) return null;
   const { marker, lang } = open;
@@ -386,10 +419,33 @@ export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds
     };
   }
   const bodyStart = firstNl + 1;
-  const lastNl = src.lastIndexOf('\n');
-  const lastLine = src.slice(lastNl + 1);
-  if (isFenceCloseLine(lastLine, marker)) {
-    if (lastNl === firstNl) {
+  const lineStarts: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  while (cursor <= src.length) {
+    const nl = src.indexOf('\n', cursor);
+    if (nl < 0) {
+      lineStarts.push({ start: cursor, end: src.length });
+      break;
+    }
+    lineStarts.push({ start: cursor, end: nl });
+    cursor = nl + 1;
+    if (cursor === src.length) {
+      lineStarts.push({ start: cursor, end: cursor });
+      break;
+    }
+  }
+  let closeLineIdx = lineStarts.length - 1;
+  while (
+    closeLineIdx > 0 &&
+    src.slice(lineStarts[closeLineIdx]!.start, lineStarts[closeLineIdx]!.end).replace(/\r$/, '') === ''
+  ) {
+    closeLineIdx -= 1;
+  }
+  const closeRec = lineStarts[closeLineIdx]!;
+  const closeLine = src.slice(closeRec.start, closeRec.end).replace(/\r$/, '');
+  if (closeLineIdx > 0 && isFenceCloseLine(closeLine, marker)) {
+    const prevLineNl = closeRec.start - 1;
+    if (prevLineNl === firstNl) {
       return {
         isFenced: true,
         marker,
@@ -405,7 +461,7 @@ export function inspectActiveCodeFenceBounds(raw: string): ActiveCodeFenceBounds
       marker,
       lang,
       bodyStart,
-      bodyEnd: lastNl,
+      bodyEnd: prevLineNl,
       hasClosingFence: true,
       closeNeedsLeadingNewline: false,
     };
@@ -437,10 +493,11 @@ export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds
   const src = raw ?? '';
   const firstNl = src.indexOf('\n');
   if (firstNl < 0) {
-    const single = /^(\s{0,3}\$\$)([\s\S]*?)(\$\$\s*)$/.exec(src);
-    if (single && src.trim().length >= 4) {
+    const cleanSingle = src.replace(/\r$/, '');
+    const single = /^(\s{0,3}\$\$)([\s\S]*?)(\$\$\s*)$/.exec(cleanSingle);
+    if (single && cleanSingle.trim().length >= 4) {
       const bodyStart = single[1]!.length;
-      const bodyEnd = src.length - single[3]!.length;
+      const bodyEnd = cleanSingle.length - single[3]!.length;
       if (bodyEnd >= bodyStart) {
         return {
           isSingleLine: true,
@@ -451,7 +508,7 @@ export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds
         };
       }
     }
-    if (MATH_FENCE_RE.test(src)) {
+    if (MATH_FENCE_RE.test(cleanSingle)) {
       return {
         isSingleLine: false,
         bodyStart: src.length,
@@ -462,11 +519,11 @@ export function inspectActiveMathFenceBounds(raw: string): ActiveMathFenceBounds
     }
     return null;
   }
-  const firstLine = src.slice(0, firstNl);
+  const firstLine = src.slice(0, firstNl).replace(/\r$/, '');
   if (!MATH_FENCE_RE.test(firstLine)) return null;
   const bodyStart = firstNl + 1;
   const lastNl = src.lastIndexOf('\n');
-  const lastLine = src.slice(lastNl + 1);
+  const lastLine = src.slice(lastNl + 1).replace(/\r$/, '');
   if (MATH_FENCE_RE.test(lastLine)) {
     if (lastNl === firstNl) {
       return {
@@ -543,6 +600,48 @@ function inspectActiveListLinePrefix(
   return { prefixLen: prefix.length, kind: 'bullet' };
 }
 
+function charBeforeCodePoint(src: string, idx: number): string {
+  if (idx <= 0) return '';
+  const code = src.charCodeAt(idx - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && idx >= 2) {
+    const hi = src.charCodeAt(idx - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return src.slice(idx - 2, idx);
+  }
+  return src[idx - 1]!;
+}
+
+function charAtCodePoint(src: string, idx: number, end: number): string {
+  if (idx >= end) return '';
+  const code = src.charCodeAt(idx);
+  if (code >= 0xd800 && code <= 0xdbff && idx + 1 < end) {
+    const lo = src.charCodeAt(idx + 1);
+    if (lo >= 0xdc00 && lo <= 0xdfff) return src.slice(idx, idx + 2);
+  }
+  return src[idx]!;
+}
+
+function sliceSortedPills<T extends { start: number; end: number }>(
+  allPills: ReadonlyArray<T>,
+  start: number,
+  end: number,
+): T[] {
+  if (allPills.length === 0) return [];
+  let lo = 0;
+  let hi = allPills.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (allPills[mid]!.start < start) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: T[] = [];
+  for (let i = lo; i < allPills.length; i += 1) {
+    const p = allPills[i]!;
+    if (p.start >= end) break;
+    if (p.end <= end) out.push(p);
+  }
+  return out;
+}
+
 function isWhitespaceChar(ch: string): boolean {
   return ch === '' || /\s/.test(ch);
 }
@@ -552,52 +651,179 @@ function isPunctChar(ch: string): boolean {
   return ASCII_PUNCT_RE.test(ch) || UNICODE_PUNCT_RE.test(ch);
 }
 
-function findClosingBracket(src: string, from: number): number {
-  let depth = 0;
-  for (let i = from; i < src.length; i += 1) {
+function findClosingBracket(
+  src: string,
+  from: number,
+  rangeEnd: number,
+  failedOpens?: Set<number>,
+  matchedEnds?: Map<number, number>,
+): { idx: number; sawClose: boolean } {
+  if (failedOpens?.has(from)) return { idx: -1, sawClose: true };
+  const cached = matchedEnds?.get(from);
+  if (cached !== undefined) return { idx: cached, sawClose: true };
+  const openStack: number[] = [];
+  let sawClose = false;
+  for (let i = from; i < rangeEnd; i += 1) {
     const ch = src[i]!;
     if (ch === '\\') {
-      i += 1;
+      if (i + 1 < rangeEnd && src[i + 1] !== '\n' && src[i + 1] !== '\r') {
+        i += 1;
+      }
       continue;
     }
-    if (ch === '\n') return -1;
-    if (ch === '[') depth += 1;
+    if (ch === '\n') {
+      if (failedOpens) {
+        for (const o of openStack) failedOpens.add(o);
+      }
+      return { idx: -1, sawClose };
+    }
+    if (ch === '[') openStack.push(i);
     else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return i;
+      sawClose = true;
+      const popped = openStack.pop();
+      if (popped !== undefined) matchedEnds?.set(popped, i);
+      if (openStack.length === 0) return { idx: i, sawClose };
     }
   }
-  return -1;
+  if (failedOpens) {
+    for (const o of openStack) failedOpens.add(o);
+  }
+  return { idx: -1, sawClose };
 }
 
-function findClosingParen(src: string, openParenIdx: number): number {
-  let depth = 1;
-  for (let i = openParenIdx + 1; i < src.length; i += 1) {
-    const ch = src[i]!;
-    if (ch === '\\') {
-      i += 1;
-      continue;
+const plainParenLineScannedBySet = new WeakMap<Set<number>, Set<number>>();
+
+function findClosingParen(
+  src: string,
+  openParenIdx: number,
+  rangeEnd: number,
+  failedOpens?: Set<number>,
+  matchedEnds?: Map<number, number>,
+): { idx: number; sawClose: boolean } {
+  if (failedOpens?.has(openParenIdx)) return { idx: -1, sawClose: true };
+  const cached = matchedEnds?.get(openParenIdx);
+  if (cached !== undefined) return { idx: cached, sawClose: true };
+  if (failedOpens && matchedEnds) {
+    let scanned = plainParenLineScannedBySet.get(failedOpens);
+    if (!scanned) {
+      scanned = new Set<number>();
+      plainParenLineScannedBySet.set(failedOpens, scanned);
     }
-    if (ch === '\n') return -1;
-    if (ch === '(') depth += 1;
-    else if (ch === ')') {
-      depth -= 1;
-      if (depth === 0) return i;
+    if (!scanned.has(rangeEnd)) {
+      scanned.add(rangeEnd);
+      // Scan each line inside [0, rangeEnd) at most once (O(N) total across all RTL lookups).
+      let pos = 0;
+      while (pos < rangeEnd) {
+        let lineEnd = pos;
+        let hasSpecial = false;
+        while (lineEnd < rangeEnd) {
+          const cc = src.charCodeAt(lineEnd);
+          if (cc === 0x0a || cc === 0x0d) break;
+          if (cc === 0x22 || cc === 0x27 || cc === 0x3c || cc === 0x3e) hasSpecial = true;
+          lineEnd += 1;
+        }
+        if (!hasSpecial) {
+          const st: number[] = [];
+          for (let k = pos; k < lineEnd; k += 1) {
+            const ch = src[k]!;
+            if (ch === '\\') {
+              if (k + 1 < lineEnd) k += 1;
+              continue;
+            }
+            if (ch === '(') st.push(k);
+            else if (ch === ')') {
+              const o = st.pop();
+              if (o !== undefined) matchedEnds.set(o, k);
+            }
+          }
+          for (const o of st) failedOpens.add(o);
+        }
+        pos = lineEnd + 1;
+      }
+      if (failedOpens.has(openParenIdx)) return { idx: -1, sawClose: true };
+      const hit = matchedEnds.get(openParenIdx);
+      if (hit !== undefined) return { idx: hit, sawClose: true };
     }
   }
-  return -1;
+  const openStack: number[] = [openParenIdx];
+  let sawClose = false;
+  let inAngle = false;
+  let seenNonWsInDest = false;
+  let inTitleSlot = false;
+  let quoteChar = '';
+  for (let i = openParenIdx + 1; i < rangeEnd; i += 1) {
+    const ch = src[i]!;
+    if (ch === '\\') {
+      if (i + 1 < rangeEnd && src[i + 1] !== '\n' && src[i + 1] !== '\r') {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '\n') {
+      if (failedOpens) {
+        for (const o of openStack) failedOpens.add(o);
+      }
+      return { idx: -1, sawClose };
+    }
+    if (quoteChar) {
+      if (ch === quoteChar) quoteChar = '';
+      continue;
+    }
+    if (inAngle) {
+      if (ch === '>') {
+        inAngle = false;
+        seenNonWsInDest = true;
+      } else if (ch === '<') {
+        inAngle = false;
+      }
+      continue;
+    }
+    if (openStack.length === 1) {
+      if (!seenNonWsInDest && (ch === ' ' || ch === '\t')) continue;
+      if (!seenNonWsInDest && ch === '<') {
+        inAngle = true;
+        continue;
+      }
+      if (seenNonWsInDest && !inTitleSlot && (ch === ' ' || ch === '\t')) {
+        inTitleSlot = true;
+        continue;
+      }
+      if (inTitleSlot && (ch === '"' || ch === "'")) {
+        quoteChar = ch;
+        continue;
+      }
+      if (inTitleSlot && (ch === ' ' || ch === '\t')) continue;
+      if (inTitleSlot && ch === '(') {
+        openStack.push(i);
+        continue;
+      }
+      if (!inTitleSlot && ch !== '(' && ch !== ')') seenNonWsInDest = true;
+    }
+    if (ch === '(') openStack.push(i);
+    else if (ch === ')') {
+      sawClose = true;
+      const popped = openStack.pop();
+      if (popped !== undefined) matchedEnds?.set(popped, i);
+      if (openStack.length === 0) return { idx: i, sawClose };
+    }
+  }
+  if (failedOpens) {
+    for (const o of openStack) failedOpens.add(o);
+  }
+  return { idx: -1, sawClose };
 }
 
 function findClosingBacktickRun(
   src: string,
   from: number,
+  rangeEnd: number,
   runLen: number,
 ): number {
-  for (let i = from; i < src.length; i += 1) {
+  for (let i = from; i < rangeEnd; i += 1) {
     if (src[i] !== '`') continue;
     let count = 1;
-    while (src[i + count] === '`') count += 1;
-    if (count === runLen) return i;
+    while (i + count < src.length && src[i + count] === '`') count += 1;
+    if (count === runLen && i + count <= rangeEnd) return i;
     i += count - 1;
   }
   return -1;
@@ -636,8 +862,8 @@ function parseTrailingImageMeta(
   afterUrlCloseIdx: number,
   rangeEnd: number,
 ): { width?: number; align?: 'left' | 'center' | 'right'; fullWidth?: boolean; endIdx: number } {
-  const slice = src.slice(afterUrlCloseIdx, rangeEnd);
-  const m = /^(\s*<!--\s*(\{[^}]*\})\s*-->)/.exec(slice);
+  const slice = src.slice(afterUrlCloseIdx, Math.min(rangeEnd, afterUrlCloseIdx + 512));
+  const m = /^([ \t]*<!--\s*(\{[^}]*\})\s*-->)/.exec(slice);
   if (!m?.[1] || !m[2]) return { endIdx: afterUrlCloseIdx };
   try {
     const parsed = JSON.parse(m[2]) as {
@@ -672,15 +898,225 @@ function parseTrailingImageMeta(
   return { endIdx: afterUrlCloseIdx };
 }
 
+interface InlineScanMemo {
+  noMoreCommentClose: boolean;
+  cachedCommentCloseIdx?: number;
+  noCloseBracketBefore: number;
+  noMoreWikiCloseBefore: number;
+  noMoreFootnoteCloseBefore: number;
+  cachedNextNl?: number;
+  cachedWikiCloseIdx?: number;
+  cachedWikiLastOpenBracket?: number;
+  cachedWikiLastOpenBracketFor?: number;
+  cachedFootnoteCloseIdx?: number;
+  cachedFootnoteLastWs?: number;
+  cachedFootnoteLastWsFor?: number;
+  failedBracketOpens: Set<number> | null;
+  failedParenOpens: Set<number> | null;
+  matchedBracketEnds: Map<number, number> | null;
+  matchedParenEnds: Map<number, number> | null;
+  backtickRunFailSet: Set<number> | null;
+  maxBacktickRunSeen: number;
+  backtickRunsByLen: Map<number, number[]> | null;
+}
+
+function createInlineScanMemo(): InlineScanMemo {
+  return {
+    noMoreCommentClose: false,
+    noCloseBracketBefore: -1,
+    noMoreWikiCloseBefore: -1,
+    noMoreFootnoteCloseBefore: -1,
+    failedBracketOpens: null,
+    failedParenOpens: null,
+    matchedBracketEnds: null,
+    matchedParenEnds: null,
+    backtickRunFailSet: null,
+    maxBacktickRunSeen: -1,
+    backtickRunsByLen: null,
+  };
+}
+
+const MAX_INLINE_NESTING_DEPTH = 32;
+
+function computeInlineNodeSubtreeDepth(node: LiveInlineNode): number {
+  if (!('children' in node) || node.children.length === 0) return 0;
+  let maxChild = 0;
+  for (const child of node.children) {
+    const d = computeInlineNodeSubtreeDepth(child);
+    if (d > maxChild) maxChild = d;
+  }
+  return maxChild + 1;
+}
+
+function getBacktickRunIndex(
+  fullSrc: string,
+  rangeEnd: number,
+  memo: InlineScanMemo,
+): Map<number, number[]> {
+  if (memo.backtickRunsByLen) return memo.backtickRunsByLen;
+  const map = new Map<number, number[]>();
+  let maxLen = 0;
+  let scan = 0;
+  while (scan < rangeEnd) {
+    if (fullSrc[scan] === '`') {
+      let sr = 1;
+      while (scan + sr < rangeEnd && fullSrc[scan + sr] === '`') sr += 1;
+      if (sr > maxLen) maxLen = sr;
+      let arr = map.get(sr);
+      if (!arr) {
+        arr = [];
+        map.set(sr, arr);
+      }
+      arr.push(scan);
+      scan += sr;
+    } else {
+      scan += 1;
+    }
+  }
+  memo.maxBacktickRunSeen = maxLen;
+  memo.backtickRunsByLen = map;
+  return map;
+}
+
+function parseValidatedMarkdownUrlTail(
+  src: string,
+  uStart: number,
+  urlEnd: number,
+  checkSafePrefix: boolean,
+): string | null {
+  let s = uStart;
+  while (s < urlEnd) {
+    const c = src.charCodeAt(s);
+    if (c !== 32 && c !== 9 && c !== 13 && c !== 10) break;
+    s += 1;
+  }
+  if (s >= urlEnd) return null;
+  const hasAngle = src[s] === '<';
+  const prefixStart = hasAngle ? s + 1 : s;
+  if (checkSafePrefix) {
+    const u0 = prefixStart < urlEnd ? src[prefixStart] : '';
+    const schemePrefix =
+      u0 === 'h' || u0 === 'H' || u0 === 'm' || u0 === 'M'
+        ? src.slice(prefixStart, prefixStart + 8).toLowerCase()
+        : '';
+    const looksLikeSafePrefix =
+      u0 === '#' ||
+      (u0 === '/' && src[prefixStart + 1] !== '/') ||
+      schemePrefix.startsWith('https://') ||
+      schemePrefix.startsWith('http://') ||
+      schemePrefix.startsWith('mailto:');
+    if (!looksLikeSafePrefix) return null;
+  }
+  let dest = '';
+  let afterDest = -1;
+  if (hasAngle) {
+    let gt = -1;
+    let p = prefixStart;
+    while (p < urlEnd) {
+      const cc = src.charCodeAt(p);
+      if (cc === 92 && p + 1 < urlEnd && isAsciiPunctChar(src.charCodeAt(p + 1))) {
+        p += 2;
+        continue;
+      }
+      if (cc === 60 || cc === 10 || cc === 13) return null;
+      if (cc === 62) {
+        gt = p;
+        break;
+      }
+      p += 1;
+    }
+    if (gt < 0) return null;
+    dest = src.slice(prefixStart, gt).trim();
+    afterDest = gt + 1;
+  } else {
+    let p = s;
+    let pDepth = 0;
+    let uEnd = urlEnd;
+    while (p < urlEnd) {
+      const cc = src.charCodeAt(p);
+      if (cc === 92 && p + 1 < urlEnd && isAsciiPunctChar(src.charCodeAt(p + 1))) {
+        p += 2;
+        continue;
+      }
+      if (cc === 32 || cc === 9 || cc === 13 || cc === 10) {
+        uEnd = p;
+        break;
+      }
+      if (cc === 40) pDepth += 1;
+      else if (cc === 41) {
+        if (pDepth === 0) return null;
+        pDepth -= 1;
+      }
+      p += 1;
+    }
+    if (pDepth !== 0) return null;
+    dest = src.slice(s, uEnd).trim();
+    afterDest = uEnd;
+  }
+  if (!dest) return null;
+  let tail = afterDest;
+  while (tail < urlEnd) {
+    const cc = src.charCodeAt(tail);
+    if (cc !== 32 && cc !== 9 && cc !== 13 && cc !== 10) break;
+    tail += 1;
+  }
+  if (tail === urlEnd) return dest;
+  if (tail === afterDest) return null;
+  const openCh = src.charCodeAt(tail);
+  const closeCh = openCh === 34 ? 34 : openCh === 39 ? 39 : openCh === 40 ? 41 : 0;
+  if (closeCh === 0) return null;
+  let tp = tail + 1;
+  let tEnd = -1;
+  while (tp < urlEnd) {
+    const cc = src.charCodeAt(tp);
+    if (cc === 92 && tp + 1 < urlEnd) {
+      tp += 2;
+      continue;
+    }
+    if (openCh === 40 && cc === 40) return null;
+    if (cc === closeCh) {
+      tEnd = tp;
+      break;
+    }
+    tp += 1;
+  }
+  if (tEnd < 0) return null;
+  let rest = tEnd + 1;
+  while (rest < urlEnd) {
+    const cc = src.charCodeAt(rest);
+    if (cc !== 32 && cc !== 9 && cc !== 13 && cc !== 10) return null;
+    rest += 1;
+  }
+  return dest;
+}
+
 function parseInlineSpanRange(
   fullSrc: string,
   rangeStart: number,
   rangeEnd: number,
   baseOffset: number,
+  sharedMemo?: InlineScanMemo,
+  depth = 0,
 ): LiveInlineNode[] {
+  if (depth > MAX_INLINE_NESTING_DEPTH) {
+    return rangeEnd > rangeStart
+      ? [{ type: 'text', start: baseOffset + rangeStart, end: baseOffset + rangeEnd }]
+      : [];
+  }
+  const memo: InlineScanMemo = sharedMemo ?? createInlineScanMemo();
   const items: ScanItem[] = [];
   let textStart = rangeStart;
   let i = rangeStart;
+  let noMoreCommentClose = memo.noMoreCommentClose;
+  let noCloseBracketBefore = memo.noCloseBracketBefore;
+  let noMoreWikiCloseBefore = memo.noMoreWikiCloseBefore;
+  let noMoreFootnoteCloseBefore = memo.noMoreFootnoteCloseBefore;
+  let failedBracketOpens = memo.failedBracketOpens;
+  let failedParenOpens = memo.failedParenOpens;
+  let matchedBracketEnds = memo.matchedBracketEnds;
+  let matchedParenEnds = memo.matchedParenEnds;
+  let backtickRunFailSet = memo.backtickRunFailSet;
+  let maxBacktickRunSeen = memo.maxBacktickRunSeen;
 
   const flushText = (end: number) => {
     if (end > textStart) {
@@ -716,30 +1152,68 @@ function parseInlineSpanRange(
       continue;
     }
 
-    // Bear 2 HTML comment (`<!-- ... -->`)
-    if (ch === '<' && fullSrc.slice(i, rangeEnd).startsWith('<!--')) {
-      const close = fullSrc.indexOf('-->', i + 4);
-      if (close !== -1 && close + 3 <= rangeEnd) {
+    // Bear 2 HTML comment (`<!-- ... -->`, including CommonMark §4.6 abrupt closes `<!-->` / `<!--->`)
+    if (!noMoreCommentClose && ch === '<' && fullSrc.startsWith('<!--', i)) {
+      let closeEnd = -1;
+      if (fullSrc.startsWith('<!-->', i)) {
+        closeEnd = i + 5;
+      } else if (fullSrc.startsWith('<!--->', i)) {
+        closeEnd = i + 6;
+      } else {
+        let close =
+          memo.cachedCommentCloseIdx !== undefined && memo.cachedCommentCloseIdx >= i + 4
+            ? memo.cachedCommentCloseIdx
+            : -1;
+        if (close === -1) {
+          close = fullSrc.indexOf('-->', i + 4);
+          if (close === -1) {
+            noMoreCommentClose = true;
+            memo.noMoreCommentClose = true;
+          } else {
+            memo.cachedCommentCloseIdx = close;
+          }
+        }
+        if (close !== -1) closeEnd = close + 3;
+      }
+      if (closeEnd !== -1 && closeEnd <= rangeEnd) {
         flushText(i);
         items.push({
           kind: 'node',
           node: {
             type: 'comment',
             start: baseOffset + i,
-            end: baseOffset + close + 3,
+            end: baseOffset + closeEnd,
           },
         });
-        i = close + 3;
+        i = closeEnd;
         textStart = i;
         continue;
       }
+      noMoreCommentClose = true;
     }
 
     // Inline code span
     if (ch === '`') {
       let run = 1;
       while (i + run < rangeEnd && fullSrc[i + run] === '`') run += 1;
-      const close = findClosingBacktickRun(fullSrc.slice(0, rangeEnd), i + run, run);
+      let close = -1;
+      if (backtickRunFailSet?.has(run) || (maxBacktickRunSeen >= 0 && run > maxBacktickRunSeen)) {
+        close = -1;
+      } else if (memo.backtickRunsByLen) {
+        const positions = memo.backtickRunsByLen.get(run);
+        if (positions) {
+          let lo = 0;
+          let hi = positions.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (positions[mid]! < i + run) lo = mid + 1;
+            else hi = mid;
+          }
+          if (lo < positions.length && positions[lo]! + run <= rangeEnd) close = positions[lo]!;
+        }
+      } else {
+        close = findClosingBacktickRun(fullSrc, i + run, rangeEnd, run);
+      }
       if (close >= 0) {
         flushText(i);
         items.push({
@@ -757,6 +1231,17 @@ function parseInlineSpanRange(
         i = close + run;
         textStart = i;
         continue;
+      }
+      if (!memo.backtickRunsByLen) {
+        getBacktickRunIndex(fullSrc, fullSrc.length, memo);
+        maxBacktickRunSeen = memo.maxBacktickRunSeen;
+      }
+      if (rangeEnd === fullSrc.length) {
+        if (!backtickRunFailSet) {
+          backtickRunFailSet = new Set<number>();
+          memo.backtickRunFailSet = backtickRunFailSet;
+        }
+        backtickRunFailSet.add(run);
       }
       flushText(i);
       items.push({
@@ -784,7 +1269,7 @@ function parseInlineSpanRange(
         for (let j = i + 1; j < rangeEnd; j += 1) {
           const cj = fullSrc[j]!;
           if (cj === '\n') break;
-          if (cj === '\\' && j + 1 < rangeEnd) {
+          if (cj === '\\' && j + 1 < rangeEnd && fullSrc[j + 1] !== '\n' && fullSrc[j + 1] !== '\r') {
             j += 1;
             continue;
           }
@@ -823,107 +1308,220 @@ function parseInlineSpanRange(
       }
     }
 
+    const getLineEnd = (pos: number): number => {
+      if (memo.cachedNextNl === undefined || pos > memo.cachedNextNl) {
+        const nl = fullSrc.indexOf('\n', pos);
+        memo.cachedNextNl = nl >= 0 ? nl : fullSrc.length;
+      }
+      return memo.cachedNextNl < rangeEnd ? memo.cachedNextNl : rangeEnd;
+    };
+
     // Inline image `![alt](url)` (+ optional Bear 2 trailing width comment)
     if (ch === '!' && i + 1 < rangeEnd && fullSrc[i + 1] === '[') {
-      const altEnd = findClosingBracket(fullSrc.slice(0, rangeEnd), i + 1);
+      if (!failedBracketOpens) failedBracketOpens = new Set<number>();
+      if (!matchedBracketEnds) matchedBracketEnds = new Map<number, number>();
+      const altRes =
+        i + 1 < noCloseBracketBefore
+          ? { idx: -1, sawClose: true }
+          : findClosingBracket(fullSrc, i + 1, rangeEnd, failedBracketOpens, matchedBracketEnds);
+      if (altRes.idx < 0 && !altRes.sawClose) {
+        noCloseBracketBefore = getLineEnd(i + 1);
+      }
+      const altEnd = altRes.idx;
       if (altEnd > 0 && altEnd + 1 < rangeEnd && fullSrc[altEnd + 1] === '(') {
-        const urlEnd = findClosingParen(fullSrc.slice(0, rangeEnd), altEnd + 1);
+        if (!failedParenOpens) failedParenOpens = new Set<number>();
+        if (!matchedParenEnds) matchedParenEnds = new Map<number, number>();
+        const urlRes = findClosingParen(
+          fullSrc,
+          altEnd + 1,
+          rangeEnd,
+          failedParenOpens,
+          matchedParenEnds,
+        );
+        const urlEnd = urlRes.idx;
         if (urlEnd > altEnd + 1) {
-          flushText(i);
-          const alt = fullSrc.slice(i + 2, altEnd);
-          const srcUrl = fullSrc.slice(altEnd + 2, urlEnd).trim();
-          const meta = parseTrailingImageMeta(fullSrc, urlEnd + 1, rangeEnd);
-          items.push({
-            kind: 'node',
-            node: {
-              type: 'imageRef',
-              start: baseOffset + i,
-              end: baseOffset + meta.endIdx,
-              altStart: baseOffset + i + 2,
-              altEnd: baseOffset + altEnd,
-              src: srcUrl,
-              alt,
-              ...(meta.width !== undefined ? { width: meta.width } : {}),
-              ...(meta.align !== undefined ? { align: meta.align } : {}),
-              ...(meta.fullWidth !== undefined ? { fullWidth: meta.fullWidth } : {}),
-            },
-          });
-          i = meta.endIdx;
-          textStart = i;
-          continue;
+          const parsedSrc = parseValidatedMarkdownUrlTail(fullSrc, altEnd + 2, urlEnd, false);
+          if (parsedSrc !== null) {
+            flushText(i);
+            const alt = fullSrc.slice(i + 2, altEnd);
+            const meta = parseTrailingImageMeta(fullSrc, urlEnd + 1, rangeEnd);
+            items.push({
+              kind: 'node',
+              node: {
+                type: 'imageRef',
+                start: baseOffset + i,
+                end: baseOffset + meta.endIdx,
+                altStart: baseOffset + i + 2,
+                altEnd: baseOffset + altEnd,
+                src: parsedSrc,
+                alt,
+                ...(meta.width !== undefined ? { width: meta.width } : {}),
+                ...(meta.align !== undefined ? { align: meta.align } : {}),
+                ...(meta.fullWidth !== undefined ? { fullWidth: meta.fullWidth } : {}),
+              },
+            });
+            i = meta.endIdx;
+            textStart = i;
+            continue;
+          }
         }
       }
     }
 
     // Bear 2 wiki link `[[Note Title]]` / `[[Note/Heading|Alias]]`
-    if (ch === '[' && i + 1 < rangeEnd && fullSrc[i + 1] === '[') {
-      const close = fullSrc.indexOf(']]', i + 2);
-      const nl = fullSrc.indexOf('\n', i + 2);
-      if (close !== -1 && close + 2 <= rangeEnd && (nl === -1 || close < nl)) {
-        const inner = fullSrc.slice(i + 2, close);
-        if (inner.trim().length > 0 && !inner.includes('[')) {
-          flushText(i);
-          const pipe = inner.indexOf('|');
-          const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
-          const alias = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim();
-          items.push({
-            kind: 'node',
-            node: {
-              type: 'wikilink',
-              start: baseOffset + i,
-              end: baseOffset + close + 2,
-              target,
-              alias: alias || target,
-              innerStart: baseOffset + i + 2,
-              innerEnd: baseOffset + close,
-            },
-          });
-          i = close + 2;
-          textStart = i;
-          continue;
+    if (ch === '[' && i + 1 < rangeEnd && fullSrc[i + 1] === '[' && i >= noMoreWikiCloseBefore) {
+      let close =
+        memo.cachedWikiCloseIdx !== undefined && memo.cachedWikiCloseIdx >= i + 2
+          ? memo.cachedWikiCloseIdx
+          : -1;
+      if (close === -1) {
+        close = fullSrc.indexOf(']]', i + 2);
+        if (close !== -1) memo.cachedWikiCloseIdx = close;
+      }
+      if (close === -1) {
+        noMoreWikiCloseBefore = rangeEnd;
+        memo.noMoreWikiCloseBefore = fullSrc.length;
+      } else {
+        const wikiNl = getLineEnd(i + 2);
+        if (close + 2 > rangeEnd || close >= wikiNl) {
+          noMoreWikiCloseBefore = wikiNl < rangeEnd ? wikiNl : rangeEnd;
+        } else {
+          if (memo.cachedWikiLastOpenBracketFor !== close) {
+            memo.cachedWikiLastOpenBracket = fullSrc.lastIndexOf('[', close - 1);
+            memo.cachedWikiLastOpenBracketFor = close;
+          }
+          if ((memo.cachedWikiLastOpenBracket ?? -1) < i + 2) {
+            const inner = fullSrc.slice(i + 2, close);
+            if (inner.trim().length > 0) {
+              flushText(i);
+              const pipe = inner.indexOf('|');
+              const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+              const alias = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim();
+              items.push({
+                kind: 'node',
+                node: {
+                  type: 'wikilink',
+                  start: baseOffset + i,
+                  end: baseOffset + close + 2,
+                  target,
+                  alias: alias || target,
+                  innerStart: baseOffset + i + 2,
+                  innerEnd: baseOffset + close,
+                },
+              });
+              i = close + 2;
+              textStart = i;
+              continue;
+            }
+          }
         }
       }
     }
 
     // Bear 2 footnote reference `[^1]` (not followed by `:` definition marker)
-    if (ch === '[' && i + 1 < rangeEnd && fullSrc[i + 1] === '^') {
-      const close = fullSrc.indexOf(']', i + 2);
-      const nl = fullSrc.indexOf('\n', i + 2);
-      if (
-        close > i + 2 &&
-        close + 1 <= rangeEnd &&
-        (nl === -1 || close < nl) &&
-        fullSrc[close + 1] !== ':'
-      ) {
-        const id = fullSrc.slice(i + 2, close).trim();
-        if (id && !/\s/.test(id)) {
-          flushText(i);
-          items.push({
-            kind: 'node',
-            node: {
-              type: 'footnoteRef',
-              start: baseOffset + i,
-              end: baseOffset + close + 1,
-              id,
-            },
-          });
-          i = close + 1;
-          textStart = i;
-          continue;
+    if (ch === '[' && i + 1 < rangeEnd && fullSrc[i + 1] === '^' && i >= noMoreFootnoteCloseBefore) {
+      let close =
+        memo.cachedFootnoteCloseIdx !== undefined && memo.cachedFootnoteCloseIdx >= i + 2
+          ? memo.cachedFootnoteCloseIdx
+          : -1;
+      if (close === -1) {
+        close = fullSrc.indexOf(']', i + 2);
+        if (close !== -1) memo.cachedFootnoteCloseIdx = close;
+      }
+      if (close === -1) {
+        noMoreFootnoteCloseBefore = rangeEnd;
+        memo.noMoreFootnoteCloseBefore = fullSrc.length;
+      } else {
+        const fnNl = getLineEnd(i + 2);
+        if (close + 1 > rangeEnd || close >= fnNl) {
+          noMoreFootnoteCloseBefore = fnNl < rangeEnd ? fnNl : rangeEnd;
+        } else if (close > i + 2 && fullSrc[close + 1] !== ':') {
+          if (memo.cachedFootnoteLastWsFor !== close) {
+            let lastWs = -1;
+            for (let k = close - 1; k >= i + 2; k -= 1) {
+              const c = fullSrc.charCodeAt(k);
+              if (c === 32 || c === 9 || c === 13 || c === 10 || c === 160) {
+                lastWs = k;
+                break;
+              }
+            }
+            memo.cachedFootnoteLastWs = lastWs;
+            memo.cachedFootnoteLastWsFor = close;
+          }
+          const lastWs = memo.cachedFootnoteLastWs ?? -1;
+          if (lastWs < i + 2) {
+            const id = fullSrc.slice(i + 2, close);
+            if (id) {
+              flushText(i);
+              items.push({
+                kind: 'node',
+                node: {
+                  type: 'footnoteRef',
+                  start: baseOffset + i,
+                  end: baseOffset + close + 1,
+                  id,
+                },
+              });
+              i = close + 1;
+              textStart = i;
+              continue;
+            }
+          }
         }
       }
     }
 
     // Link `[label](url)` and inline text color `[text]{color=<name>}`
     if (ch === '[') {
-      const labelEnd = findClosingBracket(fullSrc.slice(0, rangeEnd), i);
+      if (!failedBracketOpens) failedBracketOpens = new Set<number>();
+      if (!matchedBracketEnds) matchedBracketEnds = new Map<number, number>();
+      const labelRes =
+        i < noCloseBracketBefore
+          ? { idx: -1, sawClose: true }
+          : findClosingBracket(fullSrc, i, rangeEnd, failedBracketOpens, matchedBracketEnds);
+      if (labelRes.idx < 0 && !labelRes.sawClose) {
+        noCloseBracketBefore = getLineEnd(i);
+      }
+      const labelEnd = labelRes.idx;
       if (labelEnd > i && labelEnd + 1 < rangeEnd && fullSrc[labelEnd + 1] === '(') {
-        const urlEnd = findClosingParen(fullSrc.slice(0, rangeEnd), labelEnd + 1);
+        if (!failedParenOpens) failedParenOpens = new Set<number>();
+        if (!matchedParenEnds) matchedParenEnds = new Map<number, number>();
+        const urlRes = findClosingParen(
+          fullSrc,
+          labelEnd + 1,
+          rangeEnd,
+          failedParenOpens,
+          matchedParenEnds,
+        );
+        const urlEnd = urlRes.idx;
         if (urlEnd > labelEnd + 1) {
-          const urlRaw = fullSrc.slice(labelEnd + 2, urlEnd).trim();
-          if (isSafeLiveUrl(urlRaw) || isSafeAnchorUrl(urlRaw)) {
+          const urlRaw =
+            parseValidatedMarkdownUrlTail(fullSrc, labelEnd + 2, urlEnd, true) ?? '';
+          if (urlRaw && (isSafeLiveUrl(urlRaw) || isSafeAnchorUrl(urlRaw))) {
             flushText(i);
-            const children = parseInlineSpanRange(fullSrc, i + 1, labelEnd, baseOffset);
+            memo.failedBracketOpens = failedBracketOpens;
+            memo.failedParenOpens = failedParenOpens;
+            memo.matchedBracketEnds = matchedBracketEnds;
+            memo.matchedParenEnds = matchedParenEnds;
+            memo.backtickRunFailSet = backtickRunFailSet;
+            memo.maxBacktickRunSeen = maxBacktickRunSeen;
+            const children =
+              depth + 1 >= MAX_INLINE_NESTING_DEPTH
+                ? [{ type: 'text' as const, start: baseOffset + i + 1, end: baseOffset + labelEnd }]
+                : parseInlineSpanRange(
+                    fullSrc,
+                    i + 1,
+                    labelEnd,
+                    baseOffset,
+                    memo,
+                    depth + 1,
+                  );
+            failedBracketOpens = memo.failedBracketOpens;
+            failedParenOpens = memo.failedParenOpens;
+            matchedBracketEnds = memo.matchedBracketEnds;
+            matchedParenEnds = memo.matchedParenEnds;
+            backtickRunFailSet = memo.backtickRunFailSet;
+            maxBacktickRunSeen = memo.maxBacktickRunSeen;
             items.push({
               kind: 'node',
               node: {
@@ -947,7 +1545,29 @@ function parseInlineSpanRange(
         if (colorMatch) {
           flushText(i);
           const closeLen = 2 + colorMatch.attrLen + 1; // `]{color=<name>}`
-          const children = parseInlineSpanRange(fullSrc, i + 1, labelEnd, baseOffset);
+          memo.failedBracketOpens = failedBracketOpens;
+          memo.failedParenOpens = failedParenOpens;
+          memo.matchedBracketEnds = matchedBracketEnds;
+          memo.matchedParenEnds = matchedParenEnds;
+          memo.backtickRunFailSet = backtickRunFailSet;
+          memo.maxBacktickRunSeen = maxBacktickRunSeen;
+          const children =
+            depth + 1 >= MAX_INLINE_NESTING_DEPTH
+              ? [{ type: 'text' as const, start: baseOffset + i + 1, end: baseOffset + labelEnd }]
+              : parseInlineSpanRange(
+                  fullSrc,
+                  i + 1,
+                  labelEnd,
+                  baseOffset,
+                  memo,
+                  depth + 1,
+                );
+          failedBracketOpens = memo.failedBracketOpens;
+          failedParenOpens = memo.failedParenOpens;
+          matchedBracketEnds = memo.matchedBracketEnds;
+          matchedParenEnds = memo.matchedParenEnds;
+          backtickRunFailSet = memo.backtickRunFailSet;
+          maxBacktickRunSeen = memo.maxBacktickRunSeen;
           items.push({
             kind: 'node',
             node: {
@@ -979,16 +1599,14 @@ function parseInlineSpanRange(
         i += run;
         continue;
       }
-      const prevChar = i > 0 ? fullSrc[i - 1]! : '';
+      const prevChar = charBeforeCodePoint(fullSrc, i);
       const highlightColorPrefix =
         ch === '=' && run === 2
           ? matchHighlightColorPrefix(fullSrc, i + run, rangeEnd)
           : null;
       const nextChar = highlightColorPrefix
-        ? fullSrc[i + run + highlightColorPrefix.prefixLen] ?? ''
-        : i + run < rangeEnd
-          ? fullSrc[i + run]!
-          : '';
+        ? charAtCodePoint(fullSrc, i + run + highlightColorPrefix.prefixLen, rangeEnd)
+        : charAtCodePoint(fullSrc, i + run, rangeEnd);
       const prevWs = isWhitespaceChar(prevChar);
       const nextWs = isWhitespaceChar(nextChar);
       const prevPunct = isPunctChar(prevChar);
@@ -1036,23 +1654,49 @@ function parseInlineSpanRange(
   }
   flushText(rangeEnd);
 
-  // CommonMark + Bear 2 delimiter matching
-  const stack: ScanItem[] = [...items];
-  for (let cIdx = 0; cIdx < stack.length; cIdx += 1) {
-    const closer = stack[cIdx];
+  // CommonMark + Bear 2 delimiter matching with doubly-linked stack (O(1) replacement) and openerBottom memoization.
+  interface StackNode {
+    item: ScanItem;
+    prev: StackNode | null;
+    next: StackNode | null;
+    ord: number;
+    depth: number;
+  }
+  let head: StackNode | null = null;
+  let tail: StackNode | null = null;
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const it = items[idx]!;
+    const node: StackNode = {
+      item: it,
+      prev: tail,
+      next: null,
+      ord: idx,
+      depth: it.kind === 'node' ? computeInlineNodeSubtreeDepth(it.node) : 0,
+    };
+    if (tail) tail.next = node;
+    else head = node;
+    tail = node;
+  }
+  const openerBottom = new Map<string, number>();
+  for (let cNode: StackNode | null = head; cNode !== null; cNode = cNode.next) {
+    const closer = cNode.item;
     if (
-      !closer ||
       closer.kind !== 'delim' ||
       !closer.canClose ||
       closer.end <= closer.start
     ) {
       continue;
     }
+    const cLenNow = closer.end - closer.start;
+    const bottomKey =
+      closer.ch === '~'
+        ? `~:${Math.min(cLenNow, 3)}`
+        : `${closer.ch}:${closer.origLen % 3}:${closer.canOpen ? 1 : 0}`;
+    const minOpenerOrd = openerBottom.get(bottomKey) ?? -1;
     let matched = false;
-    for (let oIdx = cIdx - 1; oIdx >= 0; oIdx -= 1) {
-      const opener = stack[oIdx];
+    for (let oNode: StackNode | null = cNode.prev; oNode !== null && oNode.ord > minOpenerOrd; oNode = oNode.prev) {
+      const opener = oNode.item;
       if (
-        !opener ||
         opener.kind !== 'delim' ||
         opener.ch !== closer.ch ||
         !opener.canOpen ||
@@ -1085,13 +1729,18 @@ function parseInlineSpanRange(
             ? 2
             : 1;
 
-      const innerNodes = stack
-        .slice(oIdx + 1, cIdx)
-        .map((it): LiveInlineNode =>
-          it.kind === 'node'
-            ? it.node
-            : { type: 'text', start: it.start, end: it.end },
+      const innerNodes: LiveInlineNode[] = [];
+      let maxInnerDepth = 0;
+      for (let k = oNode.next; k !== null && k !== cNode; k = k.next) {
+        if (k.depth > maxInnerDepth) maxInnerDepth = k.depth;
+        const it = k.item;
+        innerNodes.push(
+          it.kind === 'node' ? it.node : { type: 'text', start: it.start, end: it.end },
         );
+      }
+      if (depth + maxInnerDepth + 1 > MAX_INLINE_NESTING_DEPTH) {
+        break;
+      }
 
       const spanStart = opener.end - use;
       const spanEnd = closer.start + use;
@@ -1151,23 +1800,37 @@ function parseInlineSpanRange(
       closer.start += use;
       const removeOpener = opener.end <= opener.start;
       const removeCloser = closer.start >= closer.end;
-      const replaceStart = removeOpener ? oIdx : oIdx + 1;
-      const replaceDeleteCount = (removeCloser ? cIdx : cIdx - 1) - replaceStart + 1;
-      stack.splice(replaceStart, replaceDeleteCount, {
-        kind: 'node',
-        node: wrapped,
-      });
-      cIdx = replaceStart;
+      const leftN = removeOpener ? oNode.prev : oNode;
+      const rightN = removeCloser ? cNode.next : cNode;
+      const wNode: StackNode = {
+        item: { kind: 'node', node: wrapped },
+        prev: leftN,
+        next: rightN,
+        ord: oNode.ord,
+        depth: maxInnerDepth + 1,
+      };
+      if (leftN) leftN.next = wNode;
+      else head = wNode;
+      if (rightN) rightN.prev = wNode;
+      else tail = wNode;
+      cNode = wNode;
+      const leftBound = removeOpener ? oNode.ord : oNode.ord + 1;
+      if (openerBottom.size > 0) {
+        for (const [k, v] of openerBottom) {
+          if (v >= leftBound) openerBottom.set(k, Math.max(-1, leftBound - 1));
+        }
+      }
       matched = true;
       break;
     }
-    if (matched && stack[cIdx]?.kind === 'delim') {
-      cIdx -= 1;
+    if (!matched) {
+      openerBottom.set(bottomKey, cNode.prev ? cNode.prev.ord : -1);
     }
   }
 
   const out: LiveInlineNode[] = [];
-  for (const item of stack) {
+  for (let n: StackNode | null = head; n !== null; n = n.next) {
+    const item = n.item;
     if (item.kind === 'node') {
       out.push(item.node);
     } else if (item.end > item.start) {
@@ -1190,32 +1853,46 @@ interface TagPillSpan {
 function splitTextByTagPills(
   nodes: LiveInlineNode[],
   pills: ReadonlyArray<TagPillSpan>,
+  cursorState: { idx: number } = { idx: 0 },
 ): LiveInlineNode[] {
-  if (pills.length === 0) return nodes;
+  if (pills.length === 0 || cursorState.idx >= pills.length) return nodes;
   const out: LiveInlineNode[] = [];
   for (const node of nodes) {
+    if (cursorState.idx >= pills.length) {
+      out.push(node);
+      continue;
+    }
     if (node.type === 'text') {
-      const overlapping = pills.filter(
-        (p) => p.start >= node.start && p.end <= node.end,
-      );
-      if (overlapping.length === 0) {
-        out.push(node);
-        continue;
+      while (cursorState.idx < pills.length && pills[cursorState.idx]!.end <= node.start) {
+        cursorState.idx += 1;
       }
       let cursor = node.start;
-      for (const pill of overlapping) {
-        if (pill.start > cursor) {
-          out.push({ type: 'text', start: cursor, end: pill.start });
+      let emitted = false;
+      while (cursorState.idx < pills.length) {
+        const pill = pills[cursorState.idx]!;
+        if (pill.start >= node.end) break;
+        if (pill.start >= cursor && pill.end <= node.end) {
+          if (pill.start > cursor) {
+            out.push({ type: 'text', start: cursor, end: pill.start });
+          }
+          out.push({
+            type: 'hashtag',
+            start: pill.start,
+            end: pill.end,
+            path: pill.path,
+          });
+          cursor = pill.end;
+          emitted = true;
+          cursorState.idx += 1;
+        } else if (pill.end <= node.end) {
+          cursorState.idx += 1;
+        } else {
+          break;
         }
-        out.push({
-          type: 'hashtag',
-          start: pill.start,
-          end: pill.end,
-          path: pill.path,
-        });
-        cursor = pill.end;
       }
-      if (cursor < node.end) {
+      if (!emitted) {
+        out.push(node);
+      } else if (cursor < node.end) {
         out.push({ type: 'text', start: cursor, end: node.end });
       }
     } else if (
@@ -1226,7 +1903,7 @@ function splitTextByTagPills(
       node.type === 'mark' ||
       node.type === 'color'
     ) {
-      out.push({ ...node, children: splitTextByTagPills(node.children, pills) });
+      out.push({ ...node, children: splitTextByTagPills(node.children, pills, cursorState) });
     } else {
       out.push(node);
     }
@@ -1270,15 +1947,29 @@ export function parseInlineLiveTokens(
     rangeStart?: number;
     rangeEnd?: number;
     tagPills?: ReadonlyArray<TagPillSpan>;
+    memo?: InlineScanMemo;
   },
 ): LiveInlineNode[] {
   const start = options?.rangeStart ?? 0;
   const end = options?.rangeEnd ?? src.length;
-  const rawNodes = parseInlineSpanRange(src, start, end, baseOffset);
+  const rawNodes = parseInlineSpanRange(src, start, end, baseOffset, options?.memo);
   if (!options?.tagPills) {
     return splitTextByTagPills(rawNodes, buildVisualTagPills(src, baseOffset, start, end));
   }
-  return splitTextByTagPills(rawNodes, options.tagPills);
+  const rawPills = options.tagPills;
+  let sorted = true;
+  for (let i = 1; i < rawPills.length; i += 1) {
+    const prev = rawPills[i - 1]!;
+    const cur = rawPills[i]!;
+    if (cur.start < prev.start || (cur.start === prev.start && cur.end < prev.end)) {
+      sorted = false;
+      break;
+    }
+  }
+  const orderedPills = sorted
+    ? rawPills
+    : [...rawPills].sort((a, b) => a.start - b.start || a.end - b.end);
+  return splitTextByTagPills(rawNodes, orderedPills);
 }
 
 function compileInlineNodesToDom(
@@ -1892,10 +2583,18 @@ export function compileActiveBlockSegments(
 
     const marker = fenceBounds.marker;
     const lines = splitLineRecords(raw);
+    let lastNonEmptyIdx = lines.length - 1;
+    while (
+      lastNonEmptyIdx > 0 &&
+      raw.slice(lines[lastNonEmptyIdx]!.start, lines[lastNonEmptyIdx]!.end).replace(/\r$/, '') === ''
+    ) {
+      lastNonEmptyIdx -= 1;
+    }
     for (let li = 0; li < lines.length; li += 1) {
       const rec = lines[li]!;
       const lineStr = raw.slice(rec.start, rec.end);
-      const isFence = li === 0 || (li === lines.length - 1 && isFenceCloseLine(lineStr, marker));
+      const isFence =
+        li === 0 || (li === lastNonEmptyIdx && isFenceCloseLine(lineStr.replace(/\r$/, ''), marker));
       if (rec.end > rec.start) {
         nodes.push({
           type: 'leaf',
@@ -2086,6 +2785,7 @@ export function compileActiveBlockSegments(
   }
 
   // 1c. Footnote definition block (`[^id]: body`)
+  const scanMemo = createInlineScanMemo();
   const fnDefMatch = FOOTNOTE_DEF_PREFIX_RE.exec(firstLine);
   if (fnDefMatch && !revealMarkSyntax) {
     const prefixLen = fnDefMatch[1]!.length;
@@ -2105,7 +2805,8 @@ export function compileActiveBlockSegments(
       const bodyTokens = parseInlineLiveTokens(raw, 0, {
         rangeStart: prefixLen,
         rangeEnd: raw.length,
-        tagPills: allPills.filter((p) => p.start >= prefixLen),
+        tagPills: sliceSortedPills(allPills, prefixLen, raw.length),
+        memo: scanMemo,
       });
       nodes.push(
         ...compileInlineWithAnchors(bodyTokens, raw, s, e, prefixLen, raw.length, {
@@ -2151,9 +2852,8 @@ export function compileActiveBlockSegments(
     const bodyTokens = parseInlineLiveTokens(raw, 0, {
       rangeStart: heading.prefixLen,
       rangeEnd: firstLineEnd,
-      tagPills: allPills.filter(
-        (p) => p.start >= heading.prefixLen && p.end <= firstLineEnd,
-      ),
+      tagPills: sliceSortedPills(allPills, heading.prefixLen, firstLineEnd),
+      memo: scanMemo,
     });
     nodes.push(
       ...compileInlineWithAnchors(
@@ -2179,7 +2879,8 @@ export function compileActiveBlockSegments(
         const restTokens = parseInlineLiveTokens(raw, 0, {
           rangeStart: nl + 1,
           rangeEnd: raw.length,
-          tagPills: allPills.filter((p) => p.start >= nl + 1),
+          tagPills: sliceSortedPills(allPills, nl + 1, raw.length),
+          memo: scanMemo,
         });
         nodes.push(
           ...compileInlineWithAnchors(restTokens, raw, s, e, nl + 1, raw.length, { revealMarkSyntax }),
@@ -2283,9 +2984,8 @@ export function compileActiveBlockSegments(
       const lineTokens = parseInlineLiveTokens(raw, 0, {
         rangeStart: bodyStart,
         rangeEnd: rec.end,
-        tagPills: allPills.filter(
-          (p) => p.start >= bodyStart && p.end <= rec.end,
-        ),
+        tagPills: sliceSortedPills(allPills, bodyStart, rec.end),
+        memo: scanMemo,
       });
       const lineNodes = compileInlineWithAnchors(
         lineTokens,

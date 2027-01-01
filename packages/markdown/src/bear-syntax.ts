@@ -58,6 +58,15 @@ export interface ParsedImageLine {
   rawComment?: string;
 }
 
+function copySafePlainRecord(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(obj)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = obj[k];
+  }
+  return out;
+}
+
 function readImageMeta(rawComment?: string): Record<string, unknown> {
   if (!rawComment) return {};
   const jsonMatch = IMAGE_META_COMMENT_RE.exec(rawComment);
@@ -65,7 +74,7 @@ function readImageMeta(rawComment?: string): Record<string, unknown> {
   try {
     const obj = JSON.parse(jsonMatch[1]) as unknown;
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      return { ...(obj as Record<string, unknown>) };
+      return copySafePlainRecord(obj as Record<string, unknown>);
     }
   } catch {
     // Ignore malformed metadata comment without breaking image rendering.
@@ -171,7 +180,7 @@ function readAttachmentMeta(rawComment?: string): Record<string, unknown> {
   try {
     const obj = JSON.parse(jsonMatch[1]) as unknown;
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      return { ...(obj as Record<string, unknown>) };
+      return copySafePlainRecord(obj as Record<string, unknown>);
     }
   } catch {
     // Ignore malformed metadata comment without breaking attachment rendering.
@@ -350,14 +359,15 @@ export function parseTodoLine(line: string): ParsedTodoLine | null {
 
 /** Toggle the checkbox state on a specific line index inside a list block raw string. */
 export function toggleTodoLineInBlock(raw: string, lineIndex: number): string {
-  const lines = (raw ?? '').split('\n');
-  if (lineIndex < 0 || lineIndex >= lines.length) return raw;
-  const line = lines[lineIndex]!;
+  const parts = (raw ?? '').split(/(\r\n|\n|\r)/);
+  const linePos = lineIndex * 2;
+  if (lineIndex < 0 || linePos >= parts.length) return raw;
+  const line = parts[linePos]!;
   const m = TODO_LINE_RE.exec(line);
   if (!m) return raw;
   const nextMark = m[2]!.toLowerCase() === 'x' ? ' ' : 'x';
-  lines[lineIndex] = `${m[1]}${nextMark}${m[3]}${m[4]}`;
-  return lines.join('\n');
+  parts[linePos] = `${m[1]}${nextMark}${m[3]}${m[4]}`;
+  return parts.join('');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -378,23 +388,26 @@ export interface ParsedPipeTable {
   rawMetaExtra?: Record<string, unknown>;
 }
 
-const TABLE_META_COMMENT_LINE_RE =
-  /^[ \t]*<!--\s*(\{[^\r\n]*\})\s*-->[ \t]*$/;
-const TABLE_META_FALLBACK_COMMENT_RE =
-  /^[ \t]*<!--\s*(\{[^\r\n]*)\s*-->[ \t]*$/;
+function extractTableMetaCommentJson(line: string): string | null {
+  const clean = (line ?? '').replace(/\r$/, '').trim();
+  if (!clean.startsWith('<!--') || !clean.endsWith('-->')) return null;
+  if (clean.indexOf('-->', 4) !== clean.length - 3) return null;
+  const inner = clean.slice(4, -3).trim();
+  return inner.startsWith('{') ? inner : null;
+}
 
 export function isPipeTableMetaCommentLine(line: string): boolean {
-  const m = TABLE_META_FALLBACK_COMMENT_RE.exec(line ?? '');
-  if (!m?.[1]) return false;
-  if (TABLE_META_COMMENT_LINE_RE.test(line ?? '')) {
+  const jsonText = extractTableMetaCommentJson(line);
+  if (!jsonText) return false;
+  if (jsonText.endsWith('}')) {
     try {
-      const parsed = JSON.parse(m[1]) as unknown;
+      const parsed = JSON.parse(jsonText) as unknown;
       return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
     } catch {
-      return m[1].includes('"colWidths"') || m[1].includes('"db"');
+      return jsonText.includes('"colWidths"') || jsonText.includes('"db"');
     }
   }
-  return m[1].includes('"colWidths"') || m[1].includes('"db"');
+  return jsonText.includes('"colWidths"') || jsonText.includes('"db"');
 }
 
 function parseTableMetaComment(
@@ -405,10 +418,10 @@ function parseTableMetaComment(
   db?: DbTableMeta;
   rawMetaExtra?: Record<string, unknown>;
 } {
-  const m = TABLE_META_FALLBACK_COMMENT_RE.exec(line);
-  if (!m?.[1]) return {};
+  const jsonText = extractTableMetaCommentJson(line);
+  if (!jsonText) return {};
   try {
-    const parsed = JSON.parse(m[1]) as unknown;
+    const parsed = JSON.parse(jsonText) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const rec = parsed as Record<string, unknown>;
     const colWidths = Array.isArray(rec.colWidths)
@@ -420,7 +433,14 @@ function parseTableMetaComment(
     const db = rec.db !== undefined ? parseDbTableMeta(rec.db) : undefined;
     const rawMetaExtra: Record<string, unknown> = {};
     for (const k of Object.keys(rec).sort()) {
-      if (k !== 'colWidths' && k !== 'db' && rec[k] !== undefined) {
+      if (
+        k !== 'colWidths' &&
+        k !== 'db' &&
+        k !== '__proto__' &&
+        k !== 'constructor' &&
+        k !== 'prototype' &&
+        rec[k] !== undefined
+      ) {
         rawMetaExtra[k] = rec[k];
       }
     }
@@ -431,7 +451,7 @@ function parseTableMetaComment(
     };
   } catch {
     // Safe degradation: salvage valid `"colWidths":[...]` even when `"db"` JSON is corrupted.
-    const cwMatch = /"colWidths"\s*:\s*(\[[^\]]*\])/.exec(m[1]);
+    const cwMatch = /"colWidths"\s*:\s*(\[[^\]]*\])/.exec(jsonText);
     if (cwMatch?.[1]) {
       try {
         const arr = JSON.parse(cwMatch[1]) as unknown;
@@ -453,17 +473,30 @@ function parseTableMetaComment(
 function splitPipeRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
-    trimmed = trimmed.slice(0, -1);
+  if (trimmed.endsWith('|')) {
+    let bs = 0;
+    let k = trimmed.length - 2;
+    while (k >= 0 && trimmed[k] === '\\') {
+      bs += 1;
+      k -= 1;
+    }
+    if ((bs & 1) === 0) trimmed = trimmed.slice(0, -1);
   }
   const cells: string[] = [];
   let buf = '';
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i]!;
-    if (ch === '\\' && trimmed[i + 1] === '|') {
-      buf += '|';
-      i += 1;
-      continue;
+    if (ch === '\\' && i + 1 < trimmed.length) {
+      if (trimmed[i + 1] === '|') {
+        buf += '|';
+        i += 1;
+        continue;
+      }
+      if (trimmed[i + 1] === '\\') {
+        buf += '\\\\';
+        i += 1;
+        continue;
+      }
     }
     if (ch === '|') {
       cells.push(buf.trim());
@@ -478,7 +511,23 @@ function splitPipeRow(line: string): string[] {
 
 const TABLE_SEP_CELL_RE = /^:?-{1,}:?$/;
 
+function hasValidTableIndent(line: string): boolean {
+  let spaces = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const cc = line.charCodeAt(i);
+    if (cc === 0x20) {
+      spaces += 1;
+      if (spaces > 3) return false;
+      continue;
+    }
+    if (cc === 0x09) return false;
+    return true;
+  }
+  return true;
+}
+
 function isPipeTableDelimiterLine(line: string): boolean {
+  if (!hasValidTableIndent(line ?? '')) return false;
   const trimmed = (line ?? '').trim();
   if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
   const cells = splitPipeRow(trimmed);
@@ -490,9 +539,38 @@ export function isPipeTableStart(lines: ReadonlyArray<string>, index: number): b
   const header = lines[index];
   const sep = lines[index + 1];
   if (!header || !sep) return false;
-  if (!header.includes('|')) return false;
+  if (!hasValidTableIndent(header) || !hasValidTableIndent(sep)) return false;
+  if (!hasUnescapedPipe(header)) return false;
   if (!isPipeTableDelimiterLine(sep)) return false;
-  return splitPipeRow(header).length === splitPipeRow(sep).length;
+  const hCells = splitPipeRow(header);
+  const sCells = splitPipeRow(sep);
+  if (hCells.length !== sCells.length) return false;
+  if (hCells.length === 1) {
+    const ht = header.trim();
+    const st = sep.trim();
+    const hasOuterPipe = (s: string) => {
+      if (!s.startsWith('|') || !s.endsWith('|') || s.length < 2) return false;
+      let bs = 0;
+      for (let k = s.length - 2; k >= 0 && s[k] === '\\'; k -= 1) bs += 1;
+      return (bs & 1) === 0;
+    };
+    if (!hasOuterPipe(st) || !hasOuterPipe(ht)) return false;
+    if (ht.length <= 2) return false;
+  }
+  return true;
+}
+
+function hasUnescapedPipe(line: string): boolean {
+  let bs = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line.charCodeAt(i);
+    if (c === 0x5c) bs += 1;
+    else {
+      if (c === 0x7c && (bs & 1) === 0) return true;
+      bs = 0;
+    }
+  }
+  return false;
 }
 
 export function parsePipeTable(raw: string): ParsedPipeTable | null {
@@ -539,8 +617,28 @@ export function parsePipeTable(raw: string): ParsedPipeTable | null {
 }
 
 function escapeCell(value: string): string {
-  // Preserve inline `<br>` soft breaks while normalizing raw newlines into `<br>` for lossless pipe tables.
-  return value.replace(/\r?\n/g, '<br>').replace(/(?<!\\)\|/g, '\\|').trim();
+  // Preserve inline `<br>` soft breaks while normalizing raw newlines and backslash-parity pipes in O(N) time.
+  const norm = value.replace(/\r?\n/g, '<br>');
+  if (!norm.includes('|')) return norm.trim();
+  let out = '';
+  let bs = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    const ch = norm[i]!;
+    if (ch === '\\') {
+      bs += 1;
+      out += ch;
+      continue;
+    }
+    if (ch === '|') {
+      if ((bs & 1) === 0) out += '\\';
+      out += '|';
+      bs = 0;
+      continue;
+    }
+    bs = 0;
+    out += ch;
+  }
+  return out.trim();
 }
 
 function normalizeColWidths(
@@ -947,6 +1045,60 @@ const SH_KEYWORDS = new Set([
   'export', 'local', 'readonly', 'return', 'exit', 'echo', 'cd', 'set', 'function',
 ]);
 
+const MERMAID_LINE_KEYWORDS = new Set([
+  'flowchart', 'graph', 'sequenceDiagram', 'classDiagram', 'stateDiagram',
+  'stateDiagram-v2', 'erDiagram', 'journey', 'gantt', 'pie', 'gitGraph',
+  'mindmap', 'timeline', 'quadrantChart', 'requirementDiagram', 'xychart-beta',
+  'block-beta', 'subgraph', 'end', 'direction', 'participant', 'actor', 'as',
+  'Note', 'note', 'over', 'left', 'right', 'of', 'activate', 'deactivate',
+  'loop', 'alt', 'else', 'opt', 'par', 'and', 'critical', 'option', 'break',
+  'rect', 'autonumber', 'classDef', 'class', 'style', 'linkStyle', 'click',
+  'title', 'section', 'accTitle', 'accDescr', 'state', 'TB', 'TD', 'BT', 'RL', 'LR',
+]);
+
+const JSON_KEYWORDS = new Set(['true', 'false', 'null']);
+
+function isAsciiDigitCode(c: number): boolean {
+  return c >= 48 && c <= 57;
+}
+
+function isAsciiAlphaCode(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isAsciiIdentStartCode(c: number): boolean {
+  return isAsciiAlphaCode(c) || c === 95;
+}
+
+function isAsciiIdentContCode(c: number, allowDash = false): boolean {
+  return isAsciiIdentStartCode(c) || isAsciiDigitCode(c) || (allowDash && c === 45);
+}
+
+function isAsciiNumContCode(c: number): boolean {
+  return (
+    isAsciiDigitCode(c) ||
+    (c >= 65 && c <= 70) ||
+    (c >= 97 && c <= 102) ||
+    c === 46 ||
+    c === 95 ||
+    c === 88 ||
+    c === 120
+  );
+}
+
+function isPascalTypeWord(line: string, start: number, end: number): boolean {
+  if (end - start < 2) return false;
+  const first = line.charCodeAt(start);
+  if (first < 65 || first > 90) return false;
+  let hasLower = false;
+  for (let k = start + 1; k < end; k += 1) {
+    const c = line.charCodeAt(k);
+    if (!isAsciiIdentContCode(c, false)) return false;
+    if (c >= 97 && c <= 122) hasLower = true;
+  }
+  return hasLower;
+}
+
 export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
   const norm = lang.trim().toLowerCase();
   const isPy = norm === 'py' || norm === 'python';
@@ -954,20 +1106,24 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
   const isRust = norm === 'rs' || norm === 'rust';
   const isSql = norm === 'sql';
   const isJson = norm === 'json' || norm === 'jsonc';
-  const keywords = isRust
-    ? RUST_KEYWORDS
-    : isPy
-      ? PY_KEYWORDS
-      : isSql
-        ? SQL_KEYWORDS
-        : isSh
-          ? SH_KEYWORDS
-          : isJson
-            ? new Set(['true', 'false', 'null'])
-            : JS_KEYWORDS;
+  const isMermaid = norm === 'mermaid' || norm === 'mmd';
+  const keywords = isMermaid
+    ? MERMAID_LINE_KEYWORDS
+    : isRust
+      ? RUST_KEYWORDS
+      : isPy
+        ? PY_KEYWORDS
+        : isSql
+          ? SQL_KEYWORDS
+          : isSh
+            ? SH_KEYWORDS
+            : isJson
+              ? JSON_KEYWORDS
+              : JS_KEYWORDS;
 
   const tokens: CodeToken[] = [];
   let i = 0;
+  const len = line.length;
   const push = (kind: CodeTokenKind, text: string) => {
     if (!text) return;
     const prev = tokens[tokens.length - 1];
@@ -975,26 +1131,45 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
     else tokens.push({ kind, text });
   };
 
-  while (i < line.length) {
-    const ch = line[i]!;
-    const next = line[i + 1];
+  while (i < len) {
+    const cc = line.charCodeAt(i);
+    const nextCc = i + 1 < len ? line.charCodeAt(i + 1) : 0;
 
-    // Comments
-    if ((ch === '/' && next === '/') || ((isPy || isSh) && ch === '#') || (isSql && ch === '-' && next === '-')) {
+    // Comments & Mermaid directives
+    if (isMermaid && cc === 37 && nextCc === 37) {
+      if (i + 2 < len && line.charCodeAt(i + 2) === 123) {
+        const endDir = line.indexOf('}%%', i + 3);
+        if (endDir >= 0) {
+          push('keyword', line.slice(i, endDir + 3));
+          i = endDir + 3;
+          continue;
+        }
+        push('keyword', line.slice(i));
+        break;
+      }
+      push('comment', line.slice(i));
+      break;
+    }
+    if (
+      (!isMermaid && cc === 47 && nextCc === 47) ||
+      ((isPy || isSh) && cc === 35) ||
+      (isSql && cc === 45 && nextCc === 45)
+    ) {
       push('comment', line.slice(i));
       break;
     }
 
-    // Strings
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const quote = ch;
+    // Strings (skip bare single quotes in Mermaid so labels like `It's ok` never break)
+    if (cc === 34 || (!isMermaid && (cc === 39 || cc === 96))) {
+      const quoteCc = cc;
       let j = i + 1;
-      while (j < line.length) {
-        if (line[j] === '\\') {
+      while (j < len) {
+        const jc = line.charCodeAt(j);
+        if (jc === 92) {
           j += 2;
           continue;
         }
-        if (line[j] === quote) {
+        if (jc === quoteCc) {
           j += 1;
           break;
         }
@@ -1006,22 +1181,32 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
     }
 
     // Numbers
-    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]!))) {
+    if (isAsciiDigitCode(cc) && (i === 0 || !isAsciiIdentContCode(line.charCodeAt(i - 1), false))) {
       let j = i + 1;
-      while (j < line.length && /[0-9a-fA-FxX._]/.test(line[j]!)) j += 1;
+      while (j < len && isAsciiNumContCode(line.charCodeAt(j))) j += 1;
       push('number', line.slice(i, j));
       i = j;
       continue;
     }
 
-    // Identifiers & keywords
-    if (/[A-Za-z_]/.test(ch)) {
+    // Identifiers, keywords & PascalCase types
+    if (isAsciiIdentStartCode(cc)) {
       let j = i + 1;
-      while (j < line.length && /[A-Za-z0-9_]/.test(line[j]!)) j += 1;
+      while (j < len && isAsciiIdentContCode(line.charCodeAt(j), isMermaid)) {
+        if (
+          isMermaid &&
+          line.charCodeAt(j) === 45 &&
+          j + 1 < len &&
+          (line.charCodeAt(j + 1) === 45 || line.charCodeAt(j + 1) === 62 || line.charCodeAt(j + 1) === 46)
+        ) {
+          break;
+        }
+        j += 1;
+      }
       const word = line.slice(i, j);
       if (keywords.has(word) || (isSql && keywords.has(word.toUpperCase()))) {
         push('keyword', word);
-      } else if (/^[A-Z][A-Za-z0-9_]+$/.test(word) && !isSh) {
+      } else if (!isSh && isPascalTypeWord(line, i, j)) {
         push('type', word);
       } else {
         push('plain', word);
@@ -1030,7 +1215,7 @@ export function tokenizeCodeLine(line: string, lang = ''): CodeToken[] {
       continue;
     }
 
-    push('plain', ch);
+    push('plain', line[i]!);
     i += 1;
   }
 

@@ -139,52 +139,240 @@ function findClosingBackticks(md: string, from: number, len: number): number {
   return -1;
 }
 
-function skipWikiLink(md: string, idx: number): number {
-  const nl = md.indexOf('\n', idx + 2);
-  const close = md.indexOf(']]', idx + 2);
-  if (close !== -1 && (nl === -1 || close < nl)) {
+interface SkipScanMemo {
+  cachedLineEnd: number;
+  cachedGtPos: number;
+  cachedWikiClosePos: number;
+  noCloseBracketBefore: number;
+  noCloseParenBefore: number;
+  noMoreWikiCloseBefore: number;
+  noMoreGtBefore: number;
+  failedBracketOpens: Set<number>;
+  failedParenOpens: Set<number>;
+  matchedBracketEnds: Map<number, number>;
+  matchedParenEnds: Map<number, number>;
+  scannedParenLineEnds: Set<number>;
+  backtickFailSet: Set<number>;
+  maxBacktickRun: number;
+  backtickRunsByLen: Map<number, number[]> | null;
+}
+
+function createSkipScanMemo(): SkipScanMemo {
+  return {
+    cachedLineEnd: -1,
+    cachedGtPos: -2,
+    cachedWikiClosePos: -2,
+    noCloseBracketBefore: -1,
+    noCloseParenBefore: -1,
+    noMoreWikiCloseBefore: -1,
+    noMoreGtBefore: -1,
+    failedBracketOpens: new Set<number>(),
+    failedParenOpens: new Set<number>(),
+    matchedBracketEnds: new Map<number, number>(),
+    matchedParenEnds: new Map<number, number>(),
+    scannedParenLineEnds: new Set<number>(),
+    backtickFailSet: new Set<number>(),
+    maxBacktickRun: -1,
+    backtickRunsByLen: null,
+  };
+}
+
+function findNextLineBreak(md: string, from: number): { idx: number; eolLen: number } {
+  const lf = md.indexOf('\n', from);
+  const cr = md.indexOf('\r', from);
+  if (lf === -1 && cr === -1) return { idx: md.length, eolLen: 0 };
+  if (cr !== -1 && (lf === -1 || cr < lf)) {
+    return { idx: cr, eolLen: cr + 1 < md.length && md[cr + 1] === '\n' ? 2 : 1 };
+  }
+  return { idx: lf, eolLen: 1 };
+}
+
+function getSkipLineEnd(md: string, pos: number, memo: SkipScanMemo): number {
+  if (pos <= memo.cachedLineEnd) return memo.cachedLineEnd;
+  const le = findNextLineBreak(md, pos).idx;
+  memo.cachedLineEnd = le;
+  return le;
+}
+
+function ensureBacktickRunIndex(md: string, memo: SkipScanMemo): Map<number, number[]> {
+  if (memo.backtickRunsByLen) return memo.backtickRunsByLen;
+  const map = new Map<number, number[]>();
+  let maxLen = 0;
+  let scan = 0;
+  while (scan < md.length) {
+    if (md[scan] === '`') {
+      const sr = runLength(md, scan, '`');
+      if (sr > maxLen) maxLen = sr;
+      let arr = map.get(sr);
+      if (!arr) {
+        arr = [];
+        map.set(sr, arr);
+      }
+      arr.push(scan);
+      scan += sr;
+    } else {
+      scan += 1;
+    }
+  }
+  memo.maxBacktickRun = maxLen;
+  memo.backtickRunsByLen = map;
+  return map;
+}
+
+function findClosingBackticksMemo(md: string, from: number, len: number, memo: SkipScanMemo): number {
+  if (memo.backtickFailSet.has(len) || (memo.maxBacktickRun >= 0 && len > memo.maxBacktickRun)) {
+    return -1;
+  }
+  if (memo.backtickRunsByLen) {
+    const positions = memo.backtickRunsByLen.get(len);
+    if (!positions) {
+      memo.backtickFailSet.add(len);
+      return -1;
+    }
+    let lo = 0;
+    let hi = positions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (positions[mid]! < from) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < positions.length) return positions[lo]!;
+    memo.backtickFailSet.add(len);
+    return -1;
+  }
+  const close = findClosingBackticks(md, from, len);
+  if (close === -1) {
+    memo.backtickFailSet.add(len);
+    ensureBacktickRunIndex(md, memo);
+  }
+  return close;
+}
+
+function skipWikiLink(md: string, idx: number, memo?: SkipScanMemo): number {
+  if (memo && idx < memo.noMoreWikiCloseBefore) return -1;
+  const lineEnd = memo ? getSkipLineEnd(md, idx + 2, memo) : (() => {
+    const nl = md.indexOf('\n', idx + 2);
+    return nl === -1 ? md.length : nl;
+  })();
+  let close: number;
+  if (memo) {
+    close =
+      memo.cachedWikiClosePos >= idx + 2
+        ? memo.cachedWikiClosePos
+        : (memo.cachedWikiClosePos = md.indexOf(']]', idx + 2));
+  } else {
+    close = md.indexOf(']]', idx + 2);
+  }
+  if (close !== -1 && close < lineEnd) {
     return close + 2;
+  }
+  if (memo) {
+    memo.noMoreWikiCloseBefore = close === -1 ? md.length : lineEnd;
   }
   return -1;
 }
 
-function skipLinkOrImage(md: string, idx: number): number {
-  let depth = 0;
-  let i = idx;
-  while (i < md.length) {
-    const c = md[i]!;
-    if (c === '\\') {
-      i += 2;
-      continue;
-    }
-    if (c === '\n') return -1;
-    if (c === '[') depth += 1;
-    else if (c === ']') {
-      depth -= 1;
-      if (depth === 0) {
+function skipLinkOrImageParts(
+  md: string,
+  idx: number,
+  memo?: SkipScanMemo,
+): { end: number; closeBracket: number; closeParen: number } | null {
+  if (memo && (idx < memo.noCloseBracketBefore || memo.failedBracketOpens.has(idx))) return null;
+  let closeBracket = memo?.matchedBracketEnds.get(idx) ?? -1;
+  if (closeBracket === -1) {
+    const openBrackets: number[] = [];
+    let sawCloseBracket = false;
+    let i = idx;
+    while (i < md.length) {
+      const c = md[i]!;
+      if (c === '\\') {
+        if (i + 1 < md.length && md[i + 1] !== '\n' && md[i + 1] !== '\r') i += 1;
         i += 1;
-        break;
+        continue;
       }
+      if (c === '\n' || c === '\r') {
+        if (memo) {
+          if (!sawCloseBracket) memo.noCloseBracketBefore = i;
+          for (const o of openBrackets) memo.failedBracketOpens.add(o);
+        }
+        return null;
+      }
+      if (c === '[') openBrackets.push(i);
+      else if (c === ']') {
+        sawCloseBracket = true;
+        const opener = openBrackets.pop();
+        if (opener !== undefined && memo) memo.matchedBracketEnds.set(opener, i);
+        if (openBrackets.length === 0) {
+          closeBracket = i;
+          break;
+        }
+      }
+      i += 1;
     }
-    i += 1;
+    if (openBrackets.length !== 0 || closeBracket === -1) {
+      if (memo) {
+        if (!sawCloseBracket) memo.noCloseBracketBefore = md.length;
+        for (const o of openBrackets) memo.failedBracketOpens.add(o);
+      }
+      return null;
+    }
   }
-  if (depth !== 0 || md[i] !== '(') return -1;
-  let paren = 0;
+  const pStart = closeBracket + 1;
+  if (md[pStart] !== '(') return null;
+  if (memo) {
+    if (pStart < memo.noCloseParenBefore || memo.failedParenOpens.has(pStart)) return null;
+    const cachedParenEnd = memo.matchedParenEnds.get(pStart);
+    if (cachedParenEnd !== undefined) {
+      return { end: cachedParenEnd + 1, closeBracket, closeParen: cachedParenEnd };
+    }
+    const lineEnd = getSkipLineEnd(md, pStart, memo);
+    if (!memo.scannedParenLineEnds.has(lineEnd)) {
+      memo.scannedParenLineEnds.add(lineEnd);
+      let lineStart = pStart;
+      while (lineStart > 0 && md[lineStart - 1] !== '\n' && md[lineStart - 1] !== '\r') {
+        lineStart -= 1;
+      }
+      const openParens: number[] = [];
+      for (let i = lineStart; i < lineEnd; i += 1) {
+        const c = md[i]!;
+        if (c === '\\') {
+          if (i + 1 < lineEnd) i += 1;
+          continue;
+        }
+        if (c === '(') openParens.push(i);
+        else if (c === ')') {
+          const opener = openParens.pop();
+          if (opener !== undefined) memo.matchedParenEnds.set(opener, i);
+        }
+      }
+      for (const o of openParens) memo.failedParenOpens.add(o);
+    }
+    const resolvedEnd = memo.matchedParenEnds.get(pStart);
+    if (resolvedEnd === undefined) return null;
+    return { end: resolvedEnd + 1, closeBracket, closeParen: resolvedEnd };
+  }
+  const openParens: number[] = [];
+  let i = pStart;
   while (i < md.length) {
     const c = md[i]!;
     if (c === '\\') {
-      i += 2;
+      if (i + 1 < md.length && md[i + 1] !== '\n' && md[i + 1] !== '\r') i += 1;
+      i += 1;
       continue;
     }
-    if (c === '\n') return -1;
-    if (c === '(') paren += 1;
+    if (c === '\n' || c === '\r') return null;
+    if (c === '(') openParens.push(i);
     else if (c === ')') {
-      paren -= 1;
-      if (paren === 0) return i + 1;
+      openParens.pop();
+      if (openParens.length === 0) return { end: i + 1, closeBracket, closeParen: i };
     }
     i += 1;
   }
-  return -1;
+  return null;
+}
+
+function skipLinkOrImage(md: string, idx: number, memo?: SkipScanMemo): number {
+  return skipLinkOrImageParts(md, idx, memo)?.end ?? -1;
 }
 
 function skipBareUrl(md: string, idx: number): number {
@@ -236,9 +424,13 @@ function normalizedBodyWithRawLength(body: string): number {
  * Returns the exclusive end offset right after the closing `#`/`＃`, or -1 when no valid
  * multi-word closing hash exists on this line.
  */
-function findBearClosingHashEnd(md: string, openIdx: number): number {
-  const nl = md.indexOf('\n', openIdx + 1);
-  const lineEnd = nl === -1 ? md.length : nl;
+function findBearClosingHashEnd(md: string, openIdx: number, memo?: SkipScanMemo): number {
+  const lineEnd = memo
+    ? getSkipLineEnd(md, openIdx + 1, memo)
+    : (() => {
+        const nl = md.indexOf('\n', openIdx + 1);
+        return nl === -1 ? md.length : nl;
+      })();
   let hasSpace = false;
   let i = openIdx + 1;
   while (i < lineEnd) {
@@ -294,28 +486,30 @@ function advanceFencedLineIfAny(
     const len = runLength(md, j, fc);
     if (len >= 3) {
       if (!state.inFence) {
-        state.inFence = true;
-        state.fenceChar = fc;
-        state.fenceLen = len;
-        const nl = md.indexOf('\n', j);
-        return nl === -1 ? md.length : nl + 1;
-      }
-      if (fc === state.fenceChar && len >= state.fenceLen) {
-        const nl = md.indexOf('\n', j + len);
-        if (md.slice(j + len, nl === -1 ? md.length : nl).trim() === '') {
+        const br = findNextLineBreak(md, j + len);
+        const info = md.slice(j + len, br.idx);
+        if (fc !== '`' || !info.includes('`')) {
+          state.inFence = true;
+          state.fenceChar = fc;
+          state.fenceLen = len;
+          return br.idx + br.eolLen;
+        }
+      } else if (fc === state.fenceChar && len >= state.fenceLen) {
+        const br = findNextLineBreak(md, j + len);
+        if (md.slice(j + len, br.idx).trim() === '') {
           state.inFence = false;
-          return nl === -1 ? md.length : nl + 1;
+          return br.idx + br.eolLen;
         }
       }
     }
   }
   if (!state.inFence && skipIndentedCode && (md[i] === '\t' || spaces === 4)) {
-    const nl = md.indexOf('\n', i);
-    return nl === -1 ? md.length : nl + 1;
+    const br = findNextLineBreak(md, i);
+    return br.idx + br.eolLen;
   }
   if (state.inFence) {
-    const nl = md.indexOf('\n', i);
-    return nl === -1 ? md.length : nl + 1;
+    const br = findNextLineBreak(md, i);
+    return br.idx + br.eolLen;
   }
   return null;
 }
@@ -332,6 +526,8 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
 
   let i = 0;
   let atLineStart = true;
+  let noMoreCommentClose = false;
+  const skipMemo = createSkipScanMemo();
   const fenceState: FenceScanState = { inFence: false, fenceChar: '`', fenceLen: 3 };
 
   while (i < md.length) {
@@ -346,8 +542,8 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
       }
     }
 
-    if (c === '\n') {
-      i += 1;
+    if (c === '\n' || c === '\r') {
+      i += c === '\r' && md[i + 1] === '\n' ? 2 : 1;
       atLineStart = true;
       continue;
     }
@@ -364,7 +560,7 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
       while (next < md.length) {
         const ch = md.charCodeAt(next);
         if (
-          ch === 10 || ch === 92 || ch === 60 || ch === 96 || ch === 33 || ch === 91 ||
+          ch === 10 || ch === 13 || ch === 92 || ch === 60 || ch === 96 || ch === 33 || ch === 91 ||
           ch === 35 || ch === 65283 ||
           ch === 104 || ch === 72 || ch === 119 || ch === 87
         ) {
@@ -377,55 +573,72 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
     }
 
     if (c === '\\') {
-      i = Math.min(md.length, i + 2);
+      if (i + 1 < md.length && md[i + 1] !== '\n' && md[i + 1] !== '\r') i += 2;
+      else i += 1;
       continue;
     }
 
     // HTML comments `<!-- ... -->` (may span lines; skips Bear image width metadata & comments).
-    if (c === '<' && md.startsWith('<!--', i)) {
-      const close = md.indexOf('-->', i + 4);
-      if (close !== -1) {
-        const skipped = md.slice(i, close + 3);
-        i = close + 3;
-        atLineStart = skipped.endsWith('\n');
+    if (!noMoreCommentClose && c === '<' && md.startsWith('<!--', i)) {
+      if (md.startsWith('<!-->', i)) {
+        i += 5;
+        atLineStart = false;
         continue;
       }
+      if (md.startsWith('<!--->', i)) {
+        i += 6;
+        atLineStart = false;
+        continue;
+      }
+      const close = md.indexOf('-->', i + 4);
+      if (close !== -1) {
+        i = close + 3;
+        atLineStart = false;
+        continue;
+      }
+      noMoreCommentClose = true;
     }
 
     // Inline code span.
     if (c === '`') {
       const len = runLength(md, i, '`');
-      const close = findClosingBackticks(md, i + len, len);
+      const close = findClosingBackticksMemo(md, i + len, len, skipMemo);
       i = close !== -1 ? close + len : i + len;
       continue;
     }
 
     // Images, wiki links `[[target|display]]`, and links.
     if (c === '!' && md[i + 1] === '[') {
-      const end = skipLinkOrImage(md, i + 1);
+      const end = skipLinkOrImage(md, i + 1, skipMemo);
       i = end !== -1 ? end : i + 1;
       continue;
     }
     if (c === '[' && md[i + 1] === '[') {
-      const end = skipWikiLink(md, i);
+      const end = skipWikiLink(md, i, skipMemo);
       if (end !== -1) {
         i = end;
         continue;
       }
     }
     if (c === '[') {
-      const end = skipLinkOrImage(md, i);
+      const end = skipLinkOrImage(md, i, skipMemo);
       i = end !== -1 ? end : i + 1;
       continue;
     }
 
     // Autolinks & inline HTML tags.
-    if (c === '<') {
-      const close = md.indexOf('>', i + 1);
-      const nl = md.indexOf('\n', i + 1);
-      if (close !== -1 && (nl === -1 || close < nl)) {
-        const inner = md.slice(i + 1, close);
-        if (/^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/|[A-Za-z!/?])/.test(inner)) {
+    if (c === '<' && i >= skipMemo.noMoreGtBefore) {
+      let close = skipMemo.cachedGtPos;
+      if (close !== -1 && close <= i) {
+        close = md.indexOf('>', i + 1);
+        skipMemo.cachedGtPos = close;
+      }
+      const lineEnd = getSkipLineEnd(md, i + 1, skipMemo);
+      if (close === -1 || close >= lineEnd) {
+        skipMemo.noMoreGtBefore = lineEnd;
+      } else {
+        const probe = md.slice(i + 1, Math.min(close, i + 65));
+        if (/^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/|[A-Za-z!/?])/.test(probe)) {
           i = close + 1;
           continue;
         }
@@ -450,7 +663,20 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
 
     // Candidate hashtag (Bear 2 single-word `#tag` OR closing-hash `#multi word#`).
     if (c === '#' || c === '＃') {
-      const prev = i > 0 ? md[i - 1]! : '';
+      let prev = '';
+      if (i > 0) {
+        const prevLo = md.charCodeAt(i - 1);
+        if (i >= 2 && prevLo >= 0xdc00 && prevLo <= 0xdfff) {
+          const prevHi = md.charCodeAt(i - 2);
+          if (prevHi >= 0xd800 && prevHi <= 0xdbff) {
+            prev = String.fromCodePoint(md.codePointAt(i - 2)!);
+          } else {
+            prev = md[i - 1]!;
+          }
+        } else {
+          prev = md[i - 1]!;
+        }
+      }
       const boundaryOk =
         i === 0 ||
         (prev !== '' && (isWhitespace(prev) || !isExcludedBoundaryChar(prev)));
@@ -458,7 +684,7 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
 
       if (boundaryOk && nextCp !== undefined && isTagCharCp(nextCp)) {
         // Prefer Bear 2 closing-hash multi-word tag when a valid closing `#` appears on this line.
-        const multiEnd = findBearClosingHashEnd(md, i);
+        const multiEnd = findBearClosingHashEnd(md, i, skipMemo);
         let closed = false;
         let end = -1;
         let rawBody = '';
@@ -483,8 +709,12 @@ export function parseMarkdownTags(markdown: string): ParsedMarkdownTags {
             // Allow single-word explicit closing hash (`#tag#`) cleanly when unambiguous.
             if (md[end] === '#' || md[end] === '＃') {
               const afterClose = end + 1;
-              const afterCh = afterClose < md.length ? md[afterClose]! : '';
-              if (!afterCh || isWhitespace(afterCh) || !isExcludedBoundaryChar(afterCh)) {
+              const afterCp = afterClose < md.length ? md.codePointAt(afterClose)! : -1;
+              if (
+                afterCp < 0 ||
+                isWhitespace(String.fromCodePoint(afterCp)) ||
+                !isExcludedBoundaryCp(afterCp)
+              ) {
                 end = afterClose;
                 closed = true;
               }
@@ -569,12 +799,15 @@ export function replaceTagInMarkdown(
 
   if (replacements.length === 0) return { markdown: md, replacedCount: 0 };
 
-  let out = md;
-  // Apply from back to front so earlier UTF-16 offsets stay valid.
-  for (let idx = replacements.length - 1; idx >= 0; idx -= 1) {
+  let out = '';
+  let cursor = 0;
+  for (let idx = 0; idx < replacements.length; idx += 1) {
     const r = replacements[idx]!;
-    out = out.slice(0, r.start) + r.next + out.slice(r.end);
+    if (r.start < cursor) continue;
+    out += md.slice(cursor, r.start) + r.next;
+    cursor = r.end;
   }
+  out += md.slice(cursor);
   return { markdown: out, replacedCount: replacements.length };
 }
 
@@ -595,14 +828,20 @@ export function removeTagFromMarkdown(
     return k === targetKey || k.startsWith(`${targetKey}/`);
   });
   if (hits.length === 0) return { markdown: md, removedCount: 0 };
-  let out = md;
-  for (let idx = hits.length - 1; idx >= 0; idx -= 1) {
+  let out = '';
+  let cursor = 0;
+  for (let idx = 0; idx < hits.length; idx += 1) {
     const tok = hits[idx]!;
-    const before = tok.start > 0 ? out[tok.start - 1]! : '';
-    const after = tok.end < out.length ? out[tok.end]! : '';
-    const pad = before && after && !isWhitespace(before) && !isWhitespace(after) ? ' ' : '';
-    out = out.slice(0, tok.start) + pad + out.slice(tok.end);
+    if (tok.start < cursor) continue;
+    out += md.slice(cursor, tok.start);
+    const before = tok.start > 0 ? md[tok.start - 1]! : '';
+    const after = tok.end < md.length ? md[tok.end]! : '';
+    if (before && after && !isWhitespace(before) && !isWhitespace(after)) {
+      out += ' ';
+    }
+    cursor = tok.end;
   }
+  out += md.slice(cursor);
   return { markdown: out, removedCount: hits.length };
 }
 
@@ -717,6 +956,8 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
   const urls: string[] = [];
   let i = 0;
   let atLineStart = true;
+  let noMoreCommentClose = false;
+  const skipMemo = createSkipScanMemo();
   const fenceState: FenceScanState = { inFence: false, fenceChar: '`', fenceLen: 3 };
   while (i < md.length) {
     const c = md[i]!;
@@ -735,37 +976,48 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
     }
     atLineStart = false;
     if (c === '\\') {
-      i = Math.min(md.length, i + 2);
+      if (i + 1 < md.length && md[i + 1] !== '\n' && md[i + 1] !== '\r') i += 2;
+      else i += 1;
       continue;
+    }
+    if (!noMoreCommentClose && c === '<' && md.startsWith('<!--', i)) {
+      if (md.startsWith('<!-->', i)) {
+        i += 5;
+        atLineStart = false;
+        continue;
+      }
+      if (md.startsWith('<!--->', i)) {
+        i += 6;
+        atLineStart = false;
+        continue;
+      }
+      const close = md.indexOf('-->', i + 4);
+      if (close !== -1) {
+        i = close + 3;
+        atLineStart = false;
+        continue;
+      }
+      noMoreCommentClose = true;
     }
     if (c === '`') {
       const len = runLength(md, i, '`');
-      const close = findClosingBackticks(md, i + len, len);
+      const close = findClosingBackticksMemo(md, i + len, len, skipMemo);
       i = close === -1 ? i + len : close + len;
       continue;
     }
     if (c === '!' && md[i + 1] === '[') {
-      const end = skipLinkOrImage(md, i + 1);
-      if (end !== -1) {
-        const inner = md.slice(i + 2, end);
-        const closeBracket = inner.lastIndexOf(']');
-        const closeParen = inner.lastIndexOf(')');
-        if (
-          closeBracket !== -1 &&
-          closeParen > closeBracket + 1 &&
-          inner[closeBracket + 1] === '('
-        ) {
-          const dest = inner.slice(closeBracket + 2, closeParen).trim();
-          let url = dest;
-          if (url.startsWith('<')) {
-            const gt = url.indexOf('>');
-            url = gt === -1 ? url.slice(1) : url.slice(1, gt);
-          } else {
-            url = url.split(/\s+/)[0] ?? '';
-          }
-          if (url) urls.push(url);
+      const parts = skipLinkOrImageParts(md, i + 1, skipMemo);
+      if (parts) {
+        const dest = md.slice(parts.closeBracket + 2, parts.closeParen).trim();
+        let url = dest;
+        if (url.startsWith('<')) {
+          const gt = url.indexOf('>');
+          url = gt === -1 ? url.slice(1) : url.slice(1, gt);
+        } else {
+          url = url.split(/\s+/)[0] ?? '';
         }
-        i = end;
+        if (url) urls.push(url);
+        i = parts.end;
         continue;
       }
     }

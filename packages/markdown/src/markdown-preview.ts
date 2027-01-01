@@ -292,14 +292,22 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     } else if (b.kind === 'footnote') {
       const rawLines = b.raw.split('\n');
       const def = parseFootnoteDefLine(rawLines[0]!)!;
-      const joined = [
-        def.body,
-        ...rawLines.slice(1).map((l) => l.replace(/^(?: {2,4}|\t)/, '')),
-      ].join('\n');
+      const line0 = rawLines[0]!;
+      const line0PrefixLen = line0.length - def.body.length;
+      const children: InlineNode[] = [];
+      let lineStart = start;
+      for (let li = 0; li < rawLines.length; li += 1) {
+        const l = rawLines[li]!;
+        if (li > 0) children.push({ type: 'text', text: '\n', start: lineStart - 1, end: lineStart });
+        const body = li === 0 ? def.body : l.replace(/^(?: {2,4}|\t)/, '');
+        const prefixLen = li === 0 ? line0PrefixLen : l.length - body.length;
+        children.push(...parseInlineMarkdown(body, lineStart + prefixLen));
+        lineStart += l.length + 1;
+      }
       blocks.push({
         type: 'footnote',
         id: def.id,
-        children: parseInlineMarkdown(joined, start),
+        children,
         start,
       });
     } else if (b.kind === 'table') {
@@ -312,10 +320,11 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     } else if (b.kind === 'heading') {
       const m = HEADING_RE.exec(b.raw)!;
       const text = m[2]!;
+      const prefixOffset = /^ {0,3}#{1,6}[ \t]+/.exec(b.raw)?.[0].length ?? 0;
       blocks.push({
         type: 'heading',
         level: b.level ?? m[1]!.length,
-        children: parseInlineMarkdown(text, start + b.raw.indexOf(text)),
+        children: parseInlineMarkdown(text, start + prefixOffset),
         start,
       });
     } else if (b.kind === 'hr') {
@@ -337,13 +346,19 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       }
     } else if (b.kind === 'quote') {
       const rawLines = b.raw.split('\n');
-      const firstLine = rawLines[0] ?? '';
-      const firstPrefixLen = QUOTE_PREFIX_RE.exec(firstLine)?.[1]?.length ?? 0;
-      const firstTextStart = start + firstPrefixLen;
-      const joined = rawLines.map((l) => l.replace(QUOTE_PREFIX_RE, '')).join('\n');
+      const children: InlineNode[] = [];
+      let lineStart = start;
+      for (let li = 0; li < rawLines.length; li += 1) {
+        const l = rawLines[li]!;
+        if (li > 0) children.push({ type: 'text', text: '\n', start: lineStart - 1, end: lineStart });
+        const prefixLen = QUOTE_PREFIX_RE.exec(l)?.[1]?.length ?? 0;
+        const body = l.slice(prefixLen);
+        children.push(...parseInlineMarkdown(body, lineStart + prefixLen));
+        lineStart += l.length + 1;
+      }
       blocks.push({
         type: 'quote',
-        children: parseInlineMarkdown(joined, firstTextStart),
+        children,
         start,
       });
     } else if (b.kind === 'list') {
@@ -406,31 +421,96 @@ export function stripMarkdownLinksAndImages(
   options?: StripMarkdownLinksOptions,
 ): string {
   const formatImage = options?.formatImage;
+  const len = input.length;
+  let closeBracketByOpen: Map<number, number> | null = null;
+  let closeParenByOpen: Map<number, number> | null = null;
+  if (len > 128 && (input.includes('[') || input.includes('('))) {
+    closeBracketByOpen = new Map();
+    closeParenByOpen = new Map();
+    const bStack: number[] = [];
+    const pStack: number[] = [];
+    let esc = false;
+    let preGtCursor = -1;
+    let preNlCursor = -1;
+    for (let p = 0; p < len; p += 1) {
+      const ch = input[p];
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\') {
+        esc = true;
+        continue;
+      }
+      if (ch === '(' && p + 1 < len && input[p + 1] === '<' && p > 0 && input[p - 1] === ']') {
+        const destLimit = Math.min(len, p + 2049);
+        if (preGtCursor !== -2 && preGtCursor <= p + 1) {
+          const nextGt = input.indexOf('>', p + 2);
+          preGtCursor = nextGt === -1 ? -2 : nextGt;
+        }
+        if (preNlCursor !== -2 && preNlCursor <= p + 1) {
+          const nextNl = input.indexOf('\n', p + 2);
+          preNlCursor = nextNl === -1 ? -2 : nextNl;
+        }
+        if (
+          preGtCursor > p + 1 &&
+          preGtCursor < destLimit &&
+          preGtCursor + 1 < len &&
+          input[preGtCursor + 1] === ')' &&
+          (preNlCursor === -2 || preNlCursor > preGtCursor)
+        ) {
+          pStack.push(p);
+          p = preGtCursor;
+          continue;
+        }
+      }
+      if (ch === '[') bStack.push(p);
+      else if (ch === ']' && bStack.length > 0) closeBracketByOpen.set(bStack.pop()!, p);
+      else if (ch === '(') pStack.push(p);
+      else if (ch === ')' && pStack.length > 0) closeParenByOpen.set(pStack.pop()!, p);
+    }
+  }
   let out = '';
   let i = 0;
-  const len = input.length;
+  let gtCursor = -1;
+  let nlCursor = -1;
   while (i < len) {
+    if (input[i] === '\\' && i + 1 < len) {
+      out += input.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
     const isImage = input[i] === '!' && input[i + 1] === '[';
-    const labelStart = isImage ? i + 2 : input[i] === '[' ? i + 1 : -1;
-    if (labelStart < 0) {
+    const openBracketIdx = isImage ? i + 1 : input[i] === '[' ? i : -1;
+    if (openBracketIdx < 0) {
       out += input[i];
       i += 1;
       continue;
     }
+    const labelStart = openBracketIdx + 1;
     const labelEndLimit = Math.min(len, labelStart + 512);
-    let j = labelStart;
-    let bracketDepth = 1;
-    while (j < labelEndLimit && bracketDepth > 0) {
-      const ch = input[j];
-      if (ch === '\\' && j + 1 < len) {
-        j += 2;
-        continue;
+    let j = -1;
+    if (closeBracketByOpen) {
+      const closeIdx = closeBracketByOpen.get(openBracketIdx);
+      if (closeIdx !== undefined && closeIdx < labelEndLimit) {
+        j = closeIdx + 1;
       }
-      if (ch === '[') bracketDepth += 1;
-      else if (ch === ']') bracketDepth -= 1;
-      j += 1;
+    } else {
+      let scan = labelStart;
+      let bracketDepth = 1;
+      while (scan < labelEndLimit && bracketDepth > 0) {
+        const ch = input[scan];
+        if (ch === '\\' && scan + 1 < len) {
+          scan += 2;
+          continue;
+        }
+        if (ch === '[') bracketDepth += 1;
+        else if (ch === ']') bracketDepth -= 1;
+        scan += 1;
+      }
+      if (bracketDepth === 0) j = scan;
     }
-    if (bracketDepth !== 0 || input[j] !== '(') {
+    if (j < 0 || input[j] !== '(') {
       out += input[i];
       i += 1;
       continue;
@@ -438,34 +518,59 @@ export function stripMarkdownLinksAndImages(
     const label = input.slice(labelStart, j - 1);
     const urlStart = j + 1;
     const urlEndLimit = Math.min(len, urlStart + 2048);
-    let k = urlStart;
-    let parenDepth = 1;
-    let inAngle = false;
-    while (k < urlEndLimit && parenDepth > 0) {
-      const ch = input[k];
-      if (ch === '\\' && k + 1 < len) {
-        k += 2;
-        continue;
+    let k = -1;
+    if (closeParenByOpen && input[urlStart] !== '<') {
+      const closeP = closeParenByOpen.get(j);
+      if (closeP !== undefined && closeP < urlEndLimit) {
+        k = closeP + 1;
       }
-      if (ch === '<' && k === urlStart) inAngle = true;
-      else if (inAngle && ch === '>') inAngle = false;
-      else if (!inAngle) {
+    } else {
+      let scan = urlStart;
+      if (input[urlStart] === '<') {
+        if (gtCursor !== -2 && gtCursor <= urlStart) {
+          const found = input.indexOf('>', urlStart + 1);
+          gtCursor = found === -1 ? -2 : found;
+        }
+        if (nlCursor !== -2 && nlCursor <= urlStart) {
+          const foundNl = input.indexOf('\n', urlStart + 1);
+          nlCursor = foundNl === -1 ? -2 : foundNl;
+        }
+        if (
+          gtCursor > urlStart &&
+          gtCursor < urlEndLimit &&
+          (nlCursor === -2 || nlCursor > gtCursor)
+        ) {
+          scan = gtCursor + 1;
+        } else {
+          scan = urlEndLimit;
+        }
+      }
+      let parenDepth = 1;
+      while (scan < urlEndLimit && parenDepth > 0) {
+        const ch = input[scan];
+        if (ch === '\\' && scan + 1 < len) {
+          scan += 2;
+          continue;
+        }
         if (ch === '(') parenDepth += 1;
         else if (ch === ')') parenDepth -= 1;
+        scan += 1;
       }
-      k += 1;
+      if (parenDepth === 0) k = scan;
     }
-    if (parenDepth === 0) {
+    if (k >= 0) {
       out += isImage
         ? formatImage
           ? formatImage(label)
           : ' '
-        : stripMarkdownLinksAndImages(label, options);
+        : label.includes('[')
+          ? stripMarkdownLinksAndImages(label, options)
+          : label;
       i = k;
       continue;
     }
-    const rest = input.slice(urlStart, urlEndLimit);
-    if (/^(?:\/|\.{1,2}\/|https?:\/\/|mailto:|file:\/\/|data:)/i.test(rest)) {
+    const head = input.slice(urlStart, Math.min(len, urlStart + 16));
+    if (/^(?:\/|\.{1,2}\/|https?:\/\/|mailto:|file:\/\/|data:)/i.test(head)) {
       let end = urlStart;
       while (end < len && !/\s/.test(input[end]!)) {
         end += 1;

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   buildSafeFenceMarker,
+  compileActiveBlockSegments,
   computeListContinuationIndent,
   continueListOnEnter,
   escalateFencedBlock,
@@ -18,6 +19,7 @@ import {
   serializeMarkdownDocument,
   serializePipeTable,
   splitBlock,
+  stripMarkdownLinksAndImages,
   tryApplyFenceInputRule,
   wrapCodeBlock,
   wrapMathBlock,
@@ -178,5 +180,213 @@ describe('@qipao/markdown Wave 1 grammar spec, fence escalation & block semantic
 
     expect(parseListContinuationGroups('- [ ]\n- [x] done').map((g) => g.isTodo)).toEqual([true, true]);
     expect(parseMarkdownDocument('- [ ]\n- [x] done').blocks[0]?.todo).toBe(true);
+  });
+
+  test('R42: stripMarkdownLinksAndImages stays linear on unclosed bracket/paren floods', () => {
+    expect(stripMarkdownLinksAndImages('See [a](https://x.com/1) and ![pic](https://x.com/p.png)')).toBe(
+      'See a and  ',
+    );
+    expect(stripMarkdownLinksAndImages('[lbl](<https://x.com/a)b.png>) ok')).toBe('lbl ok');
+    expect(stripMarkdownLinksAndImages('[outer [inner](u1)](u2)')).toBe('outer inner');
+    expect(stripMarkdownLinksAndImages('[bad](https://example.com/unclosed tail')).toBe('bad tail');
+    const t0 = performance.now();
+    stripMarkdownLinksAndImages('[a]('.repeat(50_000));
+    stripMarkdownLinksAndImages('[a]('.repeat(50_000) + ')');
+    stripMarkdownLinksAndImages('['.repeat(50_000));
+    stripMarkdownLinksAndImages('[a](<'.repeat(20_000));
+    expect(performance.now() - t0).toBeLessThan(80);
+  });
+
+  test('R43: stripMarkdownLinksAndImages keeps < unclosed linear and matches len<=128 vs >128', () => {
+    const shortEsc = `${'x'.repeat(103)}\\[a](https://example.com)`;
+    const longEsc = `${'x'.repeat(104)}\\[a](https://example.com)`;
+    expect(shortEsc.length).toBe(128);
+    expect(longEsc.length).toBe(129);
+    expect(stripMarkdownLinksAndImages(shortEsc)).toBe(shortEsc);
+    expect(stripMarkdownLinksAndImages(longEsc)).toBe(longEsc);
+    expect(stripMarkdownLinksAndImages(`${'x'.repeat(130)}([a](<b)c>) [y](z))`)).toBe(
+      `${'x'.repeat(130)}(a y)`,
+    );
+    const t0 = performance.now();
+    stripMarkdownLinksAndImages('[a](<'.repeat(80_000));
+    expect(performance.now() - t0).toBeLessThan(120);
+  });
+
+  test('R44: compileActiveBlockSegments caps delimiter depth and stripMarkdownLinksAndImages preserves links after prose (<', () => {
+    const deep = `${' (**a'.repeat(20_000)}Z${'a**) '.repeat(20_000)}`;
+    const segs = compileActiveBlockSegments(deep, 0, 0);
+    expect(segs.kind).toBe('paragraph');
+
+    const prose = `${'A'.repeat(140)} typo (<b and [Docs](https://example.com) ![pic](https://example.com/a.png) with x > 1`;
+    expect(stripMarkdownLinksAndImages(prose).slice(140)).toBe(
+      ' typo (<b and Docs   with x > 1',
+    );
+    const nl = `${'A'.repeat(140)} [a](<b\n> [c](https://x.com))`;
+    expect(stripMarkdownLinksAndImages(nl).slice(140)).toBe(' [a](<b\n> c)');
+  });
+
+  test('R45: link/color recursion never bypasses MAX_INLINE_NESTING_DEPTH = 32', async () => {
+    const { parseInlineLiveTokens } = await import('../src/markdown-inline-live.ts');
+    const measureDepth = (nodes: ReadonlyArray<object>): number => {
+      let max = 0;
+      for (const n of nodes) {
+        if ('children' in n && Array.isArray(n.children) && n.children.length > 0) {
+          const d = 1 + measureDepth(n.children as ReadonlyArray<object>);
+          if (d > max) max = d;
+        }
+      }
+      return max;
+    };
+    const deep = '[**'.repeat(600) + 'x' + '**](https://a.com)'.repeat(600);
+    const nodes = parseInlineLiveTokens(deep);
+    expect(measureDepth(nodes)).toBeLessThanOrEqual(32);
+  });
+
+  test('R49: unclosed [[, [^, and <!-- inside recursive link labels stay linear', async () => {
+    const { parseInlineLiveTokens } = await import('../src/markdown-inline-live.ts');
+    const tWiki = performance.now();
+    parseInlineLiveTokens('[[a\n'.repeat(40_000));
+    expect(performance.now() - tWiki).toBeLessThan(150);
+
+    const tFn = performance.now();
+    parseInlineLiveTokens('[^a\n'.repeat(40_000));
+    expect(performance.now() - tFn).toBeLessThan(150);
+
+    const tComment = performance.now();
+    parseInlineLiveTokens('[<!--](https://x)'.repeat(10_000));
+    expect(performance.now() - tComment).toBeLessThan(150);
+
+    const valid = parseInlineLiveTokens('see [[Note]] and [^1] and <!-- hidden --> end');
+    expect(valid.some((n) => n.type === 'wikilink')).toBe(true);
+    expect(valid.some((n) => n.type === 'footnoteRef')).toBe(true);
+    expect(valid.some((n) => n.type === 'comment')).toBe(true);
+  });
+
+  test('R50: shared InlineScanMemo and wiki/footnote/comment EOF closers stay linear', async () => {
+    const { parseInlineLiveTokens } = await import('../src/markdown-inline-live.ts');
+    const { parseMarkdownTags } = await import('../src/hashtags.ts');
+
+    const tBt = performance.now();
+    compileActiveBlockSegments(`${'`a\n'.repeat(15_000)}\``, 0, 0);
+    expect(performance.now() - tBt).toBeLessThan(150);
+
+    const tCmt = performance.now();
+    compileActiveBlockSegments(`${'<!--\n'.repeat(15_000)}-->`, 0, 0);
+    expect(performance.now() - tCmt).toBeLessThan(150);
+
+    const tWiki = performance.now();
+    parseInlineLiveTokens(`${'[[a\n'.repeat(15_000)}]]`);
+    expect(performance.now() - tWiki).toBeLessThan(150);
+
+    const tFn = performance.now();
+    parseInlineLiveTokens(`${'[^a\n'.repeat(15_000)}]`);
+    expect(performance.now() - tFn).toBeLessThan(150);
+
+    const tHash = performance.now();
+    parseMarkdownTags(`${'[[a\n'.repeat(15_000)}]]`);
+    expect(performance.now() - tHash).toBeLessThan(150);
+  });
+
+  test('R51: replaceTagInMarkdown and removeTagFromMarkdown stay linear on 30k tags', async () => {
+    const { replaceTagInMarkdown, removeTagFromMarkdown } = await import('../src/hashtags.ts');
+    const src = '#tag '.repeat(30_000);
+    const tRep = performance.now();
+    const rep = replaceTagInMarkdown(src, 'tag', 'next');
+    expect(performance.now() - tRep).toBeLessThan(200);
+    expect(rep.replacedCount).toBe(30_000);
+    expect(rep.markdown.startsWith('#next #next ')).toBe(true);
+
+    const tRem = performance.now();
+    const rem = removeTagFromMarkdown(src, 'tag');
+    expect(performance.now() - tRem).toBeLessThan(200);
+    expect(rem.removedCount).toBe(30_000);
+  });
+
+  test('R53: detectMarkdownDbFeatures and slugifyHeading stay linear on adversarial inputs', async () => {
+    const { detectMarkdownDbFeatures } = await import('../src/db-table.ts');
+    const { slugifyHeading } = await import('../src/markdown-inline-live.ts');
+    const tDb = performance.now();
+    expect(detectMarkdownDbFeatures(' '.repeat(40_000)).hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('|---|').hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('| --- | --- |').hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('| A | B |\n| --- | --- |').hasTable).toBe(true);
+    expect(detectMarkdownDbFeatures('---|---').hasTable).toBe(false);
+    expect(detectMarkdownDbFeatures('a|b\n---|---').hasTable).toBe(true);
+    expect(performance.now() - tDb).toBeLessThan(100);
+
+    const tSlug = performance.now();
+    slugifyHeading('<!--'.repeat(20_000));
+    expect(performance.now() - tSlug).toBeLessThan(100);
+  });
+
+  test('R73: table header/separator col-count parity, separator-shaped headers, and backtick-info inline db comments', async () => {
+    const { detectMarkdownDbFeatures, extractDbSearchableText, hasMarkdownTableSeparatorLineLinear } = await import('../src/db-table.ts');
+    expect(hasMarkdownTableSeparatorLineLinear('| a | b |\n| --- |')).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('| a | b |\n| --- | --- |')).toBe(true);
+    expect(hasMarkdownTableSeparatorLineLinear('| --- | --- |\n| --- | --- |')).toBe(true);
+    const md = '```x` <!-- {"db":{"name":"指标汇总","views":[{"id":"v1","type":"line","title":"走势"}]}} -->';
+    expect(extractDbSearchableText(md)).toContain('指标汇总');
+    expect(detectMarkdownDbFeatures(md).hasChart).toBe(true);
+  });
+
+  test('R74: db-table tracks multi-line HTML comments and matches bear-syntax 1-col/escaped-pipe tables', async () => {
+    const { detectMarkdownDbFeatures, extractDbSearchableText, hasMarkdownTableSeparatorLineLinear } = await import('../src/db-table.ts');
+    const { isPipeTableStart } = await import('../src/bear-syntax.ts');
+    const ghost = '<!--\n<!-- {"db":{"views":[{"id":"v1","type":"line","title":"GHOST"}]}} -->\n-->';
+    expect(detectMarkdownDbFeatures(ghost).hasChart).toBe(false);
+    expect(extractDbSearchableText(ghost)).toBe('');
+    expect(hasMarkdownTableSeparatorLineLinear('<!--\n| A | B |\n| --- | --- |\n-->')).toBe(false);
+    const afterComment = '<!--\n```\n-->\n| A | B |\n| --- | --- |\n<!-- {"db":{"views":[{"id":"v1","type":"line","title":"LIVE"}]}} -->';
+    expect(hasMarkdownTableSeparatorLineLinear(afterComment)).toBe(true);
+    expect(extractDbSearchableText(afterComment)).toContain('LIVE');
+    expect(isPipeTableStart(['| A \\|', '| --- |'], 0)).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('| A \\|\n| --- |')).toBe(false);
+    expect(isPipeTableStart(['||', '|---|'], 0)).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('||\n|---|')).toBe(false);
+    expect(isPipeTableStart(['A \\| B', '---'], 0)).toBe(false);
+    expect(hasMarkdownTableSeparatorLineLinear('A \\| B\n---')).toBe(false);
+  });
+
+  test('R75: CRLF & multi-trailing-newline closing fence dimming + unsorted tagPills', async () => {
+    const { parseInlineLiveTokens } = await import('../src/markdown-inline-live.ts');
+    const crlfModel = compileActiveBlockSegments('```js\r\nfoo\r\n```\r\n', 0, 0);
+    const crlfSyntax = crlfModel.nodes
+      .filter((n) => n.type === 'leaf' && n.kind === 'syntax')
+      .map((n) => (n.type === 'leaf' ? n.text : ''));
+    expect(crlfSyntax).toEqual(['```js\r', '```\r']);
+
+    const crlfNoTrail = compileActiveBlockSegments('```js\r\nfoo\r\n```', 0, 0);
+    const crlfNoTrailSyntax = crlfNoTrail.nodes
+      .filter((n) => n.type === 'leaf' && n.kind === 'syntax')
+      .map((n) => (n.type === 'leaf' ? n.text : ''));
+    expect(crlfNoTrailSyntax).toEqual(['```js\r', '```']);
+
+    const lfTrail = compileActiveBlockSegments('```js\nfoo\n```\n\n', 0, 0);
+    const lfTrailSyntax = lfTrail.nodes
+      .filter((n) => n.type === 'leaf' && n.kind === 'syntax')
+      .map((n) => (n.type === 'leaf' ? n.text : ''));
+    expect(lfTrailSyntax).toEqual(['```js', '```']);
+
+    const unsorted = parseInlineLiveTokens('hi #a #b', 0, {
+      tagPills: [
+        { start: 6, end: 8, path: 'b' },
+        { start: 3, end: 5, path: 'a' },
+      ],
+    });
+    expect(unsorted.filter((n) => n.type === 'hashtag').map((n) => n.path)).toEqual(['a', 'b']);
+  });
+
+  test('R76: inspectActiveCodeFenceBounds handles trailing blank lines and inspectActiveMathFenceBounds handles CRLF', async () => {
+    const { inspectActiveCodeFenceBounds, inspectActiveMathFenceBounds } = await import(
+      '../src/markdown-inline-live.ts'
+    );
+    expect(inspectActiveCodeFenceBounds('```js\nfoo\n```\n\n')?.hasClosingFence).toBe(true);
+    expect(inspectActiveCodeFenceBounds('```js\r\nfoo\r\n```\r\n\r\n')?.hasClosingFence).toBe(true);
+    const cleanModel = compileActiveBlockSegments('```js\nfoo\n```\n\n', 0, 0, {
+      revealMarkSyntax: false,
+    });
+    expect(cleanModel.nodes.some((n) => n.type === 'leaf' && n.text.includes('```'))).toBe(false);
+    expect(inspectActiveMathFenceBounds('$$\r\nx^2\r\n$$')?.hasClosingFence).toBe(true);
+    expect(compileActiveBlockSegments('$$\r\nx^2\r\n$$', 4, 4).kind).toBe('math');
   });
 });
