@@ -668,7 +668,7 @@ describe('qipao components & pieces', () => {
     ]);
 
     const cssVars = themeToCssVariables(DEFAULT_VISUAL_THEME);
-    expect(cssVars['--aui-accent-primary']).toBe('#ea514e');
+    expect(cssVars['--aui-accent-primary']).toBe('#ffb3b0');
     expect(cssVars['--aui-radius-window']).toBe('6px');
     expect(Object.keys(cssVars).length).toBeGreaterThanOrEqual(20);
 
@@ -679,7 +679,7 @@ describe('qipao components & pieces', () => {
     expect(Z_INDEX_TOKENS.pieceWindow).toBeGreaterThan(Z_INDEX_TOKENS.drawer);
     expect(Z_INDEX_TOKENS.drawer).toBeGreaterThan(Z_INDEX_TOKENS.drawerTrigger);
     expect(DESIGN_TOKENS.theme).toBe(DEFAULT_VISUAL_THEME);
-    expect(DESIGN_TOKENS.accent.primary).toBe('#ea514e');
+    expect(DESIGN_TOKENS.accent.primary).toBe('#ffb3b0');
     expect(SHORTCUT_CONVENTIONS.map((item) => item.combo)).toEqual([
       'shift+?',
       'escape',

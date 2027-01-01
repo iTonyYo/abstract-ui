@@ -27,7 +27,7 @@ const SURFACE_CLASSES: Record<GlassIconButtonSurface, string> = {
  */
 export function GlassIconButton({
   size = 'md',
-  active = false,
+  active,
   surface = 'frosted',
   type = 'button',
   className,
@@ -42,7 +42,7 @@ export function GlassIconButton({
       data-size={size}
       data-surface={surface}
       data-active={active ? 'true' : 'false'}
-      aria-pressed={rest['aria-pressed'] ?? (active ? true : undefined)}
+      aria-pressed={rest['aria-pressed'] ?? (active !== undefined ? active : undefined)}
       className={cn(
         'relative m-0 box-border inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border border-solid p-0 text-aui-ink-2 outline-none transition-[transform,background-color,color,border-color] duration-[120ms] ease-aui-standard',
         'before:pointer-events-auto before:absolute before:-inset-[3px] before:rounded-[inherit] before:content-[""]',
@@ -51,7 +51,7 @@ export function GlassIconButton({
         SURFACE_CLASSES[surface],
         SIZE_CLASSES[size],
         active &&
-          'bg-[color-mix(in_srgb,var(--aui-accent-primary)_24%,rgba(255,255,255,0.08))] text-[color-mix(in_srgb,var(--aui-accent-primary)_76%,#ffffff)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--aui-accent-primary)_44%,transparent)] light:bg-[color-mix(in_srgb,var(--aui-accent-primary)_14%,#ffffff)] light:text-[color-mix(in_srgb,var(--aui-accent-primary)_50%,var(--aui-text-primary))] light:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--aui-accent-primary)_34%,transparent)]',
+          'bg-[color-mix(in_srgb,var(--aui-accent-primary)_24%,rgba(255,255,255,0.08))] text-[color-mix(in_srgb,var(--aui-accent-primary)_42%,#ffffff)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--aui-accent-primary)_44%,transparent)] light:bg-[color-mix(in_srgb,var(--aui-accent-primary)_14%,#ffffff)] light:text-[color-mix(in_srgb,var(--aui-accent-primary)_50%,var(--aui-text-primary))] light:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--aui-accent-primary)_34%,transparent)]',
         className,
       )}
       {...rest}

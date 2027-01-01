@@ -21,7 +21,7 @@ const VARIANT_CLASSES: Record<ActionButtonVariant, string> = {
   primary:
     'border-aui-cta-bg bg-aui-cta-bg text-aui-cta-ink hover:opacity-90 sketch:rounded-aui-button-primary sketch:shadow-aui-cta sketch:hover:opacity-100 sketch:hover:brightness-[1.06] sketch:hover:-translate-y-[0.5px] sketch:hover:-rotate-[0.35deg]',
   danger:
-    'border-[color-mix(in_srgb,var(--aui-danger)_42%,transparent)] bg-aui-danger-soft text-aui-danger hover:bg-aui-danger hover:border-aui-danger hover:text-white sketch:rounded-aui-button sketch:shadow-aui-btn',
+    'border-[color-mix(in_srgb,var(--aui-danger)_42%,transparent)] bg-aui-danger-soft text-[color-mix(in_srgb,var(--aui-danger)_82%,#ffffff)] light:text-[color-mix(in_srgb,var(--aui-danger)_88%,#000000)] hover:bg-aui-danger hover:border-aui-danger hover:text-[#18191b] light:hover:text-white sketch:rounded-aui-button sketch:shadow-aui-btn',
   ghost:
     'border-transparent bg-transparent text-aui-ink-2 hover:bg-aui-hover hover:text-aui-ink',
 };

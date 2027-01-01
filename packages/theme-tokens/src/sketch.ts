@@ -51,7 +51,7 @@ export const SKETCH_LIGHT_VISUAL_THEME: VisualTheme = {
     regular: '#525962',
     secondary: '#525962',
     muted: '#616973',
-    subtle: '#7a828c',
+    subtle: '#616973',
   },
   accent: {
     primary: '#2b647a',
@@ -119,8 +119,8 @@ export const SKETCH_DARK_VISUAL_THEME: VisualTheme = {
     primary: '#f2f4f7',
     regular: '#9fa7b2',
     secondary: '#9fa7b2',
-    muted: '#848e9c',
-    subtle: '#6e7785',
+    muted: '#959fad',
+    subtle: '#959fad',
   },
   accent: {
     primary: '#7ebcd4',
