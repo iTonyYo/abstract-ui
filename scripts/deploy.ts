@@ -98,8 +98,10 @@ await run([
 console.log(
   `[deploy] 3/4 在 ${REMOTE_HOST} 上持久化 .env 并通过 Podman 重建启动容器...`,
 );
+const hostBindCompose = HOST_BIND.includes(':') ? `[${HOST_BIND}]` : HOST_BIND;
 const envLines = [
   `HOST_BIND=${HOST_BIND}`,
+  `HOST_BIND_COMPOSE=${hostBindCompose}`,
   `PORT=${validatedPort}`,
   'CONTAINER_TARGET=prebuilt',
 ];
@@ -113,7 +115,13 @@ const remoteCmd = [
 await run(['ssh', '--', REMOTE_HOST, remoteCmd]);
 
 console.log(`[deploy] 4/4 验证 ${REMOTE_HOST} 源站端口绑定与健康状态...`);
-const healthUrl = shellQuote(`http://127.0.0.1:${validatedPort}/healthz`);
+const healthHost =
+  HOST_BIND === '0.0.0.0'
+    ? '127.0.0.1'
+    : HOST_BIND === '::'
+      ? '[::1]'
+      : hostBindCompose;
+const healthUrl = shellQuote(`http://${healthHost}:${validatedPort}/healthz`);
 await run([
   'ssh',
   '--',
@@ -122,7 +130,7 @@ await run([
     'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
     `for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS ${healthUrl} && echo " OK" && break; sleep 0.5; done`,
     `curl -fsS ${healthUrl} >/dev/null`,
-    `podman port abstract-ui 8080/tcp | grep -Fx ${shellQuote(`${HOST_BIND}:${validatedPort}`)}`,
+    `podman port abstract-ui 8080/tcp | grep -Fx ${shellQuote(`${HOST_BIND.includes(':') ? `[${HOST_BIND}]` : HOST_BIND}:${validatedPort}`)}`,
   ].join(' && '),
 ]);
 
