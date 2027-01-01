@@ -55,6 +55,8 @@ export interface WireRun {
   startClock: number;
   origin: CollabId | null;
   text: string;
+  /** Optional code-point length for compact/deleted runs where `text` is kept empty. */
+  len?: number;
   deleted: boolean;
 }
 
@@ -105,6 +107,10 @@ function readId(r: ByteReader): CollabId | null {
 
 export const MAX_COMPACT_TOMBSTONE_LEN = 1_048_576;
 
+export function wireRunLen(run: WireRun): number {
+  return run.deleted && run.len !== undefined ? run.len : cpLength(run.text);
+}
+
 function writeRun(
   w: ByteWriter,
   run: WireRun,
@@ -117,7 +123,7 @@ function writeRun(
   if (!Number.isInteger(run.startClock) || run.startClock < 1 || run.startClock > MAX_U32) {
     throw badInput("run startClock must be in 1..2^32-1");
   }
-  const len = cpLength(run.text);
+  const len = wireRunLen(run);
   if (len < 1) throw badInput("run text must contain at least one code point");
   if (run.startClock + len - 1 > MAX_U32) throw limitError("run clock range overflows u32");
   if (run.origin) {
@@ -144,6 +150,15 @@ function writeRun(
     w.writeVarint(len);
     return;
   }
+  if (run.deleted) {
+    if (len > maxTextBytes) {
+      throw limitError("run text exceeds max run bytes for payload kind");
+    }
+    const fill = new Uint8Array(len);
+    fill.fill(0x78);
+    w.writeLenPrefixedUtf8(fill);
+    return;
+  }
   const textBytes = encodeUtf8(run.text);
   if (textBytes.length > maxTextBytes) {
     throw limitError("run text exceeds max run bytes for payload kind");
@@ -151,7 +166,12 @@ function writeRun(
   w.writeLenPrefixedUtf8(textBytes);
 }
 
-function readRun(r: ByteReader, allowDeletedFlag: boolean): WireRun {
+function readRun(
+  r: ByteReader,
+  allowDeletedFlag: boolean,
+  allowCompactTombstone: boolean,
+  compactBudget: { remaining: number },
+): WireRun {
   const actor = r.readVarint();
   if (actor === 0) throw badInput("run actor must be >= 1");
   const startClock = r.readVarint();
@@ -162,18 +182,20 @@ function readRun(r: ByteReader, allowDeletedFlag: boolean): WireRun {
   const origin = readId(r);
   const byteLen = r.readVarint();
   if (byteLen === 0) {
-    if (!allowDeletedFlag || flags !== 1) throw badInput("empty run text is only valid for compact tombstones");
+    if (!allowCompactTombstone || flags !== 1) throw badInput("empty run text is only valid for compact tombstones");
     const len = r.readVarint();
     if (len < 1) throw badInput("run text must contain at least one code point");
-    if (len > MAX_COMPACT_TOMBSTONE_LEN) throw limitError("compact tombstone length too large");
+    if (len > compactBudget.remaining) throw limitError("compact tombstone length too large");
+    compactBudget.remaining -= len;
     if (startClock + len - 1 > MAX_U32) throw badInput("run clock range overflows u32");
-    return { actor, startClock, origin, text: "x".repeat(len), deleted: true };
+    return { actor, startClock, origin, text: "", len, deleted: true };
   }
   const text = decodeUtf8(r.readBytes(byteLen));
   const len = cpLength(text);
   if (len < 1) throw badInput("run text must contain at least one code point");
   if (startClock + len - 1 > MAX_U32) throw badInput("run clock range overflows u32");
-  return { actor, startClock, origin, text, deleted: flags === 1 };
+  const deleted = flags === 1;
+  return { actor, startClock, origin, text: deleted ? "" : text, len, deleted };
 }
 
 function writeRange(w: ByteWriter, range: DeleteRange): void {
@@ -241,7 +263,7 @@ export function encodeStateVectorEnvelope(entries: ReadonlyArray<readonly [numbe
   const w = new ByteWriter(32);
   writeSv(w, entries);
   const payload = w.finish();
-  if (payload.length > MAX_SV_BYTES) throw limitError("state vector exceeds max bytes");
+  if (payload.length + 6 > MAX_SV_BYTES) throw limitError("state vector exceeds max bytes");
   return wrapCollabEnvelope("state-vector", payload);
 }
 
@@ -271,7 +293,7 @@ function encodeStateLike(kind: "state" | "checkpoint", payload: StatePayload): U
   w.writeVarint(payload.pendingInserts.length);
   for (const run of payload.pendingInserts) writeRun(w, run, false);
   const body = w.finish();
-  if (body.length > COLLAB_LIMITS.maxDocumentBytes) throw limitError("state exceeds max document bytes");
+  if (body.length + 6 > COLLAB_LIMITS.maxDocumentBytes) throw limitError("state exceeds max document bytes");
   return wrapCollabEnvelope(kind, body);
 }
 
@@ -300,9 +322,11 @@ export function decodeStateLikeEnvelope(
   const sv = readSv(r);
   const runCount = r.readVarint();
   if (runCount > MAX_RUNS) throw limitError("too many runs");
+  const compactBudget = { remaining: MAX_COMPACT_TOMBSTONE_LEN };
+  const allowCompactRuns = env.header.kind === "checkpoint";
   const runs: WireRun[] = [];
   for (let i = 0; i < runCount; i += 1) {
-    const run = readRun(r, true);
+    const run = readRun(r, true, allowCompactRuns, compactBudget);
     runs.push(run);
   }
   const pendingDeleteCount = r.readVarint();
@@ -312,7 +336,7 @@ export function decodeStateLikeEnvelope(
   const pendingInsertCount = r.readVarint();
   if (pendingInsertCount > MAX_PENDING) throw limitError("too many pending inserts");
   const pendingInserts: WireRun[] = [];
-  for (let i = 0; i < pendingInsertCount; i += 1) pendingInserts.push(readRun(r, true));
+  for (let i = 0; i < pendingInsertCount; i += 1) pendingInserts.push(readRun(r, true, false, compactBudget));
   r.expectEnd();
   return { kind: env.header.kind, payload: { sv, runs, pendingDeletes, pendingInserts } };
 }
@@ -327,7 +351,7 @@ export function encodeDeltaEnvelope(payload: DeltaPayload): Uint8Array {
   w.writeVarint(payload.deletes.length);
   for (const range of payload.deletes) writeRange(w, range);
   const body = w.finish();
-  if (body.length > COLLAB_LIMITS.maxUpdateBytes) throw limitError("delta exceeds max update bytes");
+  if (body.length + 6 > COLLAB_LIMITS.maxUpdateBytes) throw limitError("delta exceeds max update bytes");
   return wrapCollabEnvelope("delta", body);
 }
 
@@ -340,7 +364,8 @@ export function decodeDeltaEnvelope(bytes: Uint8Array): DeltaPayload {
   const insertCount = r.readVarint();
   if (insertCount > MAX_RUNS) throw limitError("too many delta inserts");
   const inserts: WireRun[] = [];
-  for (let i = 0; i < insertCount; i += 1) inserts.push(readRun(r, false));
+  const noCompact = { remaining: 0 };
+  for (let i = 0; i < insertCount; i += 1) inserts.push(readRun(r, false, false, noCompact));
   const deleteCount = r.readVarint();
   if (deleteCount > MAX_PENDING) throw limitError("too many delta deletes");
   const deletes: DeleteRange[] = [];

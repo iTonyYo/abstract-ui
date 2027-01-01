@@ -190,9 +190,9 @@ export function selectCollabEngine(options: SelectCollabEngineOptions = {}): Col
     if (!options.skipSelfTest) runSelfTest(inner);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    currentEngine = tsCollabEngine;
     if (requestedMode === "on") {
       warn(`COLLAB_WASM=on probe failed: ${reason}`);
+      currentEngine = null;
       currentDiagnostics = {
         status: "ts_forced",
         requestedMode,
@@ -203,6 +203,7 @@ export function selectCollabEngine(options: SelectCollabEngineOptions = {}): Col
       };
       throw new CollabCoreError("UNKNOWN", `collab wasm required (COLLAB_WASM=on): ${reason}`);
     }
+    currentEngine = tsCollabEngine;
     warn(`degraded to TS reference engine: ${reason}`);
     currentDiagnostics = {
       status: "ts_fallback",

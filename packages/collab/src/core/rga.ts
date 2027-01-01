@@ -16,8 +16,10 @@
  * All text is indexed by Unicode scalar values (code points), matching Rust `char`.
  */
 
+import { COLLAB_LIMITS } from "../types.ts";
 import {
   cpLength,
+  wireRunLen,
   type CollabId,
   type DeleteRange,
   type DeltaPayload,
@@ -144,22 +146,54 @@ export class RgaDoc {
   sv = new Map<number, number>();
   liveLen = 0;
 
+  private applyPendingInsertWire(
+    actor: number,
+    startClock: number,
+    origin: CollabId | null,
+    text: string,
+    deleted: boolean,
+    fullLen: number = cpLength(text),
+  ): void {
+    if (actor < 1 || actor > MAX_U32) throw badInput("run actor must be >= 1");
+    if (startClock < 1 || startClock > MAX_U32) throw badInput("run startClock must be >= 1");
+    if (fullLen < 1) return;
+    if (startClock + fullLen - 1 > MAX_U32) throw limitError("run clock range overflows u32");
+    const endClock = startClock + fullLen - 1;
+    if (this.rangeAllSeen(actor, startClock, endClock)) return;
+    if (!origin || this.findId(origin)) {
+      this.applyInsertWire(actor, startClock, origin, text, deleted, fullLen);
+      return;
+    }
+    if (this.hasPendingInsertOverlap(actor, startClock, endClock)) return;
+    if (this.pendingInserts.length >= MAX_PENDING) {
+      this.pruneSeenPendingInserts();
+      if (this.pendingInserts.length >= MAX_PENDING) {
+        throw limitError("pending insert limit exceeded");
+      }
+    }
+    this.pendingInserts.push(
+      makeNode(actor, startClock, origin, deleted ? "" : text, deleted, fullLen),
+    );
+  }
+
   static fromStatePayload(payload: StatePayload): RgaDoc {
     const doc = new RgaDoc();
     for (const run of payload.runs) {
-      doc.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted);
+      const len = wireRunLen(run);
+      doc.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted, len);
       if (run.deleted) {
         // Tombstones are a union: even clocks already seen must be marked deleted.
-        doc.applyDeleteRange(run.actor, run.startClock, run.startClock + cpLength(run.text) - 1);
+        doc.applyDeleteRange(run.actor, run.startClock, run.startClock + len - 1);
       }
     }
     for (const range of payload.pendingDeletes) {
       doc.addPendingDelete(range.actor, range.startClock, range.endClock);
     }
     for (const run of payload.pendingInserts) {
-      doc.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted);
+      const len = wireRunLen(run);
+      doc.applyPendingInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted, len);
       if (run.deleted) {
-        doc.applyDeleteRange(run.actor, run.startClock, run.startClock + cpLength(run.text) - 1);
+        doc.applyDeleteRange(run.actor, run.startClock, run.startClock + len - 1);
       }
     }
     // Preserve explicit state-vector clocks (checkpoints retain deleted clocks there).
@@ -167,32 +201,45 @@ export class RgaDoc {
       if (clock > 0) doc.addSeenRange(actor, 1, clock);
     }
     doc.finalize();
-    return doc;
-  }
-
-  private normalizeSeen(actor: number): Array<[number, number]> {
-    const list = this.seen.get(actor) ?? [];
-    list.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const merged: Array<[number, number]> = [];
-    for (const [s, e] of list) {
-      const prev = merged[merged.length - 1];
-      if (prev && s <= prev[1] + 1) {
-        if (e > prev[1]) prev[1] = e;
-      } else {
-        merged.push([s, e]);
+    for (const p of doc.pendingInserts) {
+      if (p.deleted && p.len > COLLAB_LIMITS.maxUpdateBytes) {
+        throw limitError("orphan compact tombstone exceeds delta limit");
       }
     }
-    this.seen.set(actor, merged);
-    return merged;
+    return doc;
   }
 
   private addSeenRange(actor: number, start: number, end: number): void {
     if (start > end) return;
-    const list = this.seen.get(actor) ?? [];
-    list.push([start, end]);
-    this.seen.set(actor, list);
-    const merged = this.normalizeSeen(actor);
-    const frontier = merged.length > 0 && merged[0]![0] === 1 ? merged[0]![1] : 0;
+    let list = this.seen.get(actor);
+    if (!list) {
+      list = [[start, end]];
+      this.seen.set(actor, list);
+    } else {
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid]![1] + 1 < start) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === list.length) {
+        list.push([start, end]);
+      } else if (list[lo]![0] > end + 1) {
+        list.splice(lo, 0, [start, end]);
+      } else {
+        let mergedStart = start < list[lo]![0] ? start : list[lo]![0];
+        let mergedEnd = end > list[lo]![1] ? end : list[lo]![1];
+        let scan = lo + 1;
+        while (scan < list.length && list[scan]![0] <= mergedEnd + 1) {
+          if (list[scan]![1] > mergedEnd) mergedEnd = list[scan]![1];
+          scan += 1;
+        }
+        list[lo] = [mergedStart, mergedEnd];
+        if (scan - lo > 1) list.splice(lo + 1, scan - lo - 1);
+      }
+    }
+    const frontier = list.length > 0 && list[0]![0] === 1 ? list[0]![1] : 0;
     if (frontier > 0) this.sv.set(actor, frontier);
     else this.sv.delete(actor);
   }
@@ -212,10 +259,15 @@ export class RgaDoc {
 
   private isSeenClock(actor: number, clock: number): boolean {
     const merged = this.seen.get(actor);
-    if (!merged) return false;
-    for (const [s, e] of merged) {
-      if (clock < s) return false;
-      if (clock <= e) return true;
+    if (!merged || merged.length === 0) return false;
+    let lo = 0;
+    let hi = merged.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const iv = merged[mid]!;
+      if (clock < iv[0]) hi = mid - 1;
+      else if (clock > iv[1]) lo = mid + 1;
+      else return true;
     }
     return false;
   }
@@ -263,10 +315,8 @@ export class RgaDoc {
       actor: n.actor,
       startClock: n.startClock,
       origin: cloneOrig(n.origin),
-      // Canonical placeholder for deleted runs: tombstone text is never projected, and using a
-      // uniform 1-byte/code-point placeholder makes canonical state bytes independent of both
-      // the original deleted content and GC history.
-      text: n.deleted ? "x".repeat(n.len) : n.text,
+      text: n.deleted ? "" : n.text,
+      len: n.len,
       deleted: n.deleted,
     };
   }
@@ -279,29 +329,51 @@ export class RgaDoc {
     } else if (kind === "state" || kind === "checkpoint") {
       const decoded = decodeStateLikeEnvelope(bytes);
       const payload = decoded.payload;
+      const batchDeletes: DeleteRange[] = [];
       for (const run of payload.runs) {
-        this.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted);
+        const len = wireRunLen(run);
+        this.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted, len);
         if (run.deleted) {
-          this.applyDeleteRange(run.actor, run.startClock, run.startClock + cpLength(run.text) - 1);
+          batchDeletes.push({
+            actor: run.actor,
+            startClock: run.startClock,
+            endClock: run.startClock + len - 1,
+          });
         }
       }
-      for (const range of payload.pendingDeletes) {
-        this.applyDeleteRange(range.actor, range.startClock, range.endClock);
-        if (decoded.kind === "checkpoint") {
-          // Keep GC tombstone intervals so they propagate via deltaSince/state.
-          this.addPendingDelete(range.actor, range.startClock, range.endClock);
-        }
+      if (payload.pendingDeletes.length > 0) {
+        batchDeletes.push(...payload.pendingDeletes);
       }
       for (const run of payload.pendingInserts) {
-        this.applyInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted);
+        const len = wireRunLen(run);
+        this.applyPendingInsertWire(run.actor, run.startClock, run.origin, run.text, run.deleted, len);
         if (run.deleted) {
-          this.applyDeleteRange(run.actor, run.startClock, run.startClock + cpLength(run.text) - 1);
+          batchDeletes.push({
+            actor: run.actor,
+            startClock: run.startClock,
+            endClock: run.startClock + len - 1,
+          });
+        }
+      }
+      if (batchDeletes.length > 0) {
+        this.pruneSeenPendingInserts();
+        this.applyDeleteRangesBatch(batchDeletes);
+      }
+      if (decoded.kind === "checkpoint") {
+        for (const range of payload.pendingDeletes) {
+          // Keep GC tombstone intervals so they propagate via deltaSince/state.
+          this.addPendingDelete(range.actor, range.startClock, range.endClock);
         }
       }
       for (const [actor, clock] of payload.sv) {
         if (clock > 0) this.addSeenRange(actor, 1, clock);
       }
       this.finalize();
+      for (const p of this.pendingInserts) {
+        if (p.deleted && p.len > COLLAB_LIMITS.maxUpdateBytes) {
+          throw limitError("orphan compact tombstone exceeds delta limit");
+        }
+      }
     } else {
       throw badInput(`cannot apply envelope kind: ${kind}`);
     }
@@ -311,8 +383,9 @@ export class RgaDoc {
     for (const run of payload.inserts) {
       this.applyInsertWire(run.actor, run.startClock, run.origin, run.text, false);
     }
-    for (const range of payload.deletes) {
-      this.applyDeleteRange(range.actor, range.startClock, range.endClock);
+    if (payload.deletes.length > 0) {
+      this.pruneSeenPendingInserts();
+      this.applyDeleteRangesBatch(payload.deletes);
     }
     this.finalize();
   }
@@ -335,12 +408,27 @@ export class RgaDoc {
       if (end <= r) continue;
       let startClock = node.startClock;
       let origin = cloneOrig(node.origin);
-      let text = node.text;
-      if (startClock <= r) {
-        const trim = r - startClock + 1;
-        text = sliceCp(text, trim);
-        startClock = r + 1;
-        origin = { actor: node.actor, clock: r };
+      let text: string;
+      if (node.deleted) {
+        let len = node.len;
+        if (startClock <= r) {
+          const trim = r - startClock + 1;
+          len = Math.max(0, len - trim);
+          startClock = r + 1;
+          origin = { actor: node.actor, clock: r };
+        }
+        if (len > COLLAB_LIMITS.maxUpdateBytes) {
+          throw limitError("tombstone run exceeds delta limit");
+        }
+        text = "x".repeat(len);
+      } else {
+        text = node.text;
+        if (startClock <= r) {
+          const trim = r - startClock + 1;
+          text = sliceCp(text, trim);
+          startClock = r + 1;
+          origin = { actor: node.actor, clock: r };
+        }
       }
       inserts.push({ actor: node.actor, startClock, origin, text, deleted: false });
     }
@@ -350,12 +438,27 @@ export class RgaDoc {
       if (end <= r) continue;
       let startClock = node.startClock;
       let origin = cloneOrig(node.origin);
-      let text = node.text;
-      if (startClock <= r) {
-        const trim = r - startClock + 1;
-        text = sliceCp(text, trim);
-        startClock = r + 1;
-        origin = { actor: node.actor, clock: r };
+      let text: string;
+      if (node.deleted) {
+        let len = node.len;
+        if (startClock <= r) {
+          const trim = r - startClock + 1;
+          len = Math.max(0, len - trim);
+          startClock = r + 1;
+          origin = { actor: node.actor, clock: r };
+        }
+        if (len > COLLAB_LIMITS.maxUpdateBytes) {
+          throw limitError("orphan compact tombstone exceeds delta limit");
+        }
+        text = "x".repeat(len);
+      } else {
+        text = node.text;
+        if (startClock <= r) {
+          const trim = r - startClock + 1;
+          text = sliceCp(text, trim);
+          startClock = r + 1;
+          origin = { actor: node.actor, clock: r };
+        }
       }
       inserts.push({ actor: node.actor, startClock, origin, text, deleted: false });
       if (node.deleted) {
@@ -436,7 +539,6 @@ export class RgaDoc {
         if (this.runs.length + this.pendingInserts.length + 1 > MAX_RUNS) {
           throw limitError("run limit exceeded");
         }
-        bumpMapMax(this.sv, actor, startClock + len - 1);
         const before = located.before;
         if (before) {
           const loc = this.findId(before);
@@ -445,6 +547,7 @@ export class RgaDoc {
         } else {
           this.insertNodeAtStart(makeNode(actor, startClock, null, text, false, len));
         }
+        bumpMapMax(this.sv, actor, startClock + len - 1);
         this.addSeenRange(actor, startClock, startClock + len - 1);
         this.liveLen += len;
         this.applyPendingDeletesToNewRange(actor, startClock, startClock + len - 1);
@@ -495,20 +598,20 @@ export class RgaDoc {
     origin: CollabId | null,
     text: string,
     deleted: boolean,
-  ): void {
+    fullLen: number = cpLength(text),
+  ): Array<[number, number]> {
     if (actor < 1 || actor > MAX_U32) throw badInput("run actor must be >= 1");
     if (startClock < 1 || startClock > MAX_U32) throw badInput("run startClock must be >= 1");
-    const fullLen = cpLength(text);
-    if (fullLen < 1) return;
+    if (fullLen < 1) return [];
     if (startClock + fullLen - 1 > MAX_U32) throw limitError("run clock range overflows u32");
 
     // Build unseen chunks (honest updates are fully unseen or fully duplicate; this also
     // tolerates partially overlapping/duplicated deltas).
     const chunks: Array<{ start: number; text: string; origin: CollabId | null; len: number }> = [];
     if (!this.rangeAnySeen(actor, startClock, startClock + fullLen - 1)) {
-      chunks.push({ start: startClock, text, origin: cloneOrig(origin), len: fullLen });
+      chunks.push({ start: startClock, text: deleted ? "" : text, origin: cloneOrig(origin), len: fullLen });
     } else {
-      const chars = Array.from(text);
+      const chars = deleted ? null : Array.from(text);
       let pos = 0;
       while (pos < fullLen) {
         const clock = startClock + pos;
@@ -525,7 +628,7 @@ export class RgaDoc {
             : { actor, clock: startClock + pos - 1 };
         chunks.push({
           start: chunkStart,
-          text: chars.slice(pos, runEnd).join(""),
+          text: chars ? chars.slice(pos, runEnd).join("") : "",
           origin: chunkOrigin,
           len: runEnd - pos,
         });
@@ -533,6 +636,7 @@ export class RgaDoc {
       }
     }
 
+    const insertedRanges: Array<[number, number]> = [];
     for (const chunk of chunks) {
       const endClock = chunk.start + chunk.len - 1;
       if (chunk.origin) {
@@ -540,7 +644,10 @@ export class RgaDoc {
         if (!loc) {
           if (this.hasPendingInsertOverlap(actor, chunk.start, endClock)) continue;
           if (this.pendingInserts.length >= MAX_PENDING) {
-            throw limitError("pending insert limit exceeded");
+            this.pruneSeenPendingInserts();
+            if (this.pendingInserts.length >= MAX_PENDING) {
+              throw limitError("pending insert limit exceeded");
+            }
           }
           this.pendingInserts.push(
             makeNode(actor, chunk.start, chunk.origin, chunk.text, deleted, chunk.len),
@@ -553,30 +660,74 @@ export class RgaDoc {
         const node = makeNode(actor, chunk.start, null, chunk.text, deleted, chunk.len);
         this.insertNodeAtStart(node);
       }
+      insertedRanges.push([chunk.start, endClock]);
       this.addSeenRange(actor, chunk.start, endClock);
       if (!deleted) this.liveLen += chunk.len;
       this.applyPendingDeletesToNewRange(actor, chunk.start, endClock);
     }
+    return insertedRanges;
+  }
+
+  private rangeAllSeen(actor: number, start: number, end: number): boolean {
+    if (start > end) return true;
+    const merged = this.seen.get(actor);
+    if (!merged || merged.length === 0) return false;
+    let lo = 0;
+    let hi = merged.length - 1;
+    let cand = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (merged[mid]![0] <= start) {
+        cand = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return cand >= 0 && merged[cand]![1] >= end;
+  }
+
+  private pruneSeenPendingInserts(): void {
+    if (this.pendingInserts.length === 0) return;
+    this.pendingInserts = this.pendingInserts.filter(
+      (p) => !this.rangeAllSeen(p.actor, p.startClock, nodeEnd(p)),
+    );
   }
 
   private rangeAnySeen(actor: number, start: number, end: number): boolean {
     const merged = this.seen.get(actor);
-    if (!merged) return false;
-    for (const [s, e] of merged) {
-      if (s > end) return false;
-      if (e >= start) return true;
+    if (!merged || merged.length === 0) return false;
+    let lo = 0;
+    let hi = merged.length - 1;
+    let cand = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (merged[mid]![1] >= start) {
+        cand = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
     }
-    return false;
+    return cand >= 0 && merged[cand]![0] <= end;
   }
 
   private hasPendingInsertOverlap(actor: number, start: number, end: number): boolean {
     for (const p of this.pendingInserts) {
-      if (p.actor === actor && p.startClock <= end && nodeEnd(p) >= start) return true;
+      if (
+        p.actor === actor &&
+        p.startClock <= end &&
+        nodeEnd(p) >= start &&
+        !this.rangeAllSeen(p.actor, p.startClock, nodeEnd(p))
+      ) {
+        return true;
+      }
     }
     return false;
   }
 
   private insertNodeAtStart(node: RgaNode): void {
+    if (this.runs.length + 1 > MAX_RUNS) throw limitError('run limit exceeded');
     let idx = 0;
     while (idx < this.runs.length) {
       const next = this.runs[idx]!;
@@ -593,11 +744,15 @@ export class RgaDoc {
     node: RgaNode,
   ): void {
     const originNode = this.runs[originIndex]!;
+    const willSplit = originOffset + 1 < originNode.len;
+    if (this.runs.length + (willSplit ? 2 : 1) > MAX_RUNS) throw limitError("run limit exceeded");
     let insertIndex: number;
-    if (originOffset + 1 < originNode.len) {
+    if (willSplit) {
       // Split the origin run so the origin char is the last code point of its left part.
       const rightStart = originNode.startClock + originOffset + 1;
-      const { left, right, leftLen } = splitAtCp(originNode.text, originOffset + 1);
+      const { left, right, leftLen } = originNode.deleted
+        ? { left: "", right: "", leftLen: originOffset + 1 }
+        : splitAtCp(originNode.text, originOffset + 1);
       const rightLen = originNode.len - leftLen;
       const rightNode: RgaNode = {
         actor: originNode.actor,
@@ -623,7 +778,6 @@ export class RgaDoc {
       }
     }
     this.runs.splice(insertIndex, 0, node);
-    if (this.runs.length > MAX_RUNS) throw limitError("run limit exceeded");
   }
 
   private insertNodeResolved(node: RgaNode): void {
@@ -641,41 +795,94 @@ export class RgaDoc {
 
   private addPendingDelete(actor: number, start: number, end: number): void {
     if (start > end) return;
-    if (this.pendingDeletes.length >= MAX_PENDING) throw limitError("pending delete limit exceeded");
+    const mergesExisting = this.pendingDeletes.some(
+      (r) => r.actor === actor && r.endClock + 1 >= start && r.startClock <= end + 1,
+    );
+    if (!mergesExisting && this.pendingDeletes.length >= MAX_PENDING) {
+      throw limitError("pending delete limit exceeded");
+    }
     this.pendingDeletes.push({ actor, startClock: start, endClock: end });
     this.pendingDeletes = normalizeRanges(this.pendingDeletes);
   }
 
-  private applyDeleteRange(actor: number, start: number, end: number): void {
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
-      throw badInput("invalid delete range");
+  private pendingInsertOverlaps(actor: number, start: number, end: number): Array<[number, number]> {
+    const out: Array<[number, number]> = [];
+    for (const p of this.pendingInserts) {
+      if (p.actor === actor && p.startClock <= end && nodeEnd(p) >= start) {
+        out.push([Math.max(p.startClock, start), Math.min(nodeEnd(p), end)]);
+      }
     }
-    if (end > MAX_U32) throw limitError("delete range overflows u32");
-    const covered = this.markClockRange(actor, start, end);
-    covered.sort((a, b) => a[0] - b[0]);
-    // Any uncovered part references a clock not present yet. Keep it pending when it is in the
-    // future (clock > sv) or belongs to a buffered pending insert; otherwise it is a tombstone
-    // already elided by a GC checkpoint and can be ignored.
-    const seen = this.sv.get(actor) ?? 0;
-    const uncovered: Array<[number, number]> = [];
-    let cursor = start;
-    for (const [lo, hi] of covered) {
-      if (lo > cursor) uncovered.push([cursor, lo - 1]);
-      if (hi + 1 > cursor) cursor = hi + 1;
+    out.sort((a, b) => a[0] - b[0]);
+    return out;
+  }
+
+  private recordUncoveredDelete(actor: number, uStart: number, uEnd: number, seen: number): void {
+    // Keep uncovered clocks strictly beyond sv[actor], and trim clocks <= sv[actor] to only
+    // buffered pending inserts so GC-elided tombstones behave identically in TS and Rust WASM.
+    if (uStart <= seen) {
+      const overlaps = this.pendingInsertOverlaps(actor, uStart, Math.min(uEnd, seen));
+      for (const [ovS, ovE] of overlaps) {
+        this.addPendingDelete(actor, ovS, ovE);
+      }
     }
-    if (cursor <= end) uncovered.push([cursor, end]);
-    for (const [uStart, uEnd] of uncovered) {
-      if (uEnd > seen || this.intersectsPendingInserts(actor, uStart, uEnd)) {
-        this.addPendingDelete(actor, uStart, uEnd);
+    if (uEnd > seen && seen < MAX_U32) {
+      this.addPendingDelete(actor, Math.max(uStart, seen + 1), uEnd);
+    }
+  }
+
+  private applyDeleteRangesBatch(ranges: ReadonlyArray<DeleteRange>): void {
+    if (ranges.length === 0) return;
+    const byActor = new Map<number, DeleteRange[]>();
+    for (const r of ranges) {
+      if (
+        !Number.isInteger(r.startClock) ||
+        !Number.isInteger(r.endClock) ||
+        r.startClock < 1 ||
+        r.endClock < r.startClock
+      ) {
+        throw badInput("invalid delete range");
+      }
+      if (r.endClock > MAX_U32) throw limitError("delete range overflows u32");
+      let list = byActor.get(r.actor);
+      if (!list) {
+        list = [];
+        byActor.set(r.actor, list);
+      }
+      list.push(r);
+    }
+    for (const [actor, rawRanges] of byActor) {
+      const merged = normalizeRanges(rawRanges);
+      const covered: Array<[number, number]> = [];
+      for (const r of merged) {
+        const part = this.markClockRange(actor, r.startClock, r.endClock);
+        for (const c of part) covered.push(c);
+      }
+      covered.sort((a, b) => a[0] - b[0]);
+      const seen = this.sv.get(actor) ?? 0;
+      let ci = 0;
+      for (const r of merged) {
+        while (ci < covered.length && covered[ci]![1] < r.startClock) {
+          ci += 1;
+        }
+        let cursor = r.startClock;
+        let k = ci;
+        while (k < covered.length && covered[k]![0] <= r.endClock) {
+          const [lo, hi] = covered[k]!;
+          if (lo > cursor) {
+            this.recordUncoveredDelete(actor, cursor, lo - 1, seen);
+          }
+          if (hi + 1 > cursor) cursor = hi + 1;
+          k += 1;
+        }
+        if (cursor <= r.endClock) {
+          this.recordUncoveredDelete(actor, cursor, r.endClock, seen);
+        }
       }
     }
   }
 
-  private intersectsPendingInserts(actor: number, start: number, end: number): boolean {
-    for (const p of this.pendingInserts) {
-      if (p.actor === actor && p.startClock <= end && nodeEnd(p) >= start) return true;
-    }
-    return false;
+  private applyDeleteRange(actor: number, start: number, end: number): void {
+    this.applyDeleteRangesBatch([{ actor, startClock: start, endClock: end }]);
   }
 
   private markClockRange(actor: number, start: number, end: number): Array<[number, number]> {
@@ -683,6 +890,8 @@ export class RgaDoc {
     if (this.runs.length === 0) return covered;
     const out: RgaNode[] = [];
     let changed = false;
+    let totalExtraSplits = 0;
+    let liveDelta = 0;
     for (const node of this.runs) {
       const nEnd = nodeEnd(node);
       if (node.actor !== actor || nEnd < start || node.startClock > end) {
@@ -692,10 +901,14 @@ export class RgaDoc {
       changed = true;
       const lo = Math.max(start, node.startClock);
       const hi = Math.min(end, nEnd);
+      totalExtraSplits += (lo > node.startClock ? 1 : 0) + (hi < nEnd ? 1 : 0);
+      if (this.runs.length + totalExtraSplits > MAX_RUNS) {
+        throw limitError('run limit exceeded');
+      }
       covered.push([lo, hi]);
       if (lo > node.startClock) {
         const leftLen = lo - node.startClock;
-        const { left } = splitAtCp(node.text, leftLen);
+        const left = node.deleted ? "" : splitAtCp(node.text, leftLen).left;
         out.push({
           actor: node.actor,
           startClock: node.startClock,
@@ -707,9 +920,6 @@ export class RgaDoc {
       }
       const midStart = lo;
       const midLen = hi - lo + 1;
-      const { left: beforeMid, right: afterMid } = splitAtCp(node.text, lo - node.startClock);
-      void beforeMid;
-      const midText = sliceCp(afterMid, 0, midLen);
       out.push({
         actor: node.actor,
         startClock: midStart,
@@ -717,14 +927,14 @@ export class RgaDoc {
           lo === node.startClock
             ? cloneOrig(node.origin)
             : { actor: node.actor, clock: lo - 1 },
-        text: midText,
+        text: "",
         len: midLen,
         deleted: true,
       });
-      if (!node.deleted) this.liveLen -= midLen;
+      if (!node.deleted) liveDelta += midLen;
       if (hi < nEnd) {
         const rightLen = nEnd - hi;
-        const rightText = sliceCp(node.text, hi - node.startClock + 1);
+        const rightText = node.deleted ? "" : sliceCp(node.text, hi - node.startClock + 1);
         out.push({
           actor: node.actor,
           startClock: hi + 1,
@@ -735,7 +945,10 @@ export class RgaDoc {
         });
       }
     }
-    if (changed) this.runs = out;
+    if (changed) {
+      this.liveLen -= liveDelta;
+      this.runs = out;
+    }
     return covered;
   }
 
@@ -811,51 +1024,229 @@ export class RgaDoc {
     return null;
   }
 
-  /** Retry buffered inserts whose origins have arrived. */
+  /** Retry buffered inserts whose origins have arrived in O(P log P) via origin-indexed min-heap BFS. */
   flushPending(): void {
-    let progress = true;
-    while (progress && this.pendingInserts.length > 0) {
-      progress = false;
-      this.pendingInserts.sort((a, b) => compareIds(a.actor, a.startClock, b.actor, b.startClock));
-      const remaining: RgaNode[] = [];
-      for (const node of this.pendingInserts) {
-        if (!node.origin || this.findId(node.origin)) {
-          this.insertNodeResolved(node);
-          progress = true;
-        } else {
-          remaining.push(node);
+    const pending = this.pendingInserts;
+    if (pending.length === 0) return;
+    this.pendingInserts = [];
+
+    // Build per-actor sorted interval lookup for O(log R) initial origin checks, plus O(1)
+    // single-clock sets and small multi-clock lists strictly for actually inserted ranges.
+    const initialByActor = new Map<number, Array<[number, number]>>();
+    for (const r of this.runs) {
+      let arr = initialByActor.get(r.actor);
+      if (!arr) {
+        arr = [];
+        initialByActor.set(r.actor, arr);
+      }
+      arr.push([r.startClock, nodeEnd(r)]);
+    }
+    for (const arr of initialByActor.values()) {
+      if (arr.length > 1) arr.sort((a, b) => a[0] - b[0]);
+    }
+    const newSinglesByActor = new Map<number, Set<number>>();
+    const newMultiByActor = new Map<number, Array<[number, number]>>();
+    const hasOriginId = (orig: CollabId): boolean => {
+      const singles = newSinglesByActor.get(orig.actor);
+      if (singles && singles.has(orig.clock)) return true;
+      const multis = newMultiByActor.get(orig.actor);
+      if (multis) {
+        for (let i = 0; i < multis.length; i += 1) {
+          const iv = multis[i]!;
+          if (orig.clock >= iv[0] && orig.clock <= iv[1]) return true;
         }
       }
-      this.pendingInserts = remaining;
+      const arr = initialByActor.get(orig.actor);
+      if (!arr) return false;
+      let lo = 0;
+      let hi = arr.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const iv = arr[mid]!;
+        if (orig.clock < iv[0]) hi = mid - 1;
+        else if (orig.clock > iv[1]) lo = mid + 1;
+        else return true;
+      }
+      return false;
+    };
+    const markLiveInterval = (actor: number, start: number, end: number): void => {
+      if (start === end) {
+        let s = newSinglesByActor.get(actor);
+        if (!s) {
+          s = new Set();
+          newSinglesByActor.set(actor, s);
+        }
+        s.add(start);
+        return;
+      }
+      let arr = newMultiByActor.get(actor);
+      if (!arr) {
+        arr = [];
+        newMultiByActor.set(actor, arr);
+      }
+      arr.push([start, end]);
+    };
+
+    const heap: RgaNode[] = [];
+    const heapPush = (item: RgaNode): void => {
+      let idx = heap.length;
+      heap.push(item);
+      while (idx > 0) {
+        const parent = (idx - 1) >>> 1;
+        if (
+          compareIds(
+            heap[idx]!.actor,
+            heap[idx]!.startClock,
+            heap[parent]!.actor,
+            heap[parent]!.startClock,
+          ) >= 0
+        ) {
+          break;
+        }
+        const tmp = heap[parent]!;
+        heap[parent] = heap[idx]!;
+        heap[idx] = tmp;
+        idx = parent;
+      }
+    };
+    const heapPop = (): RgaNode => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let idx = 0;
+        const len = heap.length;
+        while (true) {
+          const left = idx * 2 + 1;
+          const right = left + 1;
+          let smallest = idx;
+          if (
+            left < len &&
+            compareIds(
+              heap[left]!.actor,
+              heap[left]!.startClock,
+              heap[smallest]!.actor,
+              heap[smallest]!.startClock,
+            ) < 0
+          ) {
+            smallest = left;
+          }
+          if (
+            right < len &&
+            compareIds(
+              heap[right]!.actor,
+              heap[right]!.startClock,
+              heap[smallest]!.actor,
+              heap[smallest]!.startClock,
+            ) < 0
+          ) {
+            smallest = right;
+          }
+          if (smallest === idx) break;
+          const tmp = heap[smallest]!;
+          heap[smallest] = heap[idx]!;
+          heap[idx] = tmp;
+          idx = smallest;
+        }
+      }
+      return top;
+    };
+
+    const blockedByActor = new Map<number, Map<number, RgaNode[]>>();
+    const addBlocked = (node: RgaNode): void => {
+      const orig = node.origin!;
+      let byClock = blockedByActor.get(orig.actor);
+      if (!byClock) {
+        byClock = new Map();
+        blockedByActor.set(orig.actor, byClock);
+      }
+      let list = byClock.get(orig.clock);
+      if (!list) {
+        list = [];
+        byClock.set(orig.clock, list);
+      }
+      list.push(node);
+    };
+    const unlockRange = (actor: number, start: number, end: number): void => {
+      const byClock = blockedByActor.get(actor);
+      if (!byClock || byClock.size === 0) return;
+      if (end - start <= byClock.size) {
+        for (let c = start; c <= end; c += 1) {
+          const list = byClock.get(c);
+          if (list) {
+            byClock.delete(c);
+            for (const child of list) heapPush(child);
+          }
+        }
+      } else {
+        for (const [c, list] of Array.from(byClock.entries())) {
+          if (c >= start && c <= end) {
+            byClock.delete(c);
+            for (const child of list) heapPush(child);
+          }
+        }
+      }
+      if (byClock.size === 0) blockedByActor.delete(actor);
+    };
+
+    for (const node of pending) {
+      const end = nodeEnd(node);
+      if (this.rangeAllSeen(node.actor, node.startClock, end)) continue;
+      if (!node.origin || hasOriginId(node.origin)) {
+        heapPush(node);
+      } else {
+        addBlocked(node);
+      }
+    }
+
+    while (heap.length > 0) {
+      const node = heapPop();
+      const end = nodeEnd(node);
+      if (this.rangeAllSeen(node.actor, node.startClock, end)) continue;
+      if (node.origin && !hasOriginId(node.origin)) {
+        addBlocked(node);
+        continue;
+      }
+      let inserted: Array<[number, number]>;
+      if (!this.rangeAnySeen(node.actor, node.startClock, end)) {
+        this.insertNodeResolved(node);
+        inserted = [[node.startClock, end]];
+      } else {
+        inserted = this.applyInsertWire(
+          node.actor,
+          node.startClock,
+          node.origin,
+          node.text,
+          node.deleted,
+          node.len,
+        );
+      }
+      for (const [insStart, insEnd] of inserted) {
+        markLiveInterval(node.actor, insStart, insEnd);
+        unlockRange(node.actor, insStart, insEnd);
+      }
+    }
+
+    for (const byClock of blockedByActor.values()) {
+      for (const list of byClock.values()) {
+        for (const node of list) {
+          this.pendingInserts.push(node);
+        }
+      }
     }
   }
 
   /** Apply/strip pending deletes that now overlap existing runs; keep only uncovered future/pending ones. */
   private prunePendingDeletes(): void {
     if (this.pendingDeletes.length === 0) return;
-    const next: DeleteRange[] = [];
-    for (const range of this.pendingDeletes) {
-      const covered = this.markClockRange(range.actor, range.startClock, range.endClock);
-      covered.sort((a, b) => a[0] - b[0]);
-      const seen = this.sv.get(range.actor) ?? 0;
-      let cursor = range.startClock;
-      const remainders: Array<[number, number]> = [];
-      for (const [lo, hi] of covered) {
-        if (lo > cursor) remainders.push([cursor, lo - 1]);
-        if (hi + 1 > cursor) cursor = hi + 1;
-      }
-      if (cursor <= range.endClock) remainders.push([cursor, range.endClock]);
-      for (const [uStart, uEnd] of remainders) {
-        if (uEnd > seen || this.intersectsPendingInserts(range.actor, uStart, uEnd)) {
-          next.push({ actor: range.actor, startClock: uStart, endClock: uEnd });
-        }
-      }
-    }
-    this.pendingDeletes = normalizeRanges(next);
+    const ranges = this.pendingDeletes;
+    this.pendingDeletes = [];
+    this.applyDeleteRangesBatch(ranges);
   }
 
   finalize(): void {
     this.flushPending();
+    this.pruneSeenPendingInserts();
     this.prunePendingDeletes();
     this.pendingDeletes = normalizeRanges(this.pendingDeletes);
     this.canonicalize();
@@ -883,7 +1274,7 @@ export class RgaDoc {
         cur.origin.actor === prev.actor &&
         cur.origin.clock === prevEnd
       ) {
-        prev.text += cur.text;
+        if (!prev.deleted) prev.text += cur.text;
         prev.len += cur.len;
       } else {
         out.push(cur);

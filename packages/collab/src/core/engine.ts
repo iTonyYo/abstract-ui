@@ -102,6 +102,7 @@ export interface CollabWasmExports {
   dealloc: (ptr: number, len: number) => void;
   out_ptr: () => number;
   out_len: () => number;
+  clear_out?: () => void;
   last_error_code: () => number;
   op_create_state: () => number;
   op_apply_update: (sPtr: number, sLen: number, uPtr: number, uLen: number) => number;
@@ -177,6 +178,8 @@ export function encodeLocalEditsPayload(edits: ReadonlyArray<LocalTextEdit>): Ui
   return payload;
 }
 
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 export function createWasmCollabEngine(exports: CollabWasmExports): CollabTextEngine {
   const mem = () => new Uint8Array(exports.memory.buffer);
   const call = (
@@ -202,6 +205,11 @@ export function createWasmCollabEngine(exports: CollabWasmExports): CollabTextEn
       }
       return outLen === 0 ? new Uint8Array(0) : mem().slice(outPtr, outPtr + outLen);
     } finally {
+      try {
+        exports.clear_out?.();
+      } catch {
+        // ignore clear failure after trap
+      }
       for (const h of handles) {
         try {
           exports.dealloc(h.ptr, Math.max(1, h.len));
@@ -220,7 +228,7 @@ export function createWasmCollabEngine(exports: CollabWasmExports): CollabTextEn
       call((h) => exports.op_apply_update(h[0]!.ptr, h[0]!.len, h[1]!.ptr, h[1]!.len), [s, u]),
     projectText: (s) => {
       const bytes = call((h) => exports.op_project_text(h[0]!.ptr, h[0]!.len), [s]);
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return utf8Decoder.decode(bytes);
     },
     stateVector: (s) => call((h) => exports.op_state_vector(h[0]!.ptr, h[0]!.len), [s]),
     encodeDeltaSince: (s, sv) =>
@@ -264,7 +272,14 @@ export function wrapDegradingCollabEngine(
     try {
       return fn();
     } catch (err) {
-      if (err instanceof CollabCoreError && err.code === "BAD_INPUT") throw err;
+      if (
+        err instanceof CollabCoreError &&
+        (err.code === "BAD_INPUT" ||
+          err.code === "UPDATE_TOO_LARGE" ||
+          err.code === "MESSAGE_TOO_LARGE")
+      ) {
+        throw err;
+      }
       degraded = true;
       onTrap(err);
       return fallback();

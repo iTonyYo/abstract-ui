@@ -141,7 +141,7 @@ export class ByteReader {
 }
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Encode a JS string as strict UTF-8 (rejects lone surrogates). */
 export function encodeUtf8(text: string): Uint8Array {
