@@ -253,6 +253,42 @@ export const OFFICIAL_ELEMENT_MANIFESTS: ReadonlyArray<ElementManifest> = [
     },
   },
   {
+    id: 'qipao.mermaid',
+    version: '1.0.0',
+    name: 'Mermaid 图表',
+    description: '标准 Mermaid 代码块在隔离沙箱内渲染手绘风与经典锐利图表，支持双栏编辑、左右互换与 SVG/PNG 导出。',
+    icon: 'mermaid',
+    category: 'basic',
+    defaultEnabled: true,
+    runtimeTier: 'sandbox',
+    resourceClass: 'light',
+    guestViewerPolicy: 'auto',
+    matchers: {
+      fences: ['mermaid', 'mmd'],
+    },
+    insertCommands: [
+      {
+        id: 'insert:mermaid',
+        label: '插入 Mermaid 图表',
+        description: '插入标准 ```mermaid 流程图/时序图/架构图',
+        keywords: ['mermaid', 'diagram', 'flowchart', 'sequence', '流程图', '时序图', '架构图'],
+        kind: 'action',
+      },
+    ],
+    searchAliases: ['@mermaid', '@流程图', '@时序图', '@架构图', '@diagram'],
+    entries: {
+      viewer: { path: '/element-sandbox/mermaid/index.html' },
+      editor: { path: '/element-sandbox/mermaid/index.html' },
+    },
+    capabilities: {
+      canEdit: true,
+      canExport: true,
+      canCapturePoster: true,
+      supportsThreeStateExpand: true,
+    },
+    runtimeArtifacts: {},
+  },
+  {
     id: 'qipao.model3d',
     version: '1.0.0',
     name: '3D / CAD / 点云检视器',

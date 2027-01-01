@@ -46,11 +46,13 @@ export interface ElementArtifactResolver {
   verifyIntegrity?(bytes: ArrayBuffer, expectedIntegrity: string): Promise<boolean>;
 }
 
+const VALID_SRI_SHA256_RE = /^sha256-[A-Za-z0-9+/=]{44}$/;
+
 export const DefaultElementArtifactResolver: ElementArtifactResolver = {
   resolve: (_elementId, descriptor) => descriptor.path,
   async verifyIntegrity(bytes, expectedIntegrity) {
-    if (!expectedIntegrity || !expectedIntegrity.startsWith('sha256-')) return true;
-    if (typeof crypto === 'undefined' || !crypto.subtle) return true;
+    if (!expectedIntegrity || !VALID_SRI_SHA256_RE.test(expectedIntegrity)) return false;
+    if (typeof crypto === 'undefined' || !crypto.subtle) return false;
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     let bin = '';
     for (let i = 0; i < digest.byteLength; i += 1) bin += String.fromCharCode(digest[i]!);
@@ -67,6 +69,21 @@ export interface ElementSubAnnotationRequest {
   anchorRect?: { top: number; left: number; width: number; height: number };
 }
 
+export interface ElementRenderStatus {
+  ready: boolean;
+  fingerprint?: string;
+  mirrorDataUrl?: string | null;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  error?: { message: string; line?: number; col?: number } | null;
+}
+
+export interface ElementCommandAction {
+  action: string;
+  payload?: Record<string, unknown>;
+  nonce: number;
+}
+
 export interface SandboxElementMountProps {
   elementId: string;
   slug: string;
@@ -78,12 +95,17 @@ export interface SandboxElementMountProps {
   allowedAssetRefs: ReadonlyArray<string>;
   readOnly: boolean;
   isGuest: boolean;
+  isProtected?: boolean;
   viewMode: ElementViewMode;
   theme: ThemeTokenSnapshot;
   sandboxOrigin?: string;
   privateConfig?: Record<string, unknown>;
   focusAnnotationMeta?: Record<string, unknown> | null;
   focusAnnotationNonce?: number;
+  mirrorPosterSrc?: string | null;
+  commandAction?: ElementCommandAction | null;
+  onRenderStatus?: (status: ElementRenderStatus) => void;
+  onPreferredHeight?: (height: number) => void;
   onCommitPayload: (nextPayload: ElementBlockPayload, undoKind?: 'typing' | 'boundary', coalesceKey?: string) => void;
   onRequestViewMode: (mode: ElementViewMode) => void;
   onRequestDelete?: () => void;
@@ -96,6 +118,7 @@ export interface ElementHostController {
   enabledElements?: ReadonlySet<string>;
   elementViewModes?: Readonly<Record<string, ElementViewMode>>;
   isGuest?: boolean;
+  isProtected?: boolean;
   sandboxOrigin?: string;
   privateElementConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   entitlements?: EntitlementProvider;
@@ -104,6 +127,8 @@ export interface ElementHostController {
   onRequestSubAnnotation?: (req: ElementSubAnnotationRequest) => void;
   onActiveElementChange?: (elementId: string | null) => void;
   onToast?: (message: string) => void;
+  /** Optional host-level scope guard checking whether an asset reference belongs to the active doc/share. */
+  isAssetRefAllowed?: (assetRef: string) => boolean | Promise<boolean>;
   /** Host-injected renderer for isolated Tier-2 `<iframe sandbox="allow-scripts">` elements. */
   renderSandboxElement?: (props: SandboxElementMountProps) => unknown;
 }
@@ -122,6 +147,7 @@ export interface BridgeInitMessage {
   mode: 'viewer' | 'editor';
   readOnly: boolean;
   isGuest: boolean;
+  isProtected?: boolean;
   viewMode: ElementViewMode;
   theme: ThemeTokenSnapshot;
   payload: ElementBlockPayload;
@@ -133,6 +159,7 @@ export type BridgeHostEvent =
   | { type: 'theme:changed'; theme: ThemeTokenSnapshot }
   | { type: 'state:remoteUpdated'; payload: ElementBlockPayload }
   | { type: 'viewMode:changed'; viewMode: ElementViewMode }
+  | { type: 'command:action'; action: string; payload?: Record<string, unknown> }
   | { type: 'lifecycle:capturePoster'; requestId: string }
   | { type: 'lifecycle:focusAnnotation'; meta: Record<string, unknown> };
 
@@ -143,6 +170,8 @@ export type BridgeRpcMethod =
   | 'host.runtime.fetchArtifact'
   | 'host.ui.requestViewMode'
   | 'host.ui.reportPreferredHeight'
+  | 'host.ui.renderStatus'
+  | 'host.ui.exportFile'
   | 'host.ui.requestDownloadAsset'
   | 'host.ui.toast'
   | 'host.annotations.requestSubAnnotation'
