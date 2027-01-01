@@ -200,14 +200,15 @@ const LetItBePublicPiece = ({
               </PaddingBox>
             </div>
 
-            <div
+            <button
+              type="button"
               className="unselectable btn-copy"
               onClick={() => {
                 void copyText(publicUrl);
               }}
             >
               <InlineXyCenter>复制链接</InlineXyCenter>
-            </div>
+            </button>
           </Expanded2ColsLayout>
         </RoundCornerExpandedMask>
       </PaddingBox>
@@ -266,8 +267,10 @@ const LetItBePublicPiece = ({
 
           <ExpandedBlockRadioChoice
             value="public-with-password"
+            aria-disabled="true"
+            tabIndex={-1}
             onClick={() => {
-              // toggleAccessCodeSetupPanelVisible(true);
+              // Access-code setup panel not yet enabled.
             }}
           >
             {`访问码${!isEmpty(accessCode) ? `：${accessCode}` : ''}`}

@@ -3,7 +3,7 @@
 
   position: absolute;
   top: 0;
-  right: 0;
+  inset-inline-end: 0;
   width: 30px;
   height: 30px;
 }
@@ -16,10 +16,22 @@
   position: relative;
 }
 
-.btn-close-piece-window:hover .circle {
-  background: #ea514e;
+.btn-close-piece-window:hover .circle,
+.btn-close-piece-window:focus-visible .circle {
+  background: #f87171;
 }
 
-.btn-close-piece-window:hover .icon {
+.btn-close-piece-window:hover .icon,
+.btn-close-piece-window:focus-visible .icon {
   visibility: visible;
+}
+
+@media (hover: none) {
+  .btn-close-piece-window .circle {
+    background: #e4e4e7;
+  }
+
+  .btn-close-piece-window .icon {
+    visibility: visible;
+  }
 }

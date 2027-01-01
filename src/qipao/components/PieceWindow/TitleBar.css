@@ -11,8 +11,10 @@
   touch-action: none;
 }
 
-.title-bar:hover .circle {
-  background: #444646;
+@media (hover: hover) {
+  .title-bar:hover .btn-close-piece-window:not(:hover):not(:focus-visible) .circle {
+    background: #444646;
+  }
 }
 
 .title-bar .piece-name {

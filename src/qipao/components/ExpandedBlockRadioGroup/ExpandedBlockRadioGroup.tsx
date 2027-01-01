@@ -38,6 +38,7 @@ const ExpandedBlockRadioGroup = ({
   className = '',
   style,
   role = 'radiogroup',
+  onKeyDown: callerOnKeyDown,
   ...restProps
 }: ExpandedBlockRadioGroupProps) => {
   const isGrid = columns > 1;
@@ -59,30 +60,90 @@ const ExpandedBlockRadioGroup = ({
       )}
       style={gridStyle}
       {...restProps}
+      onKeyDown={(e) => {
+        callerOnKeyDown?.(e);
+        if (
+          e.defaultPrevented ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey ||
+          e.nativeEvent.isComposing ||
+          e.keyCode === 229
+        ) {
+          return;
+        }
+        const rawTarget = e.target as HTMLElement | null;
+        if (
+          rawTarget &&
+          rawTarget !== e.currentTarget &&
+          !rawTarget.closest('[role="radio"]') &&
+          rawTarget.closest('input, textarea, select, [contenteditable="true"]')
+        ) {
+          return;
+        }
+        const items = Array.from(
+          e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]:not([aria-disabled="true"])'),
+        );
+        if (items.length === 0) return;
+        const curIdx = items.indexOf(document.activeElement as HTMLElement);
+        const isRtl =
+          typeof window !== 'undefined' &&
+          window.getComputedStyle(e.currentTarget).direction === 'rtl';
+        const stepFwd = (idx: number) => (idx < 0 ? 0 : (idx + 1) % items.length);
+        const stepBack = (idx: number) => (idx <= 0 ? items.length - 1 : idx - 1);
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = isRtl ? stepBack(curIdx) : stepFwd(curIdx);
+        else if (e.key === 'ArrowLeft') nextIdx = isRtl ? stepFwd(curIdx) : stepBack(curIdx);
+        else if (e.key === 'ArrowDown') nextIdx = stepFwd(curIdx);
+        else if (e.key === 'ArrowUp') nextIdx = stepBack(curIdx);
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = items.length - 1;
+        if (nextIdx < 0) return;
+        e.preventDefault();
+        const target = items[nextIdx]!;
+        target.focus();
+        const val = target.getAttribute('data-value');
+        if (val !== null && isFunction(onChange)) onChange(val);
+      }}
     >
-      {Children.map(children, (ele, idx) => {
+      {(() => {
+        const childArr = Children.toArray(children);
+        const validChoices = childArr.filter((ele) =>
+          isValidElement<ExpandedBlockRadioChoiceProps>(ele),
+        ) as Array<ReactElement<ExpandedBlockRadioChoiceProps>>;
+        const isChoiceDisabled = (c: ReactElement<ExpandedBlockRadioChoiceProps>) =>
+          c.props['aria-disabled'] === true || c.props['aria-disabled'] === 'true';
+        const enabledChoices = validChoices.filter((c) => !isChoiceDisabled(c));
+        const hasEnabledMatch = enabledChoices.some((c) => c.props.value === selected);
+        const firstEnabledChoice = enabledChoices[0];
+        return childArr.map((ele, idx) => {
         if (!isValidElement<ExpandedBlockRadioChoiceProps>(ele)) {
           return ele;
         }
         const choice = ele as ReactElement<ExpandedBlockRadioChoiceProps>;
+        const disabled = isChoiceDisabled(choice);
         const isSelected = selected === choice.props.value;
+        const isFirstEnabled = choice === firstEnabledChoice;
         const cloned = cloneElement(choice, {
           'aria-checked': isSelected,
+          tabIndex: disabled ? -1 : isSelected || (!hasEnabledMatch && isFirstEnabled) ? 0 : -1,
           className: cn(choice.props.className, {
             active: isSelected,
           }),
-          onClick: (payload) => {
-            if (isFunction(choice.props.onClick)) {
-              choice.props.onClick(
-                payload ?? {
-                  e: undefined as unknown as MouseEvent<HTMLDivElement>,
-                },
-              );
-            }
-            if (isFunction(onChange)) {
-              onChange(choice.props.value);
-            }
-          },
+          onClick: disabled
+            ? undefined
+            : (payload) => {
+                if (isFunction(choice.props.onClick)) {
+                  choice.props.onClick(
+                    payload ?? {
+                      e: undefined as unknown as MouseEvent<HTMLDivElement>,
+                    },
+                  );
+                }
+                if (isFunction(onChange)) {
+                  onChange(choice.props.value);
+                }
+              },
         });
 
         if (isGrid) {
@@ -97,7 +158,8 @@ const ExpandedBlockRadioGroup = ({
             {cloned}
           </Fragment>
         );
-      })}
+      });
+      })()}
     </div>
   );
 };

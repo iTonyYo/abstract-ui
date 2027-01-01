@@ -223,7 +223,7 @@ function handleChange({
   nextValues[index] = value;
   updateCachedValues(nextValues);
 
-  if (nextIndex === charCount) {
+  if (nextIndex === charCount && !isEmpty(value)) {
     validate({
       charCount,
       values: nextValues,

@@ -7,11 +7,20 @@ import IconClose from 'components/SvgIcon/IconClose';
 import './ButtonClosePieceWindow.css';
 
 export interface ButtonClosePieceWindowProps {
-  onClose?: MouseEventHandler<HTMLDivElement>;
+  onClose?: MouseEventHandler<HTMLButtonElement>;
+  ariaLabel?: string;
 }
 
-const ButtonClosePieceWindow = ({ onClose }: ButtonClosePieceWindowProps) => (
-  <div className="btn-close-piece-window" onClick={onClose}>
+const ButtonClosePieceWindow = ({
+  onClose,
+  ariaLabel = '关闭窗口',
+}: ButtonClosePieceWindowProps) => (
+  <button
+    type="button"
+    className="btn-close-piece-window"
+    aria-label={ariaLabel}
+    onClick={onClose}
+  >
     <XyCenter>
       <Circle size="14px">
         <XyCenter>
@@ -19,7 +28,7 @@ const ButtonClosePieceWindow = ({ onClose }: ButtonClosePieceWindowProps) => (
         </XyCenter>
       </Circle>
     </XyCenter>
-  </div>
+  </button>
 );
 
 export default ButtonClosePieceWindow;
