@@ -1,0 +1,146 @@
+:root {
+  --qm-bg: #1b1d1e;
+  --qm-surface: #232629;
+  --qm-ink: #f3f5f8;
+  --qm-muted: #9ca3af;
+  --qm-border: rgba(255, 255, 255, 0.14);
+  --qm-accent: #6aa8f8;
+  --qm-edge-label-bg: #1b1d1e;
+  --qm-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--qm-bg);
+  color: var(--qm-ink);
+  font-family: var(--qm-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+#viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y;
+  background: var(--qm-bg);
+}
+
+#viewport.is-panning {
+  cursor: grabbing;
+}
+
+#stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+#stage svg {
+  display: block;
+  overflow: visible;
+}
+
+:root[data-look="handDrawn"] #stage svg .edgeLabel rect,
+:root[data-look="handDrawn"] #stage svg .edgeLabel .labelBkg {
+  fill: var(--qm-edge-label-bg);
+  background: var(--qm-edge-label-bg);
+}
+
+:root[data-look="handDrawn"] #stage svg text {
+  font-family: var(--qm-font);
+}
+
+#empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--qm-muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+#empty-hint[hidden] {
+  display: none;
+}
+
+.qm-hud {
+  position: absolute;
+  right: max(10px, env(safe-area-inset-right));
+  bottom: max(10px, env(safe-area-inset-bottom));
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--qm-border);
+  background: color-mix(in srgb, var(--qm-surface) 82%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+.qm-hud-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--qm-ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.qm-hud-btn:hover {
+  background: color-mix(in srgb, var(--qm-ink) 12%, transparent);
+}
+
+.qm-hud-btn:focus-visible {
+  outline: 2px solid var(--qm-accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .qm-hud-btn {
+    min-width: 34px;
+    height: 32px;
+  }
+}
+
+#hud-zoom {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--qm-muted);
+  min-width: 38px;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

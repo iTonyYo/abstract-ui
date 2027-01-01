@@ -1,0 +1,11 @@
+{
+  "name": "@qipao/element-mermaid",
+  "version": "1.0.0",
+  "description": "Tier-2 sandboxed Mermaid diagram renderer (handDrawn & classic modes, 14 palettes, zero-eval CSP safe)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "mermaid": "11.17.2"
+  }
+}
