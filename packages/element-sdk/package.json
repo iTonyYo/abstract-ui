@@ -12,10 +12,13 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
-    }
+    },
+    "./wasm/mermaid_core.wasm": "./wasm/mermaid_core.wasm",
+    "./wasm/mermaid_core.wasm.sha256": "./wasm/mermaid_core.wasm.sha256"
   },
   "files": [
     "src",
+    "wasm",
     "package.json"
   ]
 }
