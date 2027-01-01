@@ -23,7 +23,26 @@ export const TAXONOMY_WASM_FORMAT_VERSION = 1;
 const NO_ID = 0xffffffff;
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const utf8LossyDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function normalizeUtf8String(s: string): string {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return utf8LossyDecoder.decode(utf8Encoder.encode(s));
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) {
+      return utf8LossyDecoder.decode(utf8Encoder.encode(s));
+    }
+  }
+  return s;
+}
 
 export type FacetQuery = RawFacetQuery;
 
@@ -46,6 +65,7 @@ interface TaxonomyWasmExports {
   dealloc: (ptr: number, len: number) => void;
   out_ptr: () => number;
   out_len: () => number;
+  clear_out?: () => void;
   last_error_code: () => number;
   idx_create: () => number;
   idx_free: (h: number) => void;
@@ -62,6 +82,24 @@ interface TaxonomyWasmExports {
   idx_facet_counts: (h: number, ptr: number, len: number) => number;
 }
 
+export type TaxonomyErrorCode = "BAD_INPUT" | "LIMIT" | "FREED" | "INTERNAL";
+
+export interface TaxonomyError extends Error {
+  taxonomyErrorCode?: TaxonomyErrorCode;
+}
+
+function createTaxonomyError(message: string, code: TaxonomyErrorCode): TaxonomyError {
+  const err: TaxonomyError = new Error(message);
+  err.taxonomyErrorCode = code;
+  return err;
+}
+
+export function isTaxonomyCallerInputError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { taxonomyErrorCode?: unknown }).taxonomyErrorCode;
+  return code === "BAD_INPUT" || code === "LIMIT" || code === "FREED";
+}
+
 function encodeStringList(chunks: Uint8Array[], list: ReadonlyArray<string>): number {
   const countBuf = new Uint8Array(4);
   new DataView(countBuf.buffer).setUint32(0, list.length, true);
@@ -69,7 +107,9 @@ function encodeStringList(chunks: Uint8Array[], list: ReadonlyArray<string>): nu
   let total = 4;
   for (const raw of list) {
     const encoded = utf8Encoder.encode(raw);
-    if (encoded.byteLength > 0xffff) throw new Error("Taxonomy query string too long");
+    if (encoded.byteLength > 0xffff) {
+      throw createTaxonomyError("Taxonomy query string too long", "LIMIT");
+    }
     const lenBuf = new Uint8Array(2);
     new DataView(lenBuf.buffer).setUint16(0, encoded.byteLength, true);
     chunks.push(lenBuf, encoded);
@@ -110,14 +150,20 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
   }
 
   function readOut(): Uint8Array {
-    const ptr = exports.out_ptr() >>> 0;
-    const len = exports.out_len() >>> 0;
-    if (len === 0) return new Uint8Array(0);
-    return new Uint8Array(exports.memory.buffer.slice(ptr, ptr + len));
+    try {
+      const ptr = exports.out_ptr() >>> 0;
+      const len = exports.out_len() >>> 0;
+      if (len === 0) return new Uint8Array(0);
+      return new Uint8Array(exports.memory.buffer.slice(ptr, ptr + len));
+    } finally {
+      exports.clear_out?.();
+    }
   }
 
   function wrapError(op: string): Error {
-    return new Error(`taxonomy wasm ${op} failed (code=${exports.last_error_code()})`);
+    const code = exports.last_error_code() >>> 0;
+    const tag: TaxonomyErrorCode = code === 1 ? "BAD_INPUT" : code === 2 ? "LIMIT" : "INTERNAL";
+    return createTaxonomyError(`taxonomy wasm ${op} failed (code=${code})`, tag);
   }
 
   function wrapHandle(handleId: number, initialDocs?: string[]): TaxonomyBitmapEngineHandle {
@@ -126,7 +172,7 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
     const docSet = new Set(docs);
 
     const ensureOpen = () => {
-      if (freed) throw new Error("RoaringTaxonomyIndex handle already freed");
+      if (freed) throw createTaxonomyError("RoaringTaxonomyIndex handle already freed", "FREED");
     };
 
     return {
@@ -170,18 +216,23 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
 
         const pathCache = new Map<string, { bytes: Uint8Array; hasPath: boolean }>();
         let lastHandle = "";
+        let lastNormHandle = "";
         let lastHandleBytes: Uint8Array | null = null;
         const internCandidates: string[] = [];
         let lastCandidateHandle = "";
 
         for (let i = 0; i < len; i++) {
           const item = bindings[i]!;
+          let normHandle: string;
           let hBytes: Uint8Array;
           if (lastHandleBytes !== null && item.handle === lastHandle) {
+            normHandle = lastNormHandle;
             hBytes = lastHandleBytes;
           } else {
-            hBytes = utf8Encoder.encode(item.handle);
+            normHandle = normalizeUtf8String(item.handle);
+            hBytes = utf8Encoder.encode(normHandle);
             lastHandle = item.handle;
+            lastNormHandle = normHandle;
             lastHandleBytes = hBytes;
           }
           let pEntry = pathCache.get(item.path);
@@ -193,8 +244,8 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
             pathCache.set(item.path, pEntry);
           }
           const pBytes = pEntry.bytes;
-          if (hBytes.byteLength > 0xffff || pBytes.byteLength > 0xffff) {
-            throw new Error("Taxonomy binding string too long");
+          if (hBytes.byteLength > 1024 || pBytes.byteLength > 1024) {
+            throw createTaxonomyError("Taxonomy binding string too long", "LIMIT");
           }
           ensureCap(pos + 4 + hBytes.byteLength + pBytes.byteLength);
           buf[pos] = hBytes.byteLength & 0xff;
@@ -208,9 +259,9 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
           buf.set(pBytes, pos);
           pos += pBytes.byteLength;
 
-          if (item.handle && pEntry.hasPath && item.handle !== lastCandidateHandle) {
-            lastCandidateHandle = item.handle;
-            internCandidates.push(item.handle);
+          if (normHandle && pEntry.hasPath && normHandle !== lastCandidateHandle) {
+            lastCandidateHandle = normHandle;
+            internCandidates.push(normHandle);
           }
         }
         const payload = buf.subarray(0, pos);
@@ -237,7 +288,7 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
       },
       unbindByDocId(docId, path) {
         ensureOpen();
-        if (docId < 0) return false;
+        if (!Number.isInteger(docId) || docId < 0 || docId >= 0xffffffff) return false;
         const pBytes = utf8Encoder.encode(path);
         const ok = withInput(pBytes, (ptr, len) =>
           exports.idx_unbind(handleId, docId >>> 0, ptr, len),
@@ -267,7 +318,7 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
       },
       docTags(docId) {
         ensureOpen();
-        if (docId < 0) return [];
+        if (!Number.isInteger(docId) || docId < 0 || docId >= 0xffffffff) return [];
         const ok = exports.idx_doc_tags(handleId, docId >>> 0);
         if (ok !== 1) throw wrapError("idx_doc_tags");
         const out = readOut();
@@ -289,11 +340,20 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
         let total = encodeFacetQueryHeader(chunks, query);
         const tail = new Uint8Array(8);
         const tailView = new DataView(tail.buffer);
-        tailView.setUint32(0, Math.max(0, Math.floor(query.offset ?? 0)) >>> 0, true);
+        const rawOffset = query.offset ?? 0;
+        const normOffset =
+          Number.isNaN(rawOffset) || rawOffset <= 0
+            ? 0
+            : rawOffset === Infinity
+              ? NO_ID
+              : Math.min(NO_ID, Math.floor(rawOffset));
+        tailView.setUint32(0, normOffset, true);
         const lim =
-          query.limit === undefined || query.limit < 0
+          query.limit === undefined || query.limit < 0 || query.limit === Infinity
             ? NO_ID
-            : Math.floor(query.limit) >>> 0;
+            : Number.isNaN(query.limit)
+              ? 0
+              : Math.min(NO_ID, Math.floor(query.limit));
         tailView.setUint32(4, lim, true);
         chunks.push(tail);
         total += 8;
@@ -335,7 +395,7 @@ function createWasmEngineFromExports(exports: TaxonomyWasmExports): TaxonomyBitm
 
   function extractSnapshotDocs(bytes: Uint8Array): string[] {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (bytes.byteLength < 20) throw new Error("QPTX snapshot truncated");
+    if (bytes.byteLength < 20) throw createTaxonomyError("QPTX snapshot truncated", "BAD_INPUT");
     const docCount = view.getUint32(8, true);
     let pos = 20;
     const docs: string[] = [];
@@ -441,40 +501,45 @@ export class RoaringTaxonomyIndex {
     options?: RoaringTaxonomyIndexOptions,
   ): RoaringTaxonomyIndex {
     const index = RoaringTaxonomyIndex.create(options);
-    const paths: string[] = [];
-    const collectPaths = (node: TaxonomyTrie["root"]) => {
-      if (node.children.size === 0) return;
-      if (node.children.size === 1) {
-        for (const child of node.children.values()) {
+    try {
+      const paths: string[] = [];
+      const collectPaths = (node: TaxonomyTrie["root"]) => {
+        if (node.children.size === 0) return;
+        if (node.children.size === 1) {
+          for (const child of node.children.values()) {
+            paths.push(child.path);
+            collectPaths(child);
+          }
+          return;
+        }
+        const children = Array.from(node.children.values()).sort((a, b) =>
+          a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
+        );
+        for (let i = 0; i < children.length; i++) {
+          const child = children[i]!;
           paths.push(child.path);
           collectPaths(child);
         }
-        return;
+      };
+      collectPaths(trie.root);
+      if (paths.length > 0) {
+        index.inner.ensurePaths(paths);
       }
-      const children = Array.from(node.children.values()).sort((a, b) =>
-        a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
-      );
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i]!;
-        paths.push(child.path);
-        collectPaths(child);
+      const bindings: Array<{ handle: string; path: string }> = [];
+      for (const [resourceId, resPaths] of trie.resourcePaths.entries()) {
+        for (const path of resPaths) {
+          bindings.push({ handle: resourceId, path });
+        }
       }
-    };
-    collectPaths(trie.root);
-    if (paths.length > 0) {
-      index.inner.ensurePaths(paths);
-    }
-    const bindings: Array<{ handle: string; path: string }> = [];
-    for (const [resourceId, resPaths] of trie.resourcePaths.entries()) {
-      for (const path of resPaths) {
-        bindings.push({ handle: resourceId, path });
+      if (bindings.length > 0) {
+        index.inner.bindBatch(bindings);
+        index.docHandles = index.inner.getDocs();
       }
+      return index;
+    } catch (err) {
+      index.dispose();
+      throw err;
     }
-    if (bindings.length > 0) {
-      index.inner.bindBatch(bindings);
-      index.docHandles = index.inner.getDocs();
-    }
-    return index;
   }
 
   static fromPersonalData(
@@ -553,7 +618,12 @@ export class RoaringTaxonomyIndex {
     const counts = this.inner.facetCounts(baseQuery, candidatePaths);
     const out: Record<string, number> = {};
     for (let i = 0; i < candidatePaths.length; i++) {
-      out[candidatePaths[i]!] = counts[i]!;
+      Object.defineProperty(out, candidatePaths[i]!, {
+        value: counts[i]!,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }

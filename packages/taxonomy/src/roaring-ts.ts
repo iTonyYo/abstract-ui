@@ -17,9 +17,35 @@ const MAX_DOCS = 1_000_000;
 const MAX_NODES = 200_000;
 const MAX_SEGS = 200_000;
 const MAX_STRING_BYTES = 1024;
+const MAX_BATCH_ITEMS = 500_000;
+const MAX_QUERY_TERMS = 4096;
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const utf8LossyDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function normalizeUtf8String(s: string): string {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return utf8LossyDecoder.decode(utf8Encoder.encode(s));
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) {
+      return utf8LossyDecoder.decode(utf8Encoder.encode(s));
+    }
+  }
+  return s;
+}
+const TAXONOMY_TRIM_RE = /^[\s\u0085\uFEFF]+|[\s\u0085\uFEFF]+$/g;
+
+function trimTaxonomySegment(s: string): string {
+  return s.replace(TAXONOMY_TRIM_RE, "");
+}
 
 /** Branchless SWAR popcount for 32-bit integers (zero BigInt allocation). */
 export function popcnt32(v: number): number {
@@ -39,7 +65,7 @@ function ctz32(v: number): number {
 export function splitRoaringPath(path: string): string[] {
   const out: string[] = [];
   for (const raw of path.split("/")) {
-    const trimmed = raw.trim();
+    const trimmed = trimTaxonomySegment(raw);
     if (trimmed.length > 0) out.push(trimmed);
   }
   return out;
@@ -387,6 +413,34 @@ function containerOr(a: RoaringContainer, b: RoaringContainer): RoaringContainer
   return { kind: 1, words, card };
 }
 
+function containerOrInPlace(target: RoaringContainer, other: RoaringContainer): RoaringContainer {
+  if (target.kind === 1 && other.kind === 1) {
+    let card = 0;
+    for (let i = 0; i < BITSET_U32_WORDS; i++) {
+      const w = (target.words[i]! | other.words[i]!) >>> 0;
+      target.words[i] = w;
+      if (w !== 0) card += popcnt32(w);
+    }
+    target.card = card;
+    return target;
+  }
+  if (target.kind === 1 && other.kind === 0) {
+    let card = target.card;
+    for (let i = 0; i < other.vals.length; i++) {
+      const v = other.vals[i]!;
+      const wi = v >>> 5;
+      const mask = 1 << (v & 31);
+      if ((target.words[wi]! & mask) === 0) {
+        target.words[wi]! |= mask;
+        card++;
+      }
+    }
+    target.card = card;
+    return target;
+  }
+  return containerOr(target, other);
+}
+
 function containerAndNot(a: RoaringContainer, b: RoaringContainer): RoaringContainer | null {
   if (a.kind === 0 && b.kind === 0) {
     const out: number[] = [];
@@ -465,7 +519,7 @@ function decodeContainer(r: BinReader): RoaringContainer {
   r.readU8(); // reserved
   if (kind === 0) {
     const card = r.readU16();
-    if (card === 0 || card > ROARING_ARRAY_MAX_CARD) {
+    if (card === 0 || card > ROARING_ARRAY_MAX_CARD || r.remaining() < card * 2) {
       throw new Error("QPTX invalid array container cardinality");
     }
     const vals: number[] = [];
@@ -649,6 +703,34 @@ export class RoaringBitmap {
     return out;
   }
 
+  orInPlace(other: RoaringBitmap): void {
+    let hint = 0;
+    for (let j = 0; j < other.keys.length; j++) {
+      const ok = other.keys[j]!;
+      const oc = other.containers[j]!;
+      while (hint < this.keys.length && this.keys[hint]! < ok) hint++;
+      if (hint < this.keys.length && this.keys[hint]! === ok) {
+        this.containers[hint] = containerOrInPlace(this.containers[hint]!, oc);
+        hint++;
+      } else {
+        let lo = hint;
+        let hi = this.keys.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (this.keys[mid]! < ok) lo = mid + 1;
+          else hi = mid;
+        }
+        if (lo < this.keys.length && this.keys[lo]! === ok) {
+          this.containers[lo] = containerOrInPlace(this.containers[lo]!, oc);
+        } else {
+          this.keys.splice(lo, 0, ok);
+          this.containers.splice(lo, 0, cloneContainer(oc));
+        }
+        hint = lo + 1;
+      }
+    }
+  }
+
   static andNot(a: RoaringBitmap, b: RoaringBitmap): RoaringBitmap {
     const out = new RoaringBitmap();
     let i = 0;
@@ -716,7 +798,9 @@ export class RoaringBitmap {
 
   static decode(r: BinReader): RoaringBitmap {
     const count = r.readU32();
-    if (count > 65536) throw new Error("QPTX container count exceeds limit");
+    if (count > 65536 || count > Math.floor(r.remaining() / 5)) {
+      throw new Error("QPTX container count exceeds limit");
+    }
     const bm = new RoaringBitmap();
     let prev = -1;
     for (let i = 0; i < count; i++) {
@@ -839,7 +923,7 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
   }
 
   private ensureOnePath(rawPath: string): number | null {
-    const parts = splitRoaringPath(rawPath);
+    const parts = splitRoaringPath(normalizeUtf8String(rawPath));
     if (parts.length === 0) return null;
     let curr = 0;
     for (const part of parts) {
@@ -866,7 +950,7 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
   }
 
   private navigate(rawPath: string): number | null {
-    const parts = splitRoaringPath(rawPath);
+    const parts = splitRoaringPath(normalizeUtf8String(rawPath));
     if (parts.length === 0) return 0;
     let curr = 0;
     for (const part of parts) {
@@ -879,13 +963,118 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
     return curr;
   }
 
+  private validatePathsBudget(
+    paths: ReadonlyArray<string>,
+    docsToCheck?: ReadonlyArray<string>,
+  ): void {
+    const newDocs = new Set<string>();
+    const newSegs = new Map<string, number>();
+    const newNodes = new Map<string, number>();
+    for (let idx = 0; idx < paths.length; idx += 1) {
+      const handle = docsToCheck ? docsToCheck[idx]! : '';
+      if (docsToCheck && !handle) continue;
+      const p = paths[idx]!;
+      const parts = splitRoaringPath(p);
+      if (parts.length === 0) continue;
+      let curr = 0; // >=0 existing node id, <0 virtual node id (-1 - vnid)
+      for (const part of parts) {
+        let segKey: number;
+        const existingSid = this.segToId.get(part);
+        if (existingSid !== undefined) {
+          segKey = existingSid;
+        } else {
+          const vSid = newSegs.get(part);
+          if (vSid !== undefined) {
+            segKey = -1 - vSid;
+          } else {
+            const nextVsid = newSegs.size;
+            if (this.segs.length + nextVsid >= MAX_SEGS) {
+              throw new Error('QPTX segment limit exceeded');
+            }
+            newSegs.set(part, nextVsid);
+            segKey = -1 - nextVsid;
+          }
+        }
+        const existingChild =
+          curr >= 0 && segKey >= 0 ? this.nodes[curr]!.children.get(segKey) : undefined;
+        if (existingChild !== undefined) {
+          curr = existingChild;
+        } else {
+          const nKey = `${curr}:${segKey}`;
+          const vNid = newNodes.get(nKey);
+          if (vNid !== undefined) {
+            curr = -1 - vNid;
+          } else {
+            const nextVnid = newNodes.size;
+            if (this.nodes.length + nextVnid >= MAX_NODES) {
+              throw new Error('QPTX node limit exceeded');
+            }
+            newNodes.set(nKey, nextVnid);
+            curr = -1 - nextVnid;
+          }
+        }
+      }
+      if (docsToCheck && !this.docToId.has(handle)) {
+        if (this.docs.length + newDocs.size >= MAX_DOCS && !newDocs.has(handle)) {
+          throw new Error('QPTX document limit exceeded');
+        }
+        newDocs.add(handle);
+      }
+    }
+  }
+
   ensurePaths(paths: ReadonlyArray<string>): void {
-    for (const p of paths) this.ensureOnePath(p);
+    if (paths.length > MAX_BATCH_ITEMS) {
+      throw new Error(`QPTX batch exceeds ${MAX_BATCH_ITEMS} items`);
+    }
+    const normPaths: string[] = [];
+    for (const rawPath of paths) {
+      const p = normalizeUtf8String(rawPath);
+      if (utf8Encoder.encode(p).byteLength > MAX_STRING_BYTES) {
+        throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+      }
+      for (const seg of splitRoaringPath(p)) {
+        if (utf8Encoder.encode(seg).byteLength > MAX_STRING_BYTES) {
+          throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+        }
+      }
+      normPaths.push(p);
+    }
+    this.validatePathsBudget(normPaths);
+    for (const p of normPaths) {
+      this.ensureOnePath(p);
+    }
   }
 
   bindBatch(bindings: ReadonlyArray<{ handle: string; path: string }>): number {
+    if (bindings.length > MAX_BATCH_ITEMS) {
+      throw new Error(`QPTX batch exceeds ${MAX_BATCH_ITEMS} items`);
+    }
+    const handles: string[] = [];
+    const paths: string[] = [];
+    for (let i = 0; i < bindings.length; i += 1) {
+      const { handle: rawHandle, path: rawPath } = bindings[i]!;
+      const handle = normalizeUtf8String(rawHandle);
+      const path = normalizeUtf8String(rawPath);
+      if (utf8Encoder.encode(handle).byteLength > MAX_STRING_BYTES) {
+        throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+      }
+      if (utf8Encoder.encode(path).byteLength > MAX_STRING_BYTES) {
+        throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+      }
+      for (const seg of splitRoaringPath(path)) {
+        if (utf8Encoder.encode(seg).byteLength > MAX_STRING_BYTES) {
+          throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+        }
+      }
+      handles.push(handle);
+      paths.push(path);
+    }
+    this.validatePathsBudget(paths, handles);
     let added = 0;
-    for (const { handle, path } of bindings) {
+    for (let i = 0; i < bindings.length; i += 1) {
+      const handle = handles[i]!;
+      const path = paths[i]!;
       if (!handle) continue;
       const target = this.ensureOnePath(path);
       if (target === null) continue;
@@ -904,11 +1093,11 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
   }
 
   getDocId(handle: string): number {
-    return this.docToId.get(handle) ?? -1;
+    return this.docToId.get(normalizeUtf8String(handle)) ?? -1;
   }
 
   unbindByDocId(docId: number, path: string): boolean {
-    if (docId < 0 || docId >= this.docs.length) return false;
+    if (!Number.isInteger(docId) || docId < 0 || docId >= this.docs.length) return false;
     const target = this.navigate(path);
     if (target === null || target === 0) return false;
     if (!this.nodes[target]!.direct.remove(docId)) return false;
@@ -947,7 +1136,7 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
   }
 
   docTags(docId: number): string[] {
-    if (docId < 0 || docId >= this.docDirectNodes.length) return [];
+    if (!Number.isInteger(docId) || docId < 0 || docId >= this.docDirectNodes.length) return [];
     const set = this.docDirectNodes[docId]!;
     if (set.size === 0) return [];
     const out: string[] = [];
@@ -960,6 +1149,16 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
     const allOf = query.allOf ?? [];
     const anyOf = query.anyOf ?? [];
     const exclude = query.exclude ?? [];
+    if (
+      allOf.length > MAX_QUERY_TERMS ||
+      anyOf.length > MAX_QUERY_TERMS ||
+      exclude.length > MAX_QUERY_TERMS
+    ) {
+      throw new Error(`QPTX query exceeds ${MAX_QUERY_TERMS} terms`);
+    }
+    for (const p of allOf) this.validateQueryString(p);
+    for (const p of anyOf) this.validateQueryString(p);
+    for (const p of exclude) this.validateQueryString(p);
 
     if (allOf.length === 0 && anyOf.length === 0) {
       let base = this.nodes[0]!.subtree.clone();
@@ -1020,19 +1219,41 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
     return resolved;
   }
 
+  private validateQueryString(s: string): void {
+    if (utf8Encoder.encode(s).byteLength > MAX_STRING_BYTES) {
+      throw new Error(`QPTX string exceeds ${MAX_STRING_BYTES} bytes`);
+    }
+  }
+
   queryFacet(query: RawFacetQuery): RawFacetResult {
     const bm = this.evalFacetBitmap(query);
     const allIds = bm.toArray();
     const total = allIds.length;
-    const start = Math.min(total, Math.max(0, Math.floor(query.offset ?? 0)));
-    const end =
-      query.limit === undefined || query.limit < 0
-        ? total
-        : Math.min(total, start + Math.floor(query.limit));
+    const rawOffset = query.offset ?? 0;
+    const normOffset =
+      Number.isNaN(rawOffset) || rawOffset <= 0
+        ? 0
+        : rawOffset === Infinity
+          ? NO_ID
+          : Math.min(NO_ID, Math.floor(rawOffset));
+    const start = Math.min(total, normOffset);
+    const normLimit =
+      query.limit === undefined || query.limit < 0 || query.limit === Infinity
+        ? NO_ID
+        : Number.isNaN(query.limit)
+          ? 0
+          : Math.min(NO_ID, Math.floor(query.limit));
+    const end = normLimit === NO_ID ? total : Math.min(total, start + normLimit);
     return { total, docIds: allIds.slice(start, end) };
   }
 
   facetCounts(baseQuery: RawFacetQuery, candidates: ReadonlyArray<string>): number[] {
+    if (candidates.length > MAX_QUERY_TERMS) {
+      throw new Error(`QPTX query exceeds ${MAX_QUERY_TERMS} terms`);
+    }
+    for (const candidate of candidates) {
+      this.validateQueryString(candidate);
+    }
     const base = this.evalFacetBitmap(baseQuery);
     const out = candidates.map((candidate) => {
       if (base.isEmpty) return 0;
@@ -1084,6 +1305,9 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
     if (docCount > MAX_DOCS || segCount > MAX_SEGS || nodeCount === 0 || nodeCount > MAX_NODES) {
       throw new Error("QPTX header counts out of bounds");
     }
+    if (docCount > Math.floor(r.remaining() / 4)) {
+      throw new Error("QPTX doc count exceeds remaining bytes");
+    }
 
     const docs: string[] = [];
     const docToId = new Map<string, number>();
@@ -1094,16 +1318,27 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
       docs.push(s);
     }
 
+    if (segCount > Math.floor(r.remaining() / 4)) {
+      throw new Error("QPTX segment count exceeds remaining bytes");
+    }
     const segs: string[] = [];
+    const segByteLens: number[] = [];
     const segToId = new Map<string, number>();
     for (let i = 0; i < segCount; i++) {
       const s = r.readStrU32();
-      if (segToId.has(s)) throw new Error("QPTX duplicate segment");
+      if (!s || trimTaxonomySegment(s) !== s || s.includes("/") || segToId.has(s)) {
+        throw new Error("QPTX invalid or duplicate segment");
+      }
       segToId.set(s, i);
       segs.push(s);
+      segByteLens.push(utf8Encoder.encode(s).byteLength);
     }
 
+    if (nodeCount > Math.floor(r.remaining() / 16)) {
+      throw new Error("QPTX node count exceeds remaining bytes");
+    }
     const nodes: TsTrieNode[] = [];
+    const nodePathByteLens: number[] = [];
     const docDirectNodes: Array<Set<number>> = Array.from({ length: docCount }, () => new Set());
 
     for (let nid = 0; nid < nodeCount; nid++) {
@@ -1113,22 +1348,38 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
       const subtree = RoaringBitmap.decode(r);
 
       let fullPath = "";
+      let fullByteLen = 0;
       if (nid === 0) {
         if (parent !== NO_ID || segId !== NO_ID) throw new Error("QPTX invalid root node");
       } else {
         if (parent >= nid || segId >= segCount) throw new Error("QPTX invalid node reference");
         const parentNode = nodes[parent]!;
         if (parentNode.children.has(segId)) throw new Error("QPTX duplicate child segment");
+        fullByteLen =
+          parent === 0
+            ? segByteLens[segId]!
+            : nodePathByteLens[parent]! + 1 + segByteLens[segId]!;
+        if (fullByteLen > MAX_STRING_BYTES) {
+          throw new Error("QPTX full_path exceeds MAX_STRING_BYTES");
+        }
         parentNode.children.set(segId, nid);
         fullPath = parent === 0 ? segs[segId]! : `${parentNode.fullPath}/${segs[segId]!}`;
       }
+      nodePathByteLens.push(fullByteLen);
 
+      if (nid === 0 && !direct.isEmpty) {
+        throw new Error("QPTX root node must not have direct docs");
+      }
       direct.forEach((did) => {
-        if (did >= docCount) throw new Error("QPTX direct docId out of bounds");
+        if (did >= docCount || !subtree.contains(did)) {
+          throw new Error("QPTX direct docId out of bounds or missing from subtree");
+        }
         docDirectNodes[did]!.add(nid);
       });
       subtree.forEach((did) => {
-        if (did >= docCount) throw new Error("QPTX subtree docId out of bounds");
+        if (did >= docCount || (nid !== 0 && !nodes[parent]!.subtree.contains(did))) {
+          throw new Error("QPTX subtree docId out of bounds or missing from parent subtree");
+        }
       });
 
       nodes.push({
@@ -1142,6 +1393,23 @@ class TsTaxonomyHandle implements TaxonomyBitmapEngineHandle {
     }
 
     if (r.remaining() !== 0) throw new Error("QPTX trailing garbage bytes");
+
+    for (let nid = nodeCount - 1; nid >= 0; nid--) {
+      const node = nodes[nid]!;
+      if (node.children.size === 0) {
+        if (node.subtree.cardinality() !== node.direct.cardinality()) {
+          throw new Error("QPTX leaf subtree contains phantom docs");
+        }
+        continue;
+      }
+      let expected = node.direct.clone();
+      for (const cid of node.children.values()) {
+        expected.orInPlace(nodes[cid]!.subtree);
+      }
+      if (expected.cardinality() !== node.subtree.cardinality()) {
+        throw new Error("QPTX subtree contains phantom docs");
+      }
+    }
 
     const h = new TsTaxonomyHandle();
     h.docs = docs;

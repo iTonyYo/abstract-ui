@@ -81,11 +81,15 @@ export class TaxonomyTrie {
   /** Ensure all nodes along `parts` exist and return the target node (null for empty path). */
   ensurePath(parts: ReadonlyArray<string>): TaxonomyTrieNode | null {
     if (parts.length === 0) return null;
-    let currentNode = this.root;
+    const labels: string[] = [];
     for (let i = 0; i < parts.length; i += 1) {
-      const rawPart = parts[i]!;
-      const label = rawPart.trim();
+      const label = parts[i]!.trim();
       if (!label) return null;
+      labels.push(label);
+    }
+    let currentNode = this.root;
+    for (let i = 0; i < labels.length; i += 1) {
+      const label = labels[i]!;
       let child = currentNode.children.get(label);
       if (!child) {
         const nextPath = currentNode.path ? `${currentNode.path}/${label}` : label;
@@ -126,12 +130,16 @@ export class TaxonomyTrie {
    */
   addResource(resourceId: string, parts: ReadonlyArray<string>): boolean {
     if (!resourceId || parts.length === 0) return false;
+    const labels: string[] = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const label = parts[i]!.trim();
+      if (!label) return false;
+      labels.push(label);
+    }
     let currentNode = this.root;
     const chain: TaxonomyTrieNode[] = [];
-    for (let i = 0; i < parts.length; i += 1) {
-      const rawPart = parts[i]!;
-      const label = rawPart.trim();
-      if (!label) return false;
+    for (let i = 0; i < labels.length; i += 1) {
+      const label = labels[i]!;
       let child = currentNode.children.get(label);
       if (!child) {
         const nextPath = currentNode.path ? `${currentNode.path}/${label}` : label;
@@ -240,7 +248,9 @@ export class TaxonomyTrie {
   pruneEmpty(parts?: ReadonlyArray<string>): void {
     const roots: TaxonomyTrieNode[] = [];
     if (parts && parts.length > 0) {
-      const node = this.navigate(parts);
+      const trimmedParts = parts.map((p) => p.trim());
+      if (trimmedParts.some((p) => !p)) return;
+      const node = this.navigate(trimmedParts);
       if (node) roots.push(node);
     } else {
       roots.push(...this.root.children.values());
@@ -258,11 +268,23 @@ export class TaxonomyTrie {
     };
 
     if (parts && parts.length > 0) {
-      const pruneResult = prune(roots[0]!);
-      if (pruneResult && parts.length > 0) {
-        const parent = this.navigate(parts.slice(0, -1));
-        const label = parts[parts.length - 1]!;
-        if (parent) parent.children.delete(label);
+      if (roots.length === 0) return;
+      const trimmedParts = parts.map((p) => p.trim());
+      if (!prune(roots[0]!)) return;
+      for (let i = trimmedParts.length - 1; i >= 0; i -= 1) {
+        const parent = i === 0 ? this.root : this.navigate(trimmedParts.slice(0, i));
+        const label = trimmedParts[i]!;
+        const target = parent?.children.get(label);
+        if (!parent || !target) break;
+        if (
+          target.resourceCounts.size === 0 &&
+          target.directResources.size === 0 &&
+          target.children.size === 0
+        ) {
+          parent.children.delete(label);
+        } else {
+          break;
+        }
       }
       return;
     }

@@ -7,10 +7,13 @@ import {
   encodeSharedMountTriePath,
   encodeSharedOwnerTriePath,
   splitTagPath,
+  TaxonomyTrie,
   type EditorDocTrieEntry,
   type OutgoingTagMountEntry,
   type SharedTagMountEntry,
 } from '../src/index.ts';
+import { tsTaxonomyBitmapEngine } from '../src/roaring-ts.ts';
+import { selectTaxonomyEngine } from '../src/node.ts';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -192,6 +195,190 @@ describe('@qipao/taxonomy property-based tests (seeded mulberry32)', () => {
       }
       // Also touch encodeSharedMountTriePath so helper import stays verified
       void encodeSharedMountTriePath('u1', '3d');
+    }
+  });
+
+  test('R26 P2-C9: TaxonomyTrie.pruneEmpty ignores nonexistent paths safely', () => {
+    const trie = new TaxonomyTrie();
+    expect(() => trie.pruneEmpty(['nonexistent'])).not.toThrow();
+    expect(() => trie.pruneEmpty(['a', 'b', 'c'])).not.toThrow();
+  });
+
+  test('R27: pruneEmpty trims & cascades ancestors, addResource validates atomically, and roaring limits match (TS === WASM)', () => {
+    const trie = new TaxonomyTrie();
+    expect(trie.addResource('doc:1', ['work', 'proj', 'alpha'])).toBe(true);
+    expect(trie.removeResource('doc:1', ['work', 'proj', 'alpha'])).toBe(true);
+    trie.pruneEmpty([' work ', ' proj ', ' alpha ']);
+    expect(trie.root.children.has('work')).toBe(false);
+
+    // Invalid trailing segment must not mutate children with leading valid segment
+    const trie2 = new TaxonomyTrie();
+    expect(trie2.addResource('doc:2', ['valid', '   '])).toBe(false);
+    expect(trie2.root.children.has('valid')).toBe(false);
+
+    // Roaring TS === WASM: > 1024 B UTF-8 path rejected & non-finite/huge offset/limit aligned
+    const wasmEngine = selectTaxonomyEngine({ mode: 'on' }).engine;
+    const tooLong = '中'.repeat(342); // 1026 UTF-8 bytes
+    for (const eng of [tsTaxonomyBitmapEngine, wasmEngine]) {
+      const idx = eng.create();
+      try {
+        expect(() => idx.ensurePaths([tooLong])).toThrow();
+        expect(() => idx.bindBatch([{ handle: 'doc:1', path: tooLong }])).toThrow();
+        idx.ensurePaths(['work']);
+        idx.bindBatch([
+          { handle: 'doc:1', path: 'work' },
+          { handle: 'doc:2', path: 'work' },
+          { handle: 'doc:3', path: 'work' },
+        ]);
+        expect(idx.queryFacet({ allOf: ['work'], offset: Number.NaN, limit: Number.POSITIVE_INFINITY }).docIds.length).toBe(3);
+        expect(idx.queryFacet({ allOf: ['work'], offset: Number.NEGATIVE_INFINITY, limit: 2 }).docIds.length).toBe(2);
+        expect(idx.queryFacet({ allOf: ['work'], offset: 2 ** 32, limit: 5 }).docIds.length).toBe(0);
+        expect(idx.queryFacet({ allOf: ['work'], offset: 0, limit: 2 ** 32 }).docIds.length).toBe(3);
+        expect(idx.queryFacet({ allOf: ['work'], offset: 0, limit: Number.NaN }).docIds.length).toBe(0);
+      } finally {
+        idx.free();
+      }
+    }
+  });
+
+  test('R28: roaring TS === WASM rejects full path > 1024 B even when each segment is <= 1024 B', () => {
+    const longFullPath = `${'a'.repeat(600)}/${'b'.repeat(600)}`;
+    const wasmEngine = selectTaxonomyEngine({ mode: 'on' }).engine;
+    for (const eng of [tsTaxonomyBitmapEngine, wasmEngine]) {
+      const idx = eng.create();
+      try {
+        expect(() => idx.ensurePaths([longFullPath])).toThrow();
+        expect(() => idx.bindBatch([{ handle: 'doc:lp', path: longFullPath }])).toThrow();
+      } finally {
+        idx.free();
+      }
+    }
+  });
+
+  test('R29: roaring queryFacet/facetCounts reject >1024 B terms in TS===WASM and loader retries after arrayBuffer() throw', async () => {
+    const tooLong = '中'.repeat(342); // 1026 UTF-8 bytes
+    const wasmEngine = selectTaxonomyEngine({ mode: 'on' }).engine;
+    for (const eng of [tsTaxonomyBitmapEngine, wasmEngine]) {
+      const idx = eng.create();
+      try {
+        expect(() => idx.queryFacet({ allOf: [tooLong] })).toThrow();
+        expect(() => idx.queryFacet({ anyOf: [tooLong] })).toThrow();
+        expect(() => idx.queryFacet({ exclude: [tooLong] })).toThrow();
+        expect(() => idx.facetCounts({}, [tooLong])).toThrow();
+      } finally {
+        idx.free();
+      }
+    }
+
+    const { loadBrowserTaxonomyEngine, resetBrowserTaxonomyEngineForTests } = await import(
+      '../src/wasm/browser-loader.ts'
+    );
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      resetBrowserTaxonomyEngineForTests();
+      globalThis.fetch = (async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => {
+              throw new Error('stream read aborted by proxy');
+            },
+          } as unknown as Response;
+        }
+        return { ok: false, status: 404 } as unknown as Response;
+      }) as unknown as typeof fetch;
+      await loadBrowserTaxonomyEngine();
+      // Second call must retry (fetch count advances from 1 -> 2) instead of caching permanent TS fallback.
+      await loadBrowserTaxonomyEngine();
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetBrowserTaxonomyEngineForTests();
+    }
+  });
+
+  test('R30: unbindByDocId/docTags reject NaN and non-integers; .sha256 404 clears cache slot and retries', async () => {
+    const wasmEngine = selectTaxonomyEngine({ mode: 'on' }).engine;
+    for (const eng of [tsTaxonomyBitmapEngine, wasmEngine]) {
+      const idx = eng.create();
+      try {
+        idx.bindBatch([{ handle: 'doc:0', path: 'work' }]);
+        expect(idx.unbindByDocId(Number.NaN, 'work')).toBe(false);
+        expect(idx.unbindByDocId(1.5, 'work')).toBe(false);
+        expect(idx.unbindByDocId(0.5, 'work')).toBe(false);
+        expect(idx.docTags(Number.NaN)).toEqual([]);
+        expect(idx.docTags(1.5)).toEqual([]);
+        expect(idx.docTags(0)).toEqual(['work']);
+        expect(idx.countNode('work')).toBe(1);
+      } finally {
+        idx.free();
+      }
+    }
+
+    const { loadBrowserTaxonomyEngine, resetBrowserTaxonomyEngineForTests } = await import(
+      '../src/wasm/browser-loader.ts'
+    );
+    const origFetch = globalThis.fetch;
+    const seen: string[] = [];
+    try {
+      resetBrowserTaxonomyEngineForTests();
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        seen.push(url);
+        if (url.endsWith('.sha256')) {
+          return new Response('missing', { status: 404 });
+        }
+        return new Response(new Uint8Array([0, 97, 115, 109]), { status: 200 });
+      }) as unknown as typeof fetch;
+      await loadBrowserTaxonomyEngine({ verifyIntegrity: true });
+      await loadBrowserTaxonomyEngine({ verifyIntegrity: true });
+      // Transient 404 on .sha256 must NOT stick in cache: second attempt re-fetches .wasm + .sha256.
+      expect(seen.filter((u) => u.endsWith('.sha256')).length).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetBrowserTaxonomyEngineForTests();
+    }
+  });
+
+  test('R31: RoaringIndex rejects docId > 0xffffffff and browser-loader classifies verify errors separately from fetch', async () => {
+    const wasmEngine = selectTaxonomyEngine({ mode: 'on' }).engine;
+    for (const eng of [tsTaxonomyBitmapEngine, wasmEngine]) {
+      const idx = eng.create();
+      try {
+        expect(idx.unbindByDocId(0x1_0000_0000, 'work')).toBe(false);
+        expect(idx.docTags(0x1_0000_0000)).toEqual([]);
+      } finally {
+        idx.free();
+      }
+    }
+
+    const { loadBrowserTaxonomyEngine, resetBrowserTaxonomyEngineForTests } = await import(
+      '../src/wasm/browser-loader.ts'
+    );
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      resetBrowserTaxonomyEngineForTests();
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        calls += 1;
+        if (url.endsWith('.sha256')) {
+          return new Response('not-a-valid-hex-digest', { status: 200 });
+        }
+        return new Response(new Uint8Array([0, 97, 115, 109]), { status: 200 });
+      }) as unknown as typeof fetch;
+      const eng = await loadBrowserTaxonomyEngine({ verifyIntegrity: true });
+      expect(eng.backend).toBe('ts');
+      const callsAfterFirst = calls;
+      // Integrity/verify failure must stick (no retry storm).
+      await loadBrowserTaxonomyEngine({ verifyIntegrity: true });
+      expect(calls).toBe(callsAfterFirst);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetBrowserTaxonomyEngineForTests();
     }
   });
 });

@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   instantiateTaxonomyWasmFromBytes,
+  isTaxonomyCallerInputError,
   RoaringTaxonomyIndex,
 } from "../roaring-index.ts";
 import {
@@ -207,12 +208,25 @@ export function selectTaxonomyEngine(
   const wrapAutoHandle = (initial: TaxonomyBitmapEngineHandle): TaxonomyBitmapEngineHandle => {
     let current = initial;
 
-    const migrateToTs = (): TaxonomyBitmapEngineHandle => {
+    const migrateToTs = (origErr?: unknown): TaxonomyBitmapEngineHandle => {
+      const prev = current;
       try {
-        const snap = current.exportSnapshot();
-        return tsTaxonomyBitmapEngine.importSnapshot(snap);
-      } catch {
-        return tsTaxonomyBitmapEngine.create();
+        const snap = prev.exportSnapshot();
+        const next = tsTaxonomyBitmapEngine.importSnapshot(snap);
+        try {
+          prev.free();
+        } catch {
+          // ignore free failure after trap
+        }
+        return next;
+      } catch (exportErr) {
+        try {
+          prev.free();
+        } catch {
+          // ignore free failure after trap
+        }
+        if (origErr !== undefined) throw origErr;
+        throw exportErr;
       }
     };
 
@@ -223,9 +237,12 @@ export function selectTaxonomyEngine(
       try {
         return fn(current);
       } catch (err) {
+        if (isTaxonomyCallerInputError(err)) {
+          throw err;
+        }
         if (current.backend === "wasm") {
           triggerStickyFallback(err);
-          current = migrateToTs();
+          current = migrateToTs(err);
           return fn(current);
         }
         throw err;
@@ -260,6 +277,7 @@ export function selectTaxonomyEngine(
       try {
         return wrapAutoHandle(rawWasmEngine.create());
       } catch (err) {
+        if (isTaxonomyCallerInputError(err)) throw err;
         triggerStickyFallback(err);
         return tsTaxonomyBitmapEngine.create();
       }
@@ -269,6 +287,7 @@ export function selectTaxonomyEngine(
       try {
         return wrapAutoHandle(rawWasmEngine.importSnapshot(bytes));
       } catch (err) {
+        if (isTaxonomyCallerInputError(err)) throw err;
         triggerStickyFallback(err);
         return tsTaxonomyBitmapEngine.importSnapshot(bytes);
       }

@@ -77,6 +77,11 @@ fn set_out(bytes: Vec<u8>) {
     state_mut().out_buf = bytes;
 }
 
+#[no_mangle]
+pub extern "C" fn clear_out() {
+    state_mut().out_buf = Vec::new();
+}
+
 #[inline]
 fn alloc_handle(idx: TaxonomyIndex) -> u32 {
     let st = state_mut();
@@ -466,6 +471,51 @@ impl Container {
         }
     }
 
+    fn or_in_place(&mut self, other: &Container) {
+        match (self, other) {
+            (Container::Bitset { words, card }, Container::Bitset { words: bw, .. }) => {
+                let mut c = 0u32;
+                for i in 0..BITSET_WORDS {
+                    let w = words[i] | bw[i];
+                    words[i] = w;
+                    c += w.count_ones();
+                }
+                *card = c;
+            }
+            (Container::Bitset { words, card }, Container::Array(bv)) => {
+                let mut c = *card;
+                for &v in bv {
+                    let idx = (v as usize) >> 6;
+                    let mask = 1u64 << ((v as usize) & 63);
+                    if (words[idx] & mask) == 0 {
+                        words[idx] |= mask;
+                        c += 1;
+                    }
+                }
+                *card = c;
+            }
+            (target @ Container::Array(_), Container::Bitset { words, card }) => {
+                let mut w = words.clone();
+                let mut c = *card;
+                if let Container::Array(av) = target {
+                    for &v in av.iter() {
+                        let idx = (v as usize) >> 6;
+                        let mask = 1u64 << ((v as usize) & 63);
+                        if (w[idx] & mask) == 0 {
+                            w[idx] |= mask;
+                            c += 1;
+                        }
+                    }
+                }
+                *target = Container::Bitset { words: w, card: c };
+            }
+            (target @ Container::Array(_), Container::Array(bv)) => {
+                let next = Container::or(target, &Container::Array(bv.clone()));
+                *target = next;
+            }
+        }
+    }
+
     fn and_not(a: &Container, b: &Container) -> Option<Container> {
         let res = match (a, b) {
             (Container::Array(av), Container::Array(bv)) => {
@@ -584,7 +634,7 @@ impl Container {
         match kind {
             0 => {
                 let card = r.read_u16()? as usize;
-                if card == 0 || card > ARRAY_MAX_CARD {
+                if card == 0 || card > ARRAY_MAX_CARD || r.remaining() < card * 2 {
                     return Err(ERR_BAD_INPUT);
                 }
                 let mut vals = Vec::with_capacity(card);
@@ -762,6 +812,35 @@ impl RoaringBitmap {
         out
     }
 
+    fn or_in_place(&mut self, other: &RoaringBitmap) {
+        let mut hint = 0usize;
+        for j in 0..other.keys.len() {
+            let ok = other.keys[j];
+            let oc = &other.containers[j];
+            while hint < self.keys.len() && self.keys[hint] < ok {
+                hint += 1;
+            }
+            if hint < self.keys.len() && self.keys[hint] == ok {
+                self.containers[hint].or_in_place(oc);
+                hint += 1;
+            } else {
+                match self.keys[hint..].binary_search(&ok) {
+                    Ok(rel) => {
+                        let idx = hint + rel;
+                        self.containers[idx].or_in_place(oc);
+                        hint = idx + 1;
+                    }
+                    Err(rel) => {
+                        let idx = hint + rel;
+                        self.keys.insert(idx, ok);
+                        self.containers.insert(idx, oc.clone());
+                        hint = idx + 1;
+                    }
+                }
+            }
+        }
+    }
+
     fn and_not(a: &RoaringBitmap, b: &RoaringBitmap) -> RoaringBitmap {
         let mut out = RoaringBitmap::new();
         let (mut i, mut j) = (0usize, 0usize);
@@ -815,7 +894,7 @@ impl RoaringBitmap {
 
     fn decode(r: &mut Reader<'_>) -> Result<RoaringBitmap, u32> {
         let count = r.read_u32()? as usize;
-        if count > 65_536 {
+        if count > 65_536 || count > r.remaining() / 5 {
             return Err(ERR_BAD_INPUT);
         }
         let mut keys = Vec::with_capacity(count);
@@ -857,9 +936,19 @@ struct TaxonomyIndex {
     doc_direct_nodes: Vec<BTreeSet<u32>>,
 }
 
+#[inline]
+fn is_taxonomy_ws(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+#[inline]
+fn trim_taxonomy(s: &str) -> &str {
+    s.trim_matches(is_taxonomy_ws)
+}
+
 fn split_path(path: &str) -> Vec<&str> {
     path.split('/')
-        .map(|s| s.trim())
+        .map(trim_taxonomy)
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -1152,6 +1241,9 @@ impl TaxonomyIndex {
         if doc_count > MAX_DOCS || seg_count > MAX_SEGS || node_count == 0 || node_count > MAX_NODES {
             return Err(ERR_BAD_INPUT);
         }
+        if doc_count > r.remaining() / 4 {
+            return Err(ERR_BAD_INPUT);
+        }
 
         let mut docs = Vec::with_capacity(doc_count);
         let mut doc_to_id = BTreeMap::new();
@@ -1164,17 +1256,27 @@ impl TaxonomyIndex {
             docs.push(s);
         }
 
+        if seg_count > r.remaining() / 4 {
+            return Err(ERR_BAD_INPUT);
+        }
         let mut segs = Vec::with_capacity(seg_count);
         let mut seg_to_id = BTreeMap::new();
         for i in 0..seg_count {
             let s = r.read_str_u32()?.to_string();
-            if seg_to_id.contains_key(&s) {
+            if s.is_empty()
+                || trim_taxonomy(&s) != s
+                || s.contains('/')
+                || seg_to_id.contains_key(&s)
+            {
                 return Err(ERR_BAD_INPUT);
             }
             seg_to_id.insert(s.clone(), i as u32);
             segs.push(s);
         }
 
+        if node_count > r.remaining() / 16 {
+            return Err(ERR_BAD_INPUT);
+        }
         let mut nodes: Vec<TrieNode> = Vec::with_capacity(node_count);
         let mut doc_direct_nodes = vec![BTreeSet::new(); doc_count];
 
@@ -1196,27 +1298,39 @@ impl TaxonomyIndex {
                 if nodes[parent as usize].children.contains_key(&seg_id) {
                     return Err(ERR_BAD_INPUT);
                 }
+                let seg = &segs[seg_id as usize];
+                let full_len = if parent == 0 {
+                    seg.len()
+                } else {
+                    nodes[parent as usize].full_path.len() + 1 + seg.len()
+                };
+                if full_len > MAX_STRING_BYTES {
+                    return Err(ERR_BAD_INPUT);
+                }
                 nodes[parent as usize].children.insert(seg_id, nid as u32);
                 if parent == 0 {
-                    segs[seg_id as usize].clone()
+                    seg.clone()
                 } else {
-                    let mut p = nodes[parent as usize].full_path.clone();
+                    let mut p = String::with_capacity(full_len);
+                    p.push_str(&nodes[parent as usize].full_path);
                     p.push('/');
-                    p.push_str(&segs[seg_id as usize]);
+                    p.push_str(seg);
                     p
                 }
             };
 
-            let mut invalid_doc = false;
+            let mut invalid_doc = nid == 0 && !direct.is_empty();
             direct.for_each(|did| {
-                if (did as usize) >= doc_count {
+                if (did as usize) >= doc_count || !subtree.contains(did) {
                     invalid_doc = true;
                 } else {
                     doc_direct_nodes[did as usize].insert(nid as u32);
                 }
             });
             subtree.for_each(|did| {
-                if (did as usize) >= doc_count {
+                if (did as usize) >= doc_count
+                    || (nid != 0 && !nodes[parent as usize].subtree.contains(did))
+                {
                     invalid_doc = true;
                 }
             });
@@ -1238,6 +1352,24 @@ impl TaxonomyIndex {
             return Err(ERR_BAD_INPUT);
         }
 
+        // Bottom-up closure check: every subtree doc must exist in direct or a child's subtree.
+        for nid in (0..node_count).rev() {
+            if nodes[nid].children.is_empty() {
+                if nodes[nid].subtree.cardinality() != nodes[nid].direct.cardinality() {
+                    return Err(ERR_BAD_INPUT);
+                }
+                continue;
+            }
+            let mut expected = nodes[nid].direct.clone();
+            let child_ids: Vec<u32> = nodes[nid].children.values().copied().collect();
+            for cid in child_ids {
+                expected.or_in_place(&nodes[cid as usize].subtree);
+            }
+            if expected.cardinality() != nodes[nid].subtree.cardinality() {
+                return Err(ERR_BAD_INPUT);
+            }
+        }
+
         Ok(Self { docs, doc_to_id, segs, seg_to_id, nodes, doc_direct_nodes })
     }
 }
@@ -1246,6 +1378,9 @@ fn read_str_list<'a>(r: &mut Reader<'a>) -> Result<Vec<&'a str>, u32> {
     let count = r.read_u32()? as usize;
     if count > MAX_QUERY_TERMS {
         return Err(ERR_LIMIT);
+    }
+    if count > r.remaining() / 2 {
+        return Err(ERR_BAD_INPUT);
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
@@ -1382,6 +1517,11 @@ pub extern "C" fn idx_ensure_paths(h: u32, ptr: u32, len: u32) -> u32 {
         set_err(ERR_LIMIT);
         return 0;
     }
+    if count > r.remaining() / 2 {
+        set_err(ERR_BAD_INPUT);
+        return 0;
+    }
+    let mut paths: Vec<&str> = Vec::with_capacity(count);
     for _ in 0..count {
         let path = match r.read_str_u16() {
             Ok(p) => p,
@@ -1390,14 +1530,59 @@ pub extern "C" fn idx_ensure_paths(h: u32, ptr: u32, len: u32) -> u32 {
                 return 0;
             }
         };
-        if let Err(e) = idx.ensure_path(path) {
-            set_err(e);
-            return 0;
-        }
+        paths.push(path);
     }
     if r.remaining() != 0 {
         set_err(ERR_BAD_INPUT);
         return 0;
+    }
+    // Pre-validate MAX_SEGS / MAX_NODES before mutating `idx` so errors leave no partial paths.
+    let mut new_segs: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut new_nodes: BTreeMap<(Result<u32, usize>, Result<u32, usize>), usize> = BTreeMap::new();
+    for &path in &paths {
+        let parts = split_path(path);
+        if parts.is_empty() {
+            continue;
+        }
+        let mut curr: Result<u32, usize> = Ok(0);
+        for part in parts {
+            let seg_key: Result<u32, usize> = if let Some(&sid) = idx.seg_to_id.get(part) {
+                Ok(sid)
+            } else if let Some(&vsid) = new_segs.get(part) {
+                Err(vsid)
+            } else {
+                let vsid = new_segs.len();
+                if idx.segs.len() + vsid >= MAX_SEGS {
+                    set_err(ERR_LIMIT);
+                    return 0;
+                }
+                new_segs.insert(part, vsid);
+                Err(vsid)
+            };
+            let existing_child = match (curr, seg_key) {
+                (Ok(nid), Ok(sid)) => idx.nodes[nid as usize].children.get(&sid).copied(),
+                _ => None,
+            };
+            if let Some(child_id) = existing_child {
+                curr = Ok(child_id);
+            } else if let Some(&vnid) = new_nodes.get(&(curr, seg_key)) {
+                curr = Err(vnid);
+            } else {
+                let vnid = new_nodes.len();
+                if idx.nodes.len() + vnid >= MAX_NODES {
+                    set_err(ERR_LIMIT);
+                    return 0;
+                }
+                new_nodes.insert((curr, seg_key), vnid);
+                curr = Err(vnid);
+            }
+        }
+    }
+    for path in paths {
+        if let Err(e) = idx.ensure_path(path) {
+            set_err(e);
+            return 0;
+        }
     }
     set_err(ERR_OK);
     1
@@ -1428,7 +1613,11 @@ pub extern "C" fn idx_bind_batch(h: u32, ptr: u32, len: u32) -> u32 {
         set_err(ERR_LIMIT);
         return 0;
     }
-    let mut added = 0u32;
+    if count > r.remaining() / 4 {
+        set_err(ERR_BAD_INPUT);
+        return 0;
+    }
+    let mut items: Vec<(&str, &str)> = Vec::with_capacity(count);
     for _ in 0..count {
         let handle = match r.read_str_u16() {
             Ok(s) => s,
@@ -1444,6 +1633,68 @@ pub extern "C" fn idx_bind_batch(h: u32, ptr: u32, len: u32) -> u32 {
                 return 0;
             }
         };
+        items.push((handle, path));
+    }
+    if r.remaining() != 0 {
+        set_err(ERR_BAD_INPUT);
+        return 0;
+    }
+    // Pre-validate MAX_DOCS / MAX_SEGS / MAX_NODES strictly before mutating `idx` so partial
+    // failures can never desync Rust `doc_id` assignments from the JS handle table.
+    let mut new_docs: BTreeSet<&str> = BTreeSet::new();
+    let mut new_segs: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut new_nodes: BTreeMap<(Result<u32, usize>, Result<u32, usize>), usize> = BTreeMap::new();
+    for &(handle, path) in &items {
+        if handle.is_empty() {
+            continue;
+        }
+        let parts = split_path(path);
+        if parts.is_empty() {
+            continue;
+        }
+        let mut curr: Result<u32, usize> = Ok(0);
+        for part in parts {
+            let seg_key: Result<u32, usize> = if let Some(&sid) = idx.seg_to_id.get(part) {
+                Ok(sid)
+            } else if let Some(&vsid) = new_segs.get(part) {
+                Err(vsid)
+            } else {
+                let vsid = new_segs.len();
+                if idx.segs.len() + vsid >= MAX_SEGS {
+                    set_err(ERR_LIMIT);
+                    return 0;
+                }
+                new_segs.insert(part, vsid);
+                Err(vsid)
+            };
+            let existing_child = match (curr, seg_key) {
+                (Ok(nid), Ok(sid)) => idx.nodes[nid as usize].children.get(&sid).copied(),
+                _ => None,
+            };
+            if let Some(child_id) = existing_child {
+                curr = Ok(child_id);
+            } else if let Some(&vnid) = new_nodes.get(&(curr, seg_key)) {
+                curr = Err(vnid);
+            } else {
+                let vnid = new_nodes.len();
+                if idx.nodes.len() + vnid >= MAX_NODES {
+                    set_err(ERR_LIMIT);
+                    return 0;
+                }
+                new_nodes.insert((curr, seg_key), vnid);
+                curr = Err(vnid);
+            }
+        }
+        if !idx.doc_to_id.contains_key(handle) {
+            if idx.docs.len() + new_docs.len() >= MAX_DOCS && !new_docs.contains(handle) {
+                set_err(ERR_LIMIT);
+                return 0;
+            }
+            new_docs.insert(handle);
+        }
+    }
+    let mut added = 0u32;
+    for (handle, path) in items {
         match idx.bind(handle, path) {
             Ok(true) => added += 1,
             Ok(false) => {}
@@ -1452,10 +1703,6 @@ pub extern "C" fn idx_bind_batch(h: u32, ptr: u32, len: u32) -> u32 {
                 return 0;
             }
         }
-    }
-    if r.remaining() != 0 {
-        set_err(ERR_BAD_INPUT);
-        return 0;
     }
     let mut out = Vec::with_capacity(4);
     write_u32(&mut out, added);
