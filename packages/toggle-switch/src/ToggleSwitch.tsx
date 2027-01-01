@@ -46,6 +46,7 @@ export function ToggleSwitch({
       }}
       className={cn(
         'relative m-0 box-border inline-flex shrink-0 cursor-pointer items-center rounded-full border-0 p-[2px] outline-none transition-[background-color,box-shadow] duration-[160ms] ease-aui-standard',
+        'before:absolute before:inset-x-0 before:-inset-y-[3px] before:content-[""]',
         'focus-visible:shadow-[0_0_0_2px_color-mix(in_srgb,var(--aui-accent-primary)_45%,transparent)]',
         'disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none',
         isSm ? 'h-[18px] w-[30px]' : 'h-[20px] w-[34px]',
@@ -63,7 +64,9 @@ export function ToggleSwitch({
           checked
             ? cn(
                 'bg-aui-accent-contrast',
-                isSm ? 'translate-x-[12px]' : 'translate-x-[14px]',
+                isSm
+                  ? 'translate-x-[12px] rtl:-translate-x-[12px]'
+                  : 'translate-x-[14px] rtl:-translate-x-[14px]',
               )
             : 'translate-x-0 bg-white light:bg-white',
         )}

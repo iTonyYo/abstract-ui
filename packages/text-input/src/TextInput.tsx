@@ -43,6 +43,7 @@ export function TextInput({
         'sketch:rounded-aui-control sketch:shadow-aui-btn',
         'disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
         SIZE_CLASSES[size],
+        !rest.readOnly && '[@media(hover:none)_and_(pointer:coarse)]:text-[16px]',
         invalid &&
           'border-aui-danger focus:border-aui-danger focus:shadow-[0_0_0_2px_var(--aui-danger-soft)]',
         className,
